@@ -63,4 +63,22 @@ print("workbench MenuText:", wb.MenuText)
 wb.Initialize()
 print("Initialize() ran; commands registered:", len(_CMDS))
 assert len(_registered)==1 and len(_CMDS)>=12
+
+# ---- integrity: every command has a class, an existing icon, and a home in
+# the GUI. A command registered but left out of every toolbar/menu, or one
+# pointing at a missing icon file, is invisible or blank to the user. ----
+import re
+_src=open(os.path.join(DF,"dynframe_commands.py"),encoding="utf-8").read()
+_gui=open(path,encoding="utf-8").read()
+_icons=sorted(set(re.findall(r'_icon\("([^"]+)"\)', _src)))
+_miss=[n for n in _icons if not os.path.exists(os.path.join(DF,"icons","%s.svg"%n))]
+assert not _miss, "icon file(s) missing: %s"%_miss
+_regs=re.findall(r'_add\("(DynFrame_[A-Za-z0-9_]+)",\s*([A-Za-z0-9_]+)\)', _src)
+_noclass=[c for (c,k) in _regs
+          if ("class %s:"%k) not in _src and ("class %s("%k) not in _src]
+assert not _noclass, "registered with no class: %s"%_noclass
+_orphan=[c for (c,_k) in _regs if c not in _gui]
+assert not _orphan, "registered but in no toolbar/menu: %s"%_orphan
+print("integrity: %d commands, %d icons, all classed / iconed / reachable"
+      %(len(_regs), len(_icons)))
 print("PASS: InitGui registers and initializes under FreeCAD-style exec")

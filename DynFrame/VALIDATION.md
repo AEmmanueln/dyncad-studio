@@ -129,4 +129,7 @@ analysis); the St-Venant torsion check matches to a few percent.
 DynFrame reproduces **Robot's workflow and core engineering** on FreeCAD's
 kernel. Known gaps (see the README): open-section warping torsion; the
 Table-6.6 α effective-length chart (enter l_eff manually for a row beside the
-beam flange); pile groups; automatic code detailing/drawings. CFD stays with OpenFOAM (see `CFD_with_OpenFOAM.md`).
+beam flange); pile groups are analysed under a rigid cap, so their
+geotechnical capacity and group (shadowing) effects are still EN 1997 work
+done separately; automatic code detailing/drawings. CFD stays with OpenFOAM
+(see `CFD_with_OpenFOAM.md`).

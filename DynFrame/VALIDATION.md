@@ -87,6 +87,11 @@ analysis); the St-Venant torsion check matches to a few percent.
   15 557 kN·m/rad, every coefficient to 1 part in 10⁵, with the 5.2.2.5
   classification and its braced/unbraced limits); EN 1990 combinations exact;
   SLS deflection.
+- **Footfall** — the resonant branch reproduces the SDOF identity
+  a = ω²(F/k)/2ζ exactly and scales correctly with damping and the mode
+  factors (R = 11.79 for F = 100 N, ζ = 3 %, M_e = 20 t); the impulsive rms
+  matches numerical quadrature of v·e^(−ζωt)·sin(ωt) itself to 1 part in 10⁵
+  and reduces to v/√2 at zero damping.
 - **Fatigue (EC3-1-9)** — Δσ_D = 58.945 / Δσ_L = 32.377 for category 80, the
   curve through 2×10⁶ cycles at the category, the m = 3 and m = 5 branches
   meeting exactly at 5×10⁶ and the cut-off exactly at 10⁸, N(160) = 250 000,

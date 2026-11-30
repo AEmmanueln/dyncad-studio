@@ -2412,6 +2412,69 @@ print("  cat 80: dsD=58.945 dsL=32.377; N(80)=2e6, N(160)=2.5e5 (m=3), "
       "Miner D=%.4f (0.4 + 0.9766) -> fails" % _D)
 print("EC3-1-9 fatigue OK")
 
+# ---------- footfall / floor vibration ----------
+print("\n== Footfall (floor vibration): SDOF resonance + impulse response ==")
+# resonance: a = F/(2 zeta Me). F=100 N, zeta=0.03, Me=20000 kg
+#   -> a = 100/1200 = 0.0833333 m/s2, rms = a/sqrt2 = 0.0589256, R = 11.785
+_ap, _ar = C._footfall_resonant(100.0, 0.03, 20000.0)
+assert abs(_ap - 100.0 / 1200.0) < 1e-15, _ap
+assert abs(_ar - _ap / 2 ** 0.5) < 1e-15
+assert abs(C._response_factor(_ar, 0.005) - 11.78511) < 1e-4
+# it is exactly the SDOF resonant amplification: a = w^2 * (F/k)/(2 zeta)
+_f1, _Me, _z = 6.0, 20000.0, 0.03
+_w = 2 * _mt.pi * _f1; _k = _Me * _w * _w
+assert abs(_ap - (_w ** 2) * (100.0 / _k) / (2 * _z)) < 1e-12
+# halving the damping doubles the response; the mode factors multiply
+assert abs(C._footfall_resonant(100.0, 0.015, 20000.0)[0] - 2 * _ap) < 1e-15
+assert abs(C._footfall_resonant(100.0, 0.03, 20000.0, 0.7, 0.5)[0]
+           - 0.35 * _ap) < 1e-15
+# impulse: v = I/Me, then v(t) = v e^(-zeta w t) sin(w t); the rms over one
+# footfall period must match numerical quadrature of that very signal
+_I, _f1h, _Tp = 50.0, 15.0, 0.5
+_vp, _vr = C._footfall_impulsive(_I, 20000.0, _f1h, 0.03, _Tp)
+assert abs(_vp - _I / 20000.0) < 1e-18, _vp
+_wh = 2 * _mt.pi * _f1h
+_N = 400000
+_acc = 0.0
+for _i in range(_N):
+    _t = _Tp * (_i + 0.5) / _N
+    _vt = _vp * _mt.exp(-0.03 * _wh * _t) * _mt.sin(_wh * _t)
+    _acc += _vt * _vt
+_vr_num = (_acc / _N) ** 0.5
+assert abs(_vr - _vr_num) / _vr_num < 1e-5, (_vr, _vr_num)
+# zero damping: the rms of e^0 sin over a whole number of cycles is v/sqrt2
+_v0, _vr0 = C._footfall_impulsive(50.0, 20000.0, 10.0, 0.0, 1.0)
+assert abs(_vr0 - _v0 / 2 ** 0.5) < 1e-12, _vr0
+# response factors against the two base curves
+assert abs(C._response_factor(1.0e-4, 1.0e-4) - 1.0) < 1e-15
+assert abs(C._response_factor(0.005, 0.005) - 1.0) < 1e-15
+# end to end, low-frequency (resonant) floor: 3rd harmonic of a 746 N walker
+# -> F = 0.059*746 = 44.014 N, a_rms = 44.014/(2*0.03*20000)/sqrt2
+C.form_dialog = lambda title, fields: {"f1": 6.0, "Me": 20000.0, "zeta": 3.0,
+    "fp": 2.0, "Q": 746.0, "h": "3rd harmonic (0.059)", "mue": 1.0,
+    "mur": 1.0, "fcut": 10.0, "I": 0.0, "use": "Office (R <= 8)"}
+gFF = {}; C.info = lambda m, g=gFF: g.setdefault("msg", m)
+C.FootfallAnalysis().Activated()
+_Rexp = (0.059 * 746.0 / (2 * 0.03 * 20000.0) / 2 ** 0.5) / 0.005
+assert "RESONANT" in gFF["msg"] and ("R = %.2f" % _Rexp) in gFF["msg"], \
+    (gFF["msg"][:300], _Rexp)
+assert "OK" in gFF["msg"] and _Rexp < 8.0
+# high-frequency floor takes the impulsive branch
+C.form_dialog = lambda title, fields: {"f1": 15.0, "Me": 20000.0,
+    "zeta": 3.0, "fp": 2.0, "Q": 746.0, "h": "1st harmonic (0.436)",
+    "mue": 1.0, "mur": 1.0, "fcut": 10.0, "I": 50.0,
+    "use": "Office (R <= 8)"}
+gFF2 = {}; C.info = lambda m, g=gFF2: g.setdefault("msg", m)
+C.FootfallAnalysis().Activated()
+assert "IMPULSIVE" in gFF2["msg"], gFF2["msg"][:200]
+assert ("R = %.2f" % (_vr / 1.0e-4)) in gFF2["msg"], _vr / 1e-4
+print("  resonance a=F/(2 zeta Me)=0.08333 -> rms 0.05893, R=11.79 (and the "
+      "SDOF w^2(F/k)/2zeta identity); impulse rms matches quadrature of "
+      "v e^(-zwt)sin(wt) to 1e-5, zero damping -> v/sqrt2; 6 Hz floor "
+      "R=%.2f (resonant, OK), 15 Hz floor R=%.2f (impulsive)"
+      % (_Rexp, _vr / 1e-4))
+print("footfall OK")
+
 # ---------- pile group under a rigid cap ----------
 print("\n== Pile group (rigid cap): equilibrium identities exact ==")
 # 4 piles at (+-1500, +-1500), N = 2000 kN, My = 600 kNm:

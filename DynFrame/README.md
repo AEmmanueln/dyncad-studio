@@ -541,6 +541,20 @@ spreadsheets at the root.
   immediate. (Validated: a cantilever peaks at its exact f₁ = 16.18 Hz with
   DAF = 9.70 ≈ 0.97/2ζ, flattening to 2.48 ≈ 1/2ζ at ζ = 20 %, and → 1.0
   well below resonance.)
+- **Footfall (Floor Vibration)** — floor vibration under walking, Robot's
+  footfall analysis: a **low-frequency floor** responds by **resonance** when
+  a walking harmonic coincides with its mode, giving
+  a = μ_e·μ_r·F_h/(2ζ·M_e) (the SDOF resonant amplification) and
+  a_rms = a/√2; a **high-frequency floor** responds to each footfall as an
+  **impulse**, v = μ_e·μ_r·I/M_e decaying as v·e^(−ζωt)·sin(ωt), whose rms
+  over one footfall period is evaluated in **closed form with no
+  "many-cycles" approximation**. Either way the answer is an ISO 2631 /
+  BS 6472 **response factor R** against the usage limit (R ≤ 8 offices, ≤ 4
+  residential, ≤ 1 surgeries), and the command tells you which pacing rate
+  actually drives the mode. (Validated: the resonant branch against the
+  w²(F/k)/2ζ identity and its damping/mode-factor scaling; the impulsive rms
+  against numerical quadrature of the decaying sinusoid itself to 1 part in
+  10⁵, and → v/√2 at zero damping.)
 - **Calculation Note** — one printable report for the whole model, like
   Robot's printout note: the model summary (members, sections, plates,
   supports, load objects, cases, combinations) followed by **every result

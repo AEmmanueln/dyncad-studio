@@ -2357,6 +2357,60 @@ def _fctm(fck):
     return 2.12 * math.log(1.0 + (fck + 8.0) / 10.0)
 
 
+def _footfall_resonant(Fh, zeta, Me, mu_e=1.0, mu_r=1.0):
+    """Steady-state RESONANT footfall response of a mode, the SDOF result: a
+    harmonic force amplitude Fh at the mode's own frequency gives a peak
+    acceleration a = mu_e mu_r Fh/(2 zeta M_e) (because the static deflection
+    F/(M w^2) is amplified by 1/(2 zeta) and a = w^2 x), and the rms is the
+    peak over sqrt(2). Me in kg, Fh in N -> a in m/s^2. mu_e and mu_r are the
+    mode-shape ordinates at the walking and response points (1.0 = both at the
+    mode's peak, the conservative case). Returns (a_peak, a_rms)."""
+    den = 2.0 * float(zeta) * float(Me)
+    if den <= 0.0:
+        return 0.0, 0.0
+    a = mu_e * mu_r * float(Fh) / den
+    return a, a / (2.0 ** 0.5)
+
+
+def _footfall_impulsive(I, Me, f1, zeta, Tp, mu_e=1.0, mu_r=1.0):
+    """TRANSIENT (impulsive) footfall response of a high-frequency floor: an
+    effective impulse I (N.s) gives the mode a peak velocity
+    v = mu_e mu_r I/M_e, which then decays as v(t) = v e^(-zeta w t) sin(w t).
+    The rms over one footfall period Tp is v sqrt(J/Tp) with
+
+        J = integral(0..Tp) e^(-2 zeta w t) sin^2(w t) dt
+
+    evaluated in closed form (no 'many cycles' approximation), so the result
+    is exact for any damping and step rate. Returns (v_peak, v_rms)."""
+    import math
+    Me = float(Me)
+    if Me <= 0.0 or Tp <= 0.0:
+        return 0.0, 0.0
+    v = mu_e * mu_r * float(I) / Me
+    w = 2.0 * math.pi * float(f1)
+    p = 2.0 * float(zeta) * w          # decay of the squared envelope
+    q = 2.0 * w
+    T = float(Tp)
+    if p <= 0.0:
+        J = 0.5 * T - math.sin(q * T) / (2.0 * q) if q > 0 else 0.5 * T
+    else:
+        i1 = (1.0 - math.exp(-p * T)) / p
+        i2 = ((p + math.exp(-p * T) * (q * math.sin(q * T)
+                                       - p * math.cos(q * T)))
+              / (p * p + q * q))
+        J = 0.5 * i1 - 0.5 * i2
+    J = max(J, 0.0)
+    return v, v * (J / T) ** 0.5
+
+
+def _response_factor(rms, base):
+    """ISO 2631 / BS 6472 response factor: the rms response divided by the
+    base-curve value (0.005 m/s^2 for vertical acceleration, 1e-4 m/s for
+    velocity). R = 1 is the base curve; offices are commonly limited to
+    R = 8, residences to R = 4 and surgeries to R = 1."""
+    return (float(rms) / base) if base > 0 else 0.0
+
+
 _FATIGUE_CATS = [160.0, 140.0, 125.0, 112.0, 100.0, 90.0, 80.0, 71.0,
                  63.0, 56.0, 50.0, 45.0, 40.0, 36.0]
 
@@ -9481,6 +9535,135 @@ class EndPlateEC3:
                 sj["zeq"], jcls, vals.get("lbeam", 6000.0) / 1e3,
                 vals.get("braced", "Braced").lower(), lim_r / 1e6,
                 lim_p / 1e6))
+
+
+class FootfallAnalysis:
+    """Floor vibration (footfall) response: the resonant response of a
+    low-frequency floor and the impulsive response of a high-frequency one,
+    reported as an ISO 2631 / BS 6472 response factor."""
+
+    # walking harmonic Fourier coefficients (dynamic load factors) commonly
+    # tabulated for walking, SCI P354 / CCIP-016 style
+    _DLF = {"1st harmonic (0.436)": (1, 0.436),
+            "2nd harmonic (0.121)": (2, 0.121),
+            "3rd harmonic (0.059)": (3, 0.059),
+            "4th harmonic (0.031)": (4, 0.031)}
+    _USE = {"Office (R <= 8)": 8.0, "Residential (R <= 4)": 4.0,
+            "Shopping / general (R <= 16)": 16.0,
+            "Surgery / sensitive (R <= 1)": 1.0}
+
+    def GetResources(self):
+        return {"Pixmap": _icon("footfall"),
+                "MenuText": "Footfall (Floor Vibration)",
+                "ToolTip": "Floor vibration under walking, like Robot's "
+                           "footfall analysis: the RESONANT response of a "
+                           "low-frequency floor (a = mu_e mu_r F_h/2 zeta M_e "
+                           "when a walking harmonic hits the mode) or the "
+                           "IMPULSIVE response of a high-frequency one "
+                           "(v = I/M_e decaying over a footfall period), "
+                           "reported as the ISO 2631 / BS 6472 response "
+                           "factor R against the usage limit.", "Accel": "A, V"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        import math
+        vals = form_dialog("Footfall (Floor Vibration)", [
+            {"key": "_i", "kind": "info", "default":
+             "Enter the floor's fundamental frequency and modal mass (from "
+             "Modal Analysis - the modal mass of a simply supported one-way "
+             "floor is about half its total mass). A floor below the cut-off "
+             "responds by RESONANCE when a walking harmonic coincides with "
+             "its frequency; a stiffer one responds to each footfall as an "
+             "IMPULSE. The mode-shape factors are 1.0 when the walker and the "
+             "receiver are both at the mode's peak (the conservative case). "
+             "The walking coefficients follow the usual published values - "
+             "check them against your own design guide."},
+            {"key": "f1", "label": "Fundamental frequency f1 (Hz)",
+             "kind": "float", "default": 6.0},
+            {"key": "Me", "label": "Modal mass M_e (kg)", "kind": "float",
+             "default": 20000.0},
+            {"key": "zeta", "label": "Damping ratio (%)", "kind": "float",
+             "default": 3.0},
+            {"key": "fp", "label": "Pacing rate f_p (Hz)", "kind": "float",
+             "default": 2.0},
+            {"key": "Q", "label": "Walker weight Q (N)", "kind": "float",
+             "default": 746.0},
+            {"key": "h", "label": "Resonant harmonic", "kind": "combo",
+             "options": list(self._DLF.keys()),
+             "default": "3rd harmonic (0.059)"},
+            {"key": "mue", "label": "Mode factor at the walking point",
+             "kind": "float", "default": 1.0},
+            {"key": "mur", "label": "Mode factor at the response point",
+             "kind": "float", "default": 1.0},
+            {"key": "fcut", "label": "Low/high frequency cut-off (Hz)",
+             "kind": "float", "default": 10.0},
+            {"key": "I", "label": "Effective impulse I (N.s, high-f floors)",
+             "kind": "float", "default": 0.0},
+            {"key": "use", "label": "Usage limit", "kind": "combo",
+             "options": list(self._USE.keys()), "default": "Office (R <= 8)"},
+        ])
+        if not vals:
+            return
+        f1 = max(vals["f1"], 1e-6); Me = max(vals["Me"], 1e-9)
+        zeta = max(vals["zeta"] / 100.0, 1e-5)
+        fp = max(vals["fp"], 1e-6); Q = max(vals["Q"], 0.0)
+        hnum, alpha = self._DLF.get(vals["h"], (3, 0.059))
+        mue = vals.get("mue", 1.0); mur = vals.get("mur", 1.0)
+        fcut = max(vals.get("fcut", 10.0), 1e-6)
+        Rlim = self._USE.get(vals.get("use"), 8.0)
+        low = f1 <= fcut
+        if low:
+            Fh = alpha * Q
+            a_pk, a_rms = _footfall_resonant(Fh, zeta, Me, mue, mur)
+            R = _response_factor(a_rms, 0.005)
+            # which pacing rate actually drives this mode at this harmonic
+            fp_crit = f1 / hnum
+            detail = ("RESONANT response (f1 = %.2f Hz <= cut-off %.1f Hz)\n"
+                      "Harmonic %d, DLF alpha = %.3f -> F_h = %.1f N\n"
+                      "Peak acceleration a = mu_e mu_r F_h/(2 zeta M_e) = "
+                      "%.5f m/s2\nRMS acceleration = %.5f m/s2 "
+                      "(= %.2f%% g)\n"
+                      "This mode is driven at a pacing rate of %.2f Hz "
+                      "(harmonic %d x %.2f = %.2f Hz); the entered rate is "
+                      "%.2f Hz%s"
+                      % (f1, fcut, hnum, alpha, Fh, a_pk, a_rms,
+                         100.0 * a_rms / 9.81, fp_crit, hnum, fp_crit, f1,
+                         fp, "" if abs(hnum * fp - f1) < 0.25 * f1 else
+                         " - resonance at this harmonic needs a rate near "
+                         "%.2f Hz, so the real response may be lower"
+                         % fp_crit))
+            base = "0.005 m/s2 (vertical acceleration)"
+        else:
+            I = vals.get("I", 0.0)
+            if I <= 0.0:
+                # the usual design impulse for walking, scaled by the walker
+                I = 54.0 * (fp ** 1.43) / (f1 ** 1.30) * (Q / 700.0)
+                inote = " (from the usual walking expression)"
+            else:
+                inote = ""
+            Tp = 1.0 / fp
+            v_pk, v_rms = _footfall_impulsive(I, Me, f1, zeta, Tp, mue, mur)
+            R = _response_factor(v_rms, 1.0e-4)
+            detail = ("IMPULSIVE response (f1 = %.2f Hz > cut-off %.1f Hz)\n"
+                      "Effective impulse I = %.2f N.s%s\n"
+                      "Peak velocity v = mu_e mu_r I/M_e = %.6f m/s\n"
+                      "RMS velocity over one footfall period (%.3f s) = "
+                      "%.6f m/s"
+                      % (f1, fcut, I, inote, v_pk, Tp, v_rms))
+            base = "1e-4 m/s (vertical velocity)"
+        info("Footfall (floor vibration) assessment.\n\n%s\n\n"
+             "Response factor R = %.2f  (base curve %s)\n"
+             "Usage limit R <= %.0f -> %s\n\n"
+             "A single mode with the modal mass entered. Take f1 and the "
+             "modal mass from Modal Analysis, and remember the mode-shape "
+             "factors: with the walker and the receiver both at the mode's "
+             "peak (1.0 x 1.0) this is the worst case. Damping is the whole "
+             "answer at resonance - bare floors are nearer 1-2%%, fitted-out "
+             "ones 3%%+."
+             % (detail, R, base, Rlim,
+                "OK" if R <= Rlim else "FAILS the usage limit"))
 
 
 class FatigueEC3:
@@ -17150,6 +17333,7 @@ _add("DynFrame_TimberEC5", TimberEC5)
 _add("DynFrame_BasePlateEC3", BasePlateEC3)
 _add("DynFrame_EndPlateEC3", EndPlateEC3)
 _add("DynFrame_CompositeBeamEC4", CompositeBeamEC4)
+_add("DynFrame_FootfallAnalysis", FootfallAnalysis)
 _add("DynFrame_FatigueEC3", FatigueEC3)
 _add("DynFrame_PileGroupEC7", PileGroupEC7)
 _add("DynFrame_BoltedConnEC3", BoltedConnEC3)

@@ -64,6 +64,7 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
         results = ["DynFrame_RunAnalysis", "DynFrame_ModalAnalysis",
                    "DynFrame_BucklingAnalysis", "DynFrame_ResponseSpectrum",
                    "DynFrame_LateralForceEC8", "DynFrame_HarmonicAnalysis",
+                   "DynFrame_FootfallAnalysis",
                    "DynFrame_ImportGroundMotion", "DynFrame_GMSpectrum",
                    "DynFrame_TimeHistory", "DynFrame_Envelope",
                    "DynFrame_MovingLoad", "DynFrame_CodeCheck",

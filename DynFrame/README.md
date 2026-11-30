@@ -255,6 +255,25 @@ spreadsheets at the root.
   allocation Mj = 90 kN·m exactly, V_wp,Rd / F_c,fb of a UB356 joint to the
   digit, and the whole stiffness chain to S_j,ini = 15 557 kN·m/rad with
   every coefficient to 1 part in 10⁵.)
+- **Fatigue Check (EC3-1-9)** — fatigue assessment against a **detail
+  category**: the S-N curve with the **m = 3** branch above the
+  constant-amplitude limit Δσ_D = (2/5)^⅓·Δσ_c at 5×10⁶ cycles, **m = 5** down
+  to the cut-off Δσ_L = (5/100)^⅕·Δσ_D at 10⁸ cycles, and unlimited life
+  below it; the endurance N_R of each stress range and the **Palmgren-Miner**
+  cumulative damage D = Σn_i/N_Ri with γ_Ff and γ_Mf, plus the governing
+  block. (Validated: Δσ_D = 58.945 and Δσ_L = 32.377 for category 80, the
+  curve through 2×10⁶ at the category, the branches meeting exactly at
+  5×10⁶, the cut-off exactly at 10⁸, N(160) = 250 000, N(40) = 3.475×10⁷, and
+  Miner D = 1.3766 from 0.4 + 0.9766.)
+- **Pile Group (cap)** — a pile group under a **rigid cap**: the elastic
+  distribution **P_i = N/n + M_y·x_i/Σx² − M_x·y_i/Σy²** over a pile grid,
+  with the maximum and minimum pile loads, the **uplift** check (flagged when
+  the tensile capacity cannot take it) and the utilisation. The three
+  equilibrium identities ΣP = N, ΣP·x = M_y, ΣP·y = −M_x are reported as a
+  check and hold exactly. (Validated: 4 piles at ±1500 under 2000 kN + 600
+  kN·m give 600/400 kN with all three identities exact, a 3×2 grid under
+  biaxial moment likewise, and a large moment correctly puts piles in
+  tension.)
 - **Composite Beam (EC4)** — design a composite steel-concrete beam to
   EN 1994-1-1, the way Robot's composite module does: the **effective slab
   width** b_eff = b₀ + Σ min(L_e/8, b_i) (5.4.1.2); the **plastic moment

@@ -87,6 +87,15 @@ analysis); the St-Venant torsion check matches to a few percent.
   15 557 kN·m/rad, every coefficient to 1 part in 10⁵, with the 5.2.2.5
   classification and its braced/unbraced limits); EN 1990 combinations exact;
   SLS deflection.
+- **Fatigue (EC3-1-9)** — Δσ_D = 58.945 / Δσ_L = 32.377 for category 80, the
+  curve through 2×10⁶ cycles at the category, the m = 3 and m = 5 branches
+  meeting exactly at 5×10⁶ and the cut-off exactly at 10⁸, N(160) = 250 000,
+  N(40) = 3.475×10⁷, γ_Mf scaling as 1/γ³, and Palmgren-Miner
+  D = 1.3766 = 0.4 + 0.9766.
+- **Pile groups** — the rigid-cap distribution satisfies ΣP = N, ΣP·x = M_y and
+  ΣP·y = −M_x exactly (4-pile and biaxial 3×2 grids), gives 600/400 kN for
+  2000 kN + 600 kN·m at ±1500, shares pure axial load equally and puts piles
+  into tension under a large moment.
 - **Composite beams (EC4)** — E_cm to Table 3.1; b_eff with both the L_e/8 and
   b_i branches; stud P_Rd = 81.66 kN (shank) against 83.13 (concrete) with the
   α = 1 / 0.2(h_sc/d+1) / 0 branches; an IPE 400 + 120 mm C30/37 slab gives

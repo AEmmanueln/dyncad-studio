@@ -2357,6 +2357,91 @@ def _fctm(fck):
     return 2.12 * math.log(1.0 + (fck + 8.0) / 10.0)
 
 
+_FATIGUE_CATS = [160.0, 140.0, 125.0, 112.0, 100.0, 90.0, 80.0, 71.0,
+                 63.0, 56.0, 50.0, 45.0, 40.0, 36.0]
+
+
+def _fatigue_limits(dsc):
+    """EN 1993-1-9 Fig 7.1 S-N curve limits for a detail category dsc (the
+    stress range at 2e6 cycles): the constant-amplitude fatigue limit at
+    5e6 cycles dsD = (2/5)^(1/3) dsc, and the cut-off limit at 1e8 cycles
+    dsL = (5/100)^(1/5) dsD. Returns (dsD, dsL)."""
+    dsD = (2.0 / 5.0) ** (1.0 / 3.0) * float(dsc)
+    dsL = (5.0 / 100.0) ** (1.0 / 5.0) * dsD
+    return dsD, dsL
+
+
+def _fatigue_NR(dsig, dsc, gMf=1.0):
+    """Endurance N_R (cycles to failure) for a stress range dsig against the
+    detail category dsc, EN 1993-1-9 7.1: the m = 3 branch above the
+    constant-amplitude limit, m = 5 between it and the cut-off, and infinite
+    life below the cut-off. gMf divides the resistance side."""
+    ds = abs(float(dsig))
+    if ds <= 1e-12:
+        return float("inf")
+    dscd = float(dsc) / gMf
+    dsD, dsL = _fatigue_limits(dscd)
+    if ds >= dsD:
+        return 2.0e6 * (dscd / ds) ** 3
+    if ds >= dsL:
+        return 5.0e6 * (dsD / ds) ** 5
+    return float("inf")
+
+
+def _fatigue_damage(spectrum, dsc, gFf=1.0, gMf=1.0):
+    """Palmgren-Miner cumulative damage of a stress spectrum against a detail
+    category, EN 1993-1-9 A.5: D = sum n_i/N_Ri with the ranges factored by
+    gFf. `spectrum` is [(dsig, n)]. Returns (D, rows) where each row is
+    (dsig*gFf, n, N_R, n/N_R)."""
+    D = 0.0; rows = []
+    for (ds, n) in spectrum:
+        dse = abs(float(ds)) * gFf
+        NR = _fatigue_NR(dse, dsc, gMf)
+        d = (float(n) / NR) if NR != float("inf") else 0.0
+        D += d
+        rows.append((dse, float(n), NR, d))
+    return D, rows
+
+
+def _pile_group(piles, N, Mx=0.0, My=0.0):
+    """Pile loads of a group under a RIGID cap, the classic elastic
+    distribution: P_i = N/n + My x_i/sum(x^2) - Mx y_i/sum(y^2), with x_i, y_i
+    measured from the group centroid. `piles` is [(x, y)] in mm, N in N
+    (compression positive), Mx/My in N.mm. Returns (loads, info) where
+    loads[i] is the axial force of pile i; by construction sum(P) = N,
+    sum(P x) = My and sum(P y) = -Mx."""
+    n = len(piles)
+    if n == 0:
+        return [], {"n": 0, "cx": 0.0, "cy": 0.0, "sx2": 0.0, "sy2": 0.0}
+    cx = sum(p[0] for p in piles) / n
+    cy = sum(p[1] for p in piles) / n
+    xs = [p[0] - cx for p in piles]
+    ys = [p[1] - cy for p in piles]
+    sx2 = sum(x * x for x in xs)
+    sy2 = sum(y * y for y in ys)
+    loads = []
+    for (x, y) in zip(xs, ys):
+        P = N / n
+        if sx2 > 1e-12:
+            P += My * x / sx2
+        if sy2 > 1e-12:
+            P -= Mx * y / sy2
+        loads.append(P)
+    return loads, {"n": n, "cx": cx, "cy": cy, "sx2": sx2, "sy2": sy2,
+                   "xs": xs, "ys": ys}
+
+
+def _pile_grid(nx, ny, sx, sy):
+    """Pile coordinates of a regular nx x ny grid at spacings sx, sy, centred
+    on the group centroid."""
+    out = []
+    for i in range(max(int(nx), 1)):
+        for j in range(max(int(ny), 1)):
+            out.append(((i - (nx - 1) / 2.0) * sx,
+                        (j - (ny - 1) / 2.0) * sy))
+    return out
+
+
 def _ecm(fck):
     """Secant modulus of elasticity of concrete E_cm (MPa), EN 1992-1-1
     Table 3.1: E_cm = 22000 (f_cm/10)^0.3 with f_cm = f_ck + 8."""
@@ -9396,6 +9481,180 @@ class EndPlateEC3:
                 sj["zeq"], jcls, vals.get("lbeam", 6000.0) / 1e3,
                 vals.get("braced", "Braced").lower(), lim_r / 1e6,
                 lim_p / 1e6))
+
+
+class FatigueEC3:
+    """Fatigue assessment to EN 1993-1-9: the S-N curve of a detail category
+    and the Palmgren-Miner damage of a stress spectrum."""
+
+    def GetResources(self):
+        return {"Pixmap": _icon("fatigue"),
+                "MenuText": "Fatigue Check (EC3-1-9)",
+                "ToolTip": "Fatigue assessment to EN 1993-1-9: the detail "
+                           "category's S-N curve (m = 3 above the "
+                           "constant-amplitude limit at 5e6 cycles, m = 5 to "
+                           "the cut-off at 1e8), the endurance of each stress "
+                           "range and the Palmgren-Miner cumulative damage "
+                           "D = sum n/N of a spectrum - with the single-range "
+                           "life for a constant-amplitude detail.",
+                "Accel": "A, F"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        vals = form_dialog("Fatigue Check (EN 1993-1-9)", [
+            {"key": "_i", "kind": "info", "default":
+             "Pick the detail category (the stress range the detail survives "
+             "for 2 million cycles - Tables 8.1 to 8.10) and enter up to four "
+             "blocks of the stress spectrum. Damage D = sum n_i/N_Ri must not "
+             "exceed 1.0. A range below the cut-off limit causes no damage; "
+             "leave a block's cycle count at 0 to skip it."},
+            {"key": "cat", "label": "Detail category (MPa at 2e6 cycles)",
+             "kind": "combo",
+             "options": ["%.0f" % c for c in _FATIGUE_CATS], "default": "80"},
+            {"key": "gff", "label": "gamma_Ff (load)", "kind": "float",
+             "default": 1.0},
+            {"key": "gmf", "label": "gamma_Mf (resistance)", "kind": "float",
+             "default": 1.0},
+            {"key": "d1", "label": "Range 1 (MPa)", "kind": "float",
+             "default": 160.0},
+            {"key": "n1", "label": "Cycles 1", "kind": "float",
+             "default": 1.0e5},
+            {"key": "d2", "label": "Range 2 (MPa)", "kind": "float",
+             "default": 100.0},
+            {"key": "n2", "label": "Cycles 2", "kind": "float",
+             "default": 1.0e6},
+            {"key": "d3", "label": "Range 3 (MPa)", "kind": "float",
+             "default": 0.0},
+            {"key": "n3", "label": "Cycles 3", "kind": "float", "default": 0.0},
+            {"key": "d4", "label": "Range 4 (MPa)", "kind": "float",
+             "default": 0.0},
+            {"key": "n4", "label": "Cycles 4", "kind": "float", "default": 0.0},
+        ])
+        if not vals:
+            return
+        dsc = float(vals["cat"])
+        gFf = max(vals["gff"], 1e-6); gMf = max(vals["gmf"], 1e-6)
+        spec = [(vals["d%d" % k], vals["n%d" % k]) for k in (1, 2, 3, 4)
+                if vals["n%d" % k] > 0 and vals["d%d" % k] > 0]
+        if not spec:
+            info("Enter at least one spectrum block (a stress range and a "
+                 "cycle count)."); return
+        D, rows = _fatigue_damage(spec, dsc, gFf, gMf)
+        dsD, dsL = _fatigue_limits(dsc / gMf)
+        lines = "\n".join(
+            "   %7.1f MPa x %-12.4g -> N_R = %-12s  damage %.4f"
+            % (ds, n, ("%.4g" % NR) if NR != float("inf") else "unlimited", d)
+            for (ds, n, NR, d) in rows)
+        # the constant-amplitude life, when one block dominates
+        gov = max(rows, key=lambda r: r[3])
+        info("Fatigue check (EN 1993-1-9), detail category %.0f MPa.\n\n"
+             "Constant-amplitude limit  dsigma_D = %.2f MPa (5e6 cycles)\n"
+             "Cut-off limit             dsigma_L = %.2f MPa (1e8 cycles)\n"
+             "(gamma_Ff = %.2f, gamma_Mf = %.2f)\n\n%s\n\n"
+             "Palmgren-Miner damage D = %.4f -> %s\n"
+             "Governing block: %.1f MPa (%.0f%% of the damage)%s\n\n"
+             "A range below the cut-off is treated as causing no damage. The "
+             "m = 3 branch applies above dsigma_D and m = 5 between dsigma_D "
+             "and dsigma_L."
+             % (dsc, dsD, dsL, gFf, gMf, lines, D,
+                "OK" if D <= 1.0 else "FAILS - exceeds unit damage",
+                gov[0], 100.0 * gov[3] / D if D > 0 else 0.0,
+                ("\nLife at that range alone: %.4g cycles" % gov[2])
+                if gov[2] != float("inf") else ""))
+
+
+class PileGroupEC7:
+    """Rigid-cap pile group: the elastic load distribution under axial load
+    and biaxial moment, with the per-pile capacity check."""
+
+    def GetResources(self):
+        return {"Pixmap": _icon("pile"), "MenuText": "Pile Group (cap)",
+                "ToolTip": "Pile group under a rigid cap: the elastic "
+                           "distribution P_i = N/n + My x_i/sum x^2 - "
+                           "Mx y_i/sum y^2 over a pile grid, with the maximum "
+                           "and minimum pile loads, the uplift (tension) "
+                           "check and the utilisation against the pile's "
+                           "compressive and tensile capacity - the pile-cap "
+                           "analysis Robot's foundations do.", "Accel": "A, P"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        vals = form_dialog("Pile Group (rigid cap)", [
+            {"key": "_i", "kind": "info", "default":
+             "A regular pile grid under a rigid cap. The cap is assumed rigid "
+             "and the piles elastic and identical, which gives the classic "
+             "linear distribution; sum(P) = N, sum(P x) = My and "
+             "sum(P y) = -Mx hold exactly. Enter the pile capacities as "
+             "positive values (the tensile one may be 0 for piles that cannot "
+             "take uplift)."},
+            {"key": "nx", "label": "Piles in X", "kind": "int", "default": 3},
+            {"key": "ny", "label": "Piles in Y", "kind": "int", "default": 2},
+            {"key": "sx", "label": "Spacing in X (mm)", "kind": "float",
+             "default": 1800.0},
+            {"key": "sy", "label": "Spacing in Y (mm)", "kind": "float",
+             "default": 1800.0},
+            {"key": "N", "label": "Axial load N (kN, + compression)",
+             "kind": "float", "default": 3000.0},
+            {"key": "Mx", "label": "Moment Mx about X (kNm)", "kind": "float",
+             "default": 0.0},
+            {"key": "My", "label": "Moment My about Y (kNm)", "kind": "float",
+             "default": 900.0},
+            {"key": "Rc", "label": "Pile compressive capacity (kN)",
+             "kind": "float", "default": 800.0},
+            {"key": "Rt", "label": "Pile tensile capacity (kN, 0 = none)",
+             "kind": "float", "default": 0.0},
+        ])
+        if not vals:
+            return
+        piles = _pile_grid(int(vals["nx"]), int(vals["ny"]),
+                           max(vals["sx"], 1e-6), max(vals["sy"], 1e-6))
+        N = vals["N"] * 1e3
+        Mx = vals["Mx"] * 1e6; My = vals["My"] * 1e6
+        loads, inf_ = _pile_group(piles, N, Mx, My)
+        if not loads:
+            info("No piles in the group."); return
+        Rc = max(vals["Rc"], 1e-9) * 1e3
+        Rt = max(vals["Rt"], 0.0) * 1e3
+        Pmax = max(loads); Pmin = min(loads)
+        util_c = Pmax / Rc if Rc > 0 else 0.0
+        upl = [i for i, P in enumerate(loads) if P < -1e-6]
+        util_t = ((-Pmin) / Rt) if (Rt > 0 and Pmin < 0) else (
+            1e9 if (Pmin < -1e-6 and Rt <= 0) else 0.0)
+        util = max(util_c, util_t if util_t < 1e8 else 1e9)
+        lines = "\n".join(
+            "   pile %2d at (%7.0f, %7.0f):  P = %9.1f kN%s"
+            % (i + 1, piles[i][0], piles[i][1], P / 1e3,
+               "   UPLIFT" if P < -1e-6 else "")
+            for i, P in enumerate(loads))
+        # the exact equilibrium identities, reported as a check
+        sP = sum(loads)
+        sPx = sum(P * x for P, x in zip(loads, inf_["xs"]))
+        sPy = sum(P * y for P, y in zip(loads, inf_["ys"]))
+        info("Pile group under a rigid cap: %d pile(s) (%d x %d at %.0f x "
+             "%.0f mm).\n\n%s\n\n"
+             "Max pile load %.1f kN (capacity %.1f -> utilisation %.2f)\n"
+             "Min pile load %.1f kN%s\n\n"
+             "Equilibrium check: sum(P) = %.1f kN (N = %.1f), sum(P x) = "
+             "%.1f kNm (My = %.1f), sum(P y) = %.1f kNm (-Mx = %.1f)\n\n"
+             "Overall utilisation %.2f -> %s\n\n"
+             "A rigid cap with identical elastic piles. Check the cap itself "
+             "for bending and punching (Pad Footing / Punching Shear), the "
+             "pile group's geotechnical capacity to EN 1997 including group "
+             "effects, and the minimum spacing (usually 3 diameters)."
+             % (len(loads), int(vals["nx"]), int(vals["ny"]), vals["sx"],
+                vals["sy"], lines, Pmax / 1e3, Rc / 1e3, util_c, Pmin / 1e3,
+                ("\n%d pile(s) in TENSION - %s" % (
+                    len(upl),
+                    ("capacity %.1f kN -> utilisation %.2f" % (Rt / 1e3, util_t))
+                    if Rt > 0 else
+                    "but the tensile capacity is 0: the group cannot take "
+                    "uplift as modelled")) if upl else "  (no uplift)",
+                sP / 1e3, N / 1e3, sPx / 1e6, My / 1e6, sPy / 1e6, -Mx / 1e6,
+                util, "OK" if util <= 1.0 else "FAIL"))
 
 
 class CompositeBeamEC4:
@@ -16891,6 +17150,8 @@ _add("DynFrame_TimberEC5", TimberEC5)
 _add("DynFrame_BasePlateEC3", BasePlateEC3)
 _add("DynFrame_EndPlateEC3", EndPlateEC3)
 _add("DynFrame_CompositeBeamEC4", CompositeBeamEC4)
+_add("DynFrame_FatigueEC3", FatigueEC3)
+_add("DynFrame_PileGroupEC7", PileGroupEC7)
 _add("DynFrame_BoltedConnEC3", BoltedConnEC3)
 _add("DynFrame_FilletWeldEC3", FilletWeldEC3)
 _add("DynFrame_MasonryEC6", MasonryEC6)

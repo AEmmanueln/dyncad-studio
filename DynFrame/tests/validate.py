@@ -2369,6 +2369,88 @@ print("  b_eff=2500 (Le/8); P_Rd=81.66 kN (shank 81.66 / concrete 83.13, "
       "connection needs 35.07 studs")
 print("EC4 composite beam OK")
 
+# ---------- EC3-1-9 fatigue ----------
+print("\n== EN 1993-1-9 fatigue (S-N curve + Palmgren-Miner) ==")
+# category 80: dsD = (2/5)^(1/3)*80 = 58.9453, dsL = (5/100)^(1/5)*dsD
+#   = 0.549280*58.9453 = 32.3771
+_dD, _dL = C._fatigue_limits(80.0)
+assert abs(_dD - 58.9453) < 1e-3, _dD
+assert abs(_dL - 32.3771) < 1e-3, _dL
+# the curve passes through the category at 2e6 cycles by definition
+assert abs(C._fatigue_NR(80.0, 80.0) - 2.0e6) / 2e6 < 1e-12
+# m = 3 branch: doubling the range cuts the life by 8
+assert abs(C._fatigue_NR(160.0, 80.0) - 250000.0) < 1e-6
+assert abs(C._fatigue_NR(100.0, 80.0) - 1.024e6) < 1.0   # 2e6*(80/100)^3
+# the two branches meet at dsD, giving exactly 5e6 cycles
+assert abs(C._fatigue_NR(_dD, 80.0) - 5.0e6) / 5e6 < 1e-9
+# m = 5 branch at 40 MPa: 5e6 (58.945/40)^5
+assert abs(C._fatigue_NR(40.0, 80.0) - 5.0e6 * (_dD / 40.0) ** 5) / 5e6 < 1e-9
+assert abs(C._fatigue_NR(40.0, 80.0) - 3.4749e7) / 3.4749e7 < 1e-3
+# below the cut-off: unlimited life, no damage
+assert C._fatigue_NR(30.0, 80.0) == float("inf")
+# the cut-off is at 1e8 cycles by construction
+assert abs(C._fatigue_NR(_dL * 1.0000001, 80.0) - 1.0e8) / 1e8 < 1e-5
+# gamma_Mf reduces the resistance: a 1.35 factor shortens life by 1.35^3
+assert abs(C._fatigue_NR(80.0, 80.0, 1.35) - 2e6 / 1.35 ** 3) / 2e6 < 1e-9
+# Miner: 1e5 at 160 (N=2.5e5 -> 0.4) + 1e6 at 100 (N=1.024e6 -> 0.9766)
+_D, _rw = C._fatigue_damage([(160.0, 1e5), (100.0, 1e6)], 80.0)
+assert abs(_rw[0][3] - 0.4) < 1e-9 and abs(_rw[1][2] - 1.024e6) < 1.0
+assert abs(_D - 1.376563) < 1e-5, _D          # > 1 -> fails
+# a spectrum entirely below the cut-off is harmless
+assert C._fatigue_damage([(25.0, 1e9)], 80.0)[0] == 0.0
+# gamma_Ff scales the applied ranges
+assert abs(C._fatigue_damage([(80.0, 1e6)], 80.0, 1.15)[0]
+           - 1e6 / (2e6 / 1.15 ** 3)) < 1e-9
+C.form_dialog = lambda title, fields: {"cat": "80", "gff": 1.0, "gmf": 1.0,
+    "d1": 160.0, "n1": 1.0e5, "d2": 100.0, "n2": 1.0e6,
+    "d3": 0.0, "n3": 0.0, "d4": 0.0, "n4": 0.0}
+gFT = {}; C.info = lambda m, g=gFT: g.setdefault("msg", m)
+C.FatigueEC3().Activated()
+assert "D = 1.3766" in gFT["msg"] and "FAILS" in gFT["msg"], gFT["msg"][:200]
+print("  cat 80: dsD=58.945 dsL=32.377; N(80)=2e6, N(160)=2.5e5 (m=3), "
+      "branches meet at 5e6, N(40)=3.475e7 (m=5), unlimited below cut-off; "
+      "Miner D=%.4f (0.4 + 0.9766) -> fails" % _D)
+print("EC3-1-9 fatigue OK")
+
+# ---------- pile group under a rigid cap ----------
+print("\n== Pile group (rigid cap): equilibrium identities exact ==")
+# 4 piles at (+-1500, +-1500), N = 2000 kN, My = 600 kNm:
+#   sum x^2 = 4*1500^2 = 9e6 -> P = 500 +- 600e6*1500/9e6 = 600 / 400 kN
+_pg = [(1500.0, 1500.0), (1500.0, -1500.0), (-1500.0, 1500.0),
+       (-1500.0, -1500.0)]
+_ld, _in = C._pile_group(_pg, 2.0e6, 0.0, 600.0e6)
+assert abs(_in["sx2"] - 9.0e6) < 1e-6
+assert abs(max(_ld) / 1e3 - 600.0) < 1e-9, max(_ld)
+assert abs(min(_ld) / 1e3 - 400.0) < 1e-9, min(_ld)
+# the three equilibrium identities hold exactly
+assert abs(sum(_ld) - 2.0e6) < 1e-6
+assert abs(sum(P * x for P, x in zip(_ld, _in["xs"])) - 600.0e6) < 1e-3
+assert abs(sum(P * y for P, y in zip(_ld, _in["ys"]))) < 1e-3
+# pure axial load shares equally
+_le, _ = C._pile_group(_pg, 2.0e6)
+assert all(abs(P / 1e3 - 500.0) < 1e-9 for P in _le)
+# biaxial moment: both identities still hold, on an off-centre 3x2 grid
+_g32 = C._pile_grid(3, 2, 1800.0, 1800.0)
+assert len(_g32) == 6 and abs(sum(x for x, _y in _g32)) < 1e-9
+_l2, _i2 = C._pile_group(_g32, 3.0e6, 450.0e6, 900.0e6)
+assert abs(sum(_l2) - 3.0e6) < 1e-6
+assert abs(sum(P * x for P, x in zip(_l2, _i2["xs"])) - 900.0e6) < 1e-3
+assert abs(sum(P * y for P, y in zip(_l2, _i2["ys"])) + 450.0e6) < 1e-3
+# a big moment lifts the leeward piles into tension
+_l3, _ = C._pile_group(_pg, 1.0e6, 0.0, 3.0e9)
+assert min(_l3) < 0.0 and abs(sum(_l3) - 1.0e6) < 1e-6
+C.form_dialog = lambda title, fields: {"nx": 2, "ny": 2, "sx": 3000.0,
+    "sy": 3000.0, "N": 2000.0, "Mx": 0.0, "My": 600.0, "Rc": 800.0,
+    "Rt": 0.0}
+gPG = {}; C.info = lambda m, g=gPG: g.setdefault("msg", m)
+C.PileGroupEC7().Activated()
+assert "Max pile load 600.0" in gPG["msg"], gPG["msg"][:300]
+assert "no uplift" in gPG["msg"] and "0.75" in gPG["msg"]   # 600/800
+print("  4 piles at +-1500, N=2000 kN + My=600 kNm -> 600/400 kN with "
+      "sum(P)=N, sum(Px)=My, sum(Py)=-Mx exact; 3x2 biaxial grid also exact; "
+      "a large moment puts piles into tension")
+print("pile group OK")
+
 # ---------- harmonic (frequency response) ----------
 print("\n== Harmonic analysis (FRF): resonance DAF = 1/(2 zeta) ==")
 # cantilever, A=2000, I=1e6, L=2000, steel: f1 = (1.875^2/2pi) sqrt(EI/rhoA L^4)

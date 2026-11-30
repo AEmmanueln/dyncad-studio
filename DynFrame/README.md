@@ -246,9 +246,15 @@ spreadsheets at the root.
   the governing global limit (6.2.7.2) → **M_j,Rd** with the governing
   component per row. Effective lengths default to the circular /
   non-circular patterns (2πm, 4m+1.25e) with a manual l_eff override for
-  Table-6.6 α patterns. (Validated: T-stub modes 412.5 / 248.5 / 282.2 kN to
-  the hand calc with the mode flipping thick→3 / thin→1, the row allocation
-  Mj = 90 kN·m exactly, and V_wp,Rd / F_c,fb of a UB356 joint to the digit.)
+  Table-6.6 α patterns. It also reports the **rotational stiffness S_j,ini**
+  (EC3-1-8 6.3: the k₁/k₂ column-web and per-row k₃/k₄/k₅/k₁₀ coefficients
+  combined into k_eq and z_eq) and **classifies the joint** — rigid /
+  semi-rigid / nominally pinned — against the connected beam per 5.2.2.5
+  (k_b = 8 braced, 25 unbraced). (Validated: T-stub modes 412.5 / 248.5 /
+  282.2 kN to the hand calc with the mode flipping thick→3 / thin→1, the row
+  allocation Mj = 90 kN·m exactly, V_wp,Rd / F_c,fb of a UB356 joint to the
+  digit, and the whole stiffness chain to S_j,ini = 15 557 kN·m/rad with
+  every coefficient to 1 part in 10⁵.)
 - **Bolted Connection (EC3)** — check a bolt group in a shear/tension connection
   to EN 1993-1-8: per-bolt **shear** F_v,Rd (α_v·f_ub·A/γ_M2, threads in or out
   of the plane), **bearing** F_b,Rd (k₁·α_b·f_u·d·t/γ_M2 from the end/edge
@@ -491,6 +497,22 @@ spreadsheets at the root.
   shears go to the `LateralForce` table, and re-running replaces the case.
   (Validated: all four S_d(T) branches to the hand calc; a 2-storey column
   gives F_b = S_d·m exactly, split F_b/2 per level.)
+- **Harmonic Analysis (FRF)** — steady-state **frequency response**, Robot's
+  harmonic analysis: the nodal loads of a chosen case act as F₀·sin(Ωt) and
+  the damped response is built by modal superposition over a frequency sweep,
+  tabulating the peak displacement and the **dynamic amplification factor**
+  against static at each frequency, with the natural frequencies listed — so
+  the resonances, and how close a machine's running speed sits to one, are
+  immediate. (Validated: a cantilever peaks at its exact f₁ = 16.18 Hz with
+  DAF = 9.70 ≈ 0.97/2ζ, flattening to 2.48 ≈ 1/2ζ at ζ = 20 %, and → 1.0
+  well below resonance.)
+- **Calculation Note** — one printable report for the whole model, like
+  Robot's printout note: the model summary (members, sections, plates,
+  supports, load objects, cases, combinations) followed by **every result
+  table present in the document** — reactions, displacements, member forces,
+  code checks, group design, seismic, harmonic, footings, connections,
+  building physics — written to a single plain-text file you can archive or
+  print to PDF.
 - **Plates on elastic foundation (Winkler)** — give a plate a **modulus of
   subgrade reaction k** (N/mm³) in Add Plate and it bears on springs along
   its normal (k·A/3 per triangle node): a **raft on soil**, with no nodal

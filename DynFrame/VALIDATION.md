@@ -81,7 +81,14 @@ analysis); the St-Venant torsion check matches to a few percent.
   94.1/88.3/141.1 kN, weld 233.7 MPa; **end-plate joint** T-stub modes
   412.5/248.5/282.2 kN with the thick→mode-3 / thin→mode-1 flips, the 6.2.7.2
   row allocation M_j = 90 kN·m exact, and a UB356 joint's V_wp,Rd / F_c,fb to
-  the digit); EN 1990 combinations exact; SLS deflection.
+  the digit; the **6.3 stiffness chain** k₃/k₄/k₅/k₁₀ → k_eq → S_j,ini =
+  15 557 kN·m/rad, every coefficient to 1 part in 10⁵, with the 5.2.2.5
+  classification and its braced/unbraced limits); EN 1990 combinations exact;
+  SLS deflection.
+- **Harmonic (FRF)** — a tip-loaded cantilever resonates at its exact
+  f₁ = 16.18 Hz with DAF = 9.70 (≈ 0.97/2ζ, the mode-1 share of the static
+  tip deflection), flattens to 2.48 (≈ 1/2ζ) at ζ = 20 %, and reads 1.015
+  well below resonance.
 - **Seismic (EC8)** — all four design-spectrum S_d(T) branches to the hand
   calc; the **lateral force method** gives F_b = S_d(T1)·m exactly on a
   2-storey column (T1 = C_t·H^¾ on the plateau), split F_b/2 per level by
@@ -95,8 +102,8 @@ analysis); the St-Venant torsion check matches to a few percent.
 ## 3. Scope and honest limits
 
 DynFrame reproduces **Robot's workflow and core engineering** on FreeCAD's
-kernel. Known gaps (see the README): open-section warping torsion; joint
-rotational stiffness S_j (the end-plate joint gives M_j,Rd, not the
-semi-rigid spring); the Table-6.6 α effective-length chart (enter l_eff
-manually for a row beside the beam flange); pile groups; automatic code
+kernel. Known gaps (see the README): open-section warping torsion; the
+Table-6.6 α effective-length chart (enter l_eff manually for a row beside the
+beam flange); feeding S_j,ini back into the frame as a semi-rigid spring (it
+is reported and classified, not yet assembled); pile groups; automatic code
 detailing/drawings. CFD stays with OpenFOAM (see `CFD_with_OpenFOAM.md`).

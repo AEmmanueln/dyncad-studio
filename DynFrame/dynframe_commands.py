@@ -6595,6 +6595,223 @@ class LateralForceEC8:
                 Fb / 1000.0, len(fis), case, case))
 
 
+class HarmonicAnalysis:
+    """Steady-state frequency response (FRF) under a sinusoidal load pattern -
+    Robot's harmonic analysis. The nodal loads of a chosen case are applied as
+    F0 sin(Omega t) and the damped steady-state amplitude is computed by modal
+    superposition over a frequency sweep, revealing the resonances and the
+    dynamic amplification against the static response."""
+
+    def GetResources(self):
+        return {"Pixmap": _icon("harmonic"),
+                "MenuText": "Harmonic Analysis (FRF)",
+                "ToolTip": "Frequency-response analysis like Robot's harmonic: "
+                           "the chosen case's nodal loads oscillate at each "
+                           "frequency of a sweep and the damped steady-state "
+                           "peak displacement and dynamic amplification are "
+                           "tabulated (the resonances show up at the natural "
+                           "frequencies). For machinery and vibrating "
+                           "equipment.", "Accel": "A, H"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        import numpy as np
+        doc = FreeCAD.ActiveDocument
+        objs = [o for o in doc.Objects if is_analysis_elem(o)]
+        if not objs:
+            info("No members. Build the frame first."); return
+        cs = [c[0] for c in _cases(doc)]
+        vals = form_dialog("Harmonic Analysis (frequency response)", [
+            {"key": "_i", "kind": "info", "default":
+             "The NODAL loads of the case below are applied as F0 sin(Omega t) "
+             "and swept over the frequency range; the table gives the "
+             "steady-state peak displacement and the amplification against "
+             "static at each frequency. Member (distributed) loads are not "
+             "included - enter the oscillating force as nodal load(s)."},
+            {"key": "case", "label": "Load case (the F0 pattern)",
+             "kind": "combo", "options": cs, "default": cs[0]},
+            {"key": "fmin", "label": "Sweep from (Hz)", "kind": "float",
+             "default": 1.0},
+            {"key": "fmax", "label": "Sweep to (Hz)", "kind": "float",
+             "default": 50.0},
+            {"key": "nf", "label": "Frequency steps", "kind": "int",
+             "default": 60},
+            {"key": "zeta", "label": "Damping ratio (%)", "kind": "float",
+             "default": 5.0},
+            {"key": "nm", "label": "Modes", "kind": "int", "default": 12},
+        ])
+        if not vals:
+            return
+        zeta = max(float(vals["zeta"]) / 100.0, 1e-4)
+        fmin = max(float(vals["fmin"]), 1e-3)
+        fmax = max(float(vals["fmax"]), fmin)
+        nf = max(int(vals["nf"]), 1); nmodes = max(int(vals["nm"]), 1)
+
+        nodes = []
+
+        def nid(p, make=True):
+            for i, qv in enumerate(nodes):
+                if qv.distanceToPoint(p) <= 1.0:
+                    return i
+            if not make:
+                return -1
+            nodes.append(FreeCAD.Vector(p)); return len(nodes) - 1
+
+        bardata = []
+        for o in objs:
+            sp = _section_props_from_name(_elem_section(o))
+            if sp is None:
+                continue
+            A, Iy, Iz, J, c = sp
+            s, e = _elem_ends(o)
+            n1, n2 = nid(s), nid(e)
+            if n1 == n2:
+                continue
+            E, Gm, Fy, rho = _material(_elem_material(o))
+            bardata.append({"n1": n1, "n2": n2, "A": A, "Iy": Iy, "Iz": Iz,
+                            "J": J, "E": E, "G": Gm, "rho": rho})
+        if not bardata:
+            info("Could not build a model (check section names)."); return
+        fixed = set()
+        for o in doc.Objects:
+            r = getattr(o, "Restrain", None); at = getattr(o, "AtNode", None)
+            if r and at is not None:
+                i = nid(FreeCAD.Vector(at), make=False)
+                if i >= 0:
+                    for k, ch in enumerate(str(r)):
+                        if ch == "1":
+                            fixed.add(6 * i + k)
+        if not fixed:
+            err("No supports defined - add supports first."); return
+        # subdivide for modal accuracy (as Modal / Response Spectrum do)
+        NSUB = 4
+        fine = [FreeCAD.Vector(p) for p in nodes]
+
+        def fid(p):
+            for i, qv in enumerate(fine):
+                if qv.distanceToPoint(p) <= 0.5:
+                    return i
+            fine.append(FreeCAD.Vector(p)); return len(fine) - 1
+
+        subel = []
+        for b in bardata:
+            p1 = nodes[b["n1"]]; p2 = nodes[b["n2"]]; prev = b["n1"]
+            for s in range(1, NSUB + 1):
+                pt = p1 + vscale(p2 - p1, s / float(NSUB))
+                cur = b["n2"] if s == NSUB else fid(pt)
+                subel.append((prev, cur, b)); prev = cur
+        ndof = 6 * len(fine)
+        K = np.zeros((ndof, ndof)); M = np.zeros((ndof, ndof))
+        for (a, bidx, b) in subel:
+            T, L = _beam_T(fine[a], fine[bidx])
+            kl = _beam_k_local(b["E"], b["G"], b["A"], b["Iy"], b["Iz"],
+                               b["J"], L)
+            ml = _beam_mass_local(b["rho"] * 1e-3, b["A"], b["J"], L)
+            dofs = [6 * a + i for i in range(6)] \
+                + [6 * bidx + i for i in range(6)]
+            ix = np.ix_(dofs, dofs)
+            K[ix] += T.T @ kl @ T; M[ix] += T.T @ ml @ T
+        F = np.zeros(ndof); nF = 0
+        for o in doc.Objects:
+            if getattr(o, "LoadType", None) == "Nodal" \
+                    and getattr(o, "LoadCase", "") == vals["case"]:
+                at = getattr(o, "AtNode", None)
+                if at is None:
+                    continue
+                i = nid(FreeCAD.Vector(at), make=False)
+                if i < 0:
+                    continue
+                v = FreeCAD.Vector(getattr(o, "LoadVec"))
+                F[6 * i] += v.x; F[6 * i + 1] += v.y; F[6 * i + 2] += v.z
+                mv = getattr(o, "LoadMom", None)
+                if mv is not None:
+                    F[6 * i + 3] += mv.x; F[6 * i + 4] += mv.y
+                    F[6 * i + 5] += mv.z
+                nF += 1
+        if nF == 0:
+            info("Case '%s' has no nodal loads - the harmonic pattern is the "
+                 "case's NODAL loads (add one with Add Nodal Load)."
+                 % vals["case"])
+            return
+        free = [d for d in range(ndof) if d not in fixed]
+        try:
+            Kf = K[np.ix_(free, free)]; Mf = M[np.ix_(free, free)]
+            Lc = np.linalg.cholesky(Mf); Lci = np.linalg.inv(Lc)
+            Astd = Lci @ Kf @ Lci.T; Astd = 0.5 * (Astd + Astd.T)
+            w2, Y = np.linalg.eigh(Astd)
+        except Exception:
+            err("Modal solve failed - check supports."); return
+        order = [i for i in np.argsort(w2) if w2[i] > 1e-6][:nmodes]
+        Ff = F[free]
+        phis = []; gammas = []; ws = []
+        for idx in order:
+            phi = Lci.T @ Y[:, idx]
+            phis.append(phi); gammas.append(float(phi @ Ff))
+            ws.append(float(np.sqrt(w2[idx])))
+        posmap = {d: j for j, d in enumerate(free)}
+
+        def peak(uvec):
+            m = 0.0
+            for i in range(len(fine)):
+                s = 0.0
+                for k in range(3):
+                    d = 6 * i + k
+                    if d in posmap:
+                        s += abs(uvec[posmap[d]]) ** 2
+                m = max(m, s ** 0.5)
+            return m
+
+        # modal static response (the Omega -> 0 limit of the same sum)
+        ust = np.zeros(len(free))
+        for phi, g, w in zip(phis, gammas, ws):
+            ust = ust + phi * g / (w * w)
+        u0 = peak(ust)
+        rows = []
+        fnat = [w / (2.0 * np.pi) for w in ws]
+        for j in range(nf):
+            f = fmin + (fmax - fmin) * (j / (nf - 1.0) if nf > 1 else 0.0)
+            Om = 2.0 * np.pi * f
+            u = np.zeros(len(free), dtype=complex)
+            for phi, g, w in zip(phis, gammas, ws):
+                u = u + phi * (g / (w * w - Om * Om + 2j * zeta * w * Om))
+            up = peak(np.abs(u))
+            rows.append((f, up, up / u0 if u0 > 1e-12 else 0.0))
+        worst = max(rows, key=lambda t: t[1])
+        try:
+            sh = (doc.getObject("Harmonic")
+                  or doc.addObject("Spreadsheet::Sheet", "Harmonic"))
+            sh.Label = "Harmonic"; sh.clearAll()
+            sh.set("A1", "HARMONIC (FRF) - case '%s' x sin(wt), zeta=%.1f%%, "
+                   "%d modes" % (vals["case"], 100 * zeta, len(order)))
+            for c, h in zip("ABC", ["f (Hz)", "peak |u| (mm)",
+                                    "DAF (vs static)"]):
+                sh.set("%s2" % c, h)
+            rr = 3
+            for (f, up, daf) in rows:
+                sh.set("A%d" % rr, "%.3f" % f); sh.set("B%d" % rr, "%.5f" % up)
+                sh.set("C%d" % rr, "%.3f" % daf); rr += 1
+            sh.set("A%d" % (rr + 1), "Natural frequencies (Hz): %s"
+                   % ", ".join("%.2f" % f for f in fnat[:8]))
+            sh.set("A%d" % (rr + 2), "Static peak u0 = %.5f mm" % u0)
+            _grp(doc, RES_GROUP).addObject(sh)
+        except Exception as e:
+            FreeCAD.Console.PrintError("DynFrame: harmonic table failed "
+                                       "(%s)\n" % e)
+        doc.recompute()
+        info("Harmonic (frequency-response) analysis complete.\n\n"
+             "Case '%s' swept %.2f-%.2f Hz (%d steps, zeta=%.1f%%).\n"
+             "Worst response: |u| = %.4f mm at %.2f Hz  (DAF %.2f against the "
+             "static %.4f mm).\nFirst natural frequencies: %s Hz.\n\n"
+             "Steady-state modal superposition with %d modes - the full FRF "
+             "is in the 'Harmonic' table. Keep machine frequencies away from "
+             "the resonances (the DAF peaks near 1/(2 zeta) = %.1f there)."
+             % (vals["case"], fmin, fmax, nf, 100 * zeta, worst[1], worst[0],
+                worst[2], u0, ", ".join("%.2f" % f for f in fnat[:5]),
+                len(order), 1.0 / (2.0 * zeta)))
+
+
 def _defl_limits(span):
     """SLS vertical-deflection limits (EN 1990 A1.4 / EN 1993-1-1 7.2): span/250
     for total deflection (appearance/function), span/350 for deflection damaging
@@ -7302,6 +7519,157 @@ class DesignGroupsEC3:
                  "sections redistributes forces." % applied) if do_apply else "",
                 ("\n%d group(s) skipped (section not in the library)."
                  % skipped) if skipped else ""))
+
+
+def _sheet_rows(sh, maxr=300, maxc=14):
+    """Read a spreadsheet's non-empty rows as lists of strings (columns A..N),
+    working both on a real FreeCAD Spreadsheet (getContents) and on the test
+    mock (_cells). Stops after 8 consecutive empty rows."""
+    cells = getattr(sh, "_cells", None)
+    rows = []; empty = 0
+    for r in range(1, maxr + 1):
+        vals = []
+        for ci in range(maxc):
+            addr = "%s%d" % (chr(65 + ci), r)
+            v = None
+            if cells is not None:
+                v = cells.get(addr)
+            else:
+                try:
+                    v = sh.getContents(addr)
+                except Exception:
+                    v = None
+            vals.append("" if v in (None, "") else str(v))
+        while vals and not vals[-1]:
+            vals.pop()
+        if vals:
+            rows.append((r, vals)); empty = 0
+        else:
+            empty += 1
+            if empty >= 8:
+                break
+    return rows
+
+
+class CalcNote:
+    """One printable calculation note for the whole model - Robot's 'printout
+    note': the model summary (members, sections, supports, loads, cases,
+    combinations) followed by every result table present in the document
+    (reactions, forces, code checks, group design, seismic, harmonic, ...)
+    written into a single text report file."""
+
+    _SHEETS = ["LoadCases", "Combinations", "Reactions", "Displacements",
+               "BarForces", "CodeCheck", "GroupDesign", "SectionOptimiser",
+               "Envelope", "ModalFrequencies", "Seismic", "LateralForce",
+               "Harmonic", "MovingEnvelope", "ResponseHistory", "StoreyDrift",
+               "Deflections", "PlateForces", "PlateReinforcement",
+               "PlateSteel", "PunchingShear", "BasePlate", "BoltGroup",
+               "WeldCheck", "Timber", "Masonry", "RcBeam", "RcColumn",
+               "PadFooting", "CombinedFooting", "Aisc", "Aluminium",
+               "TorsionCheck", "GMSpectrum", "WallThermal", "ThermalBridge",
+               "FireThermal"]
+
+    def GetResources(self):
+        return {"Pixmap": _icon("calcnote"), "MenuText": "Calculation Note",
+                "ToolTip": "Write one printable calculation note for the "
+                           "model, like Robot's printout: the model summary "
+                           "(members, sections, supports, loads, cases) plus "
+                           "every result table in the document (reactions, "
+                           "member forces, code checks, group design, "
+                           "seismic, harmonic, ...) into a single text "
+                           "report file.", "Accel": "A, N"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        import os, time
+        doc = FreeCAD.ActiveDocument
+        base = getattr(doc, "FileName", "") or ""
+        ddir = os.path.dirname(base) if base else os.path.expanduser("~")
+        default = os.path.join(ddir, "%s_CalcNote.txt"
+                               % (getattr(doc, "Name", None) or "DynFrame"))
+        vals = form_dialog("Calculation Note", [
+            {"key": "_i", "kind": "info", "default":
+             "Writes the model summary and every result table present in the "
+             "document into one plain-text calculation note (open it in any "
+             "editor / print to PDF). Run the analyses and checks you want "
+             "included first."},
+            {"key": "path", "label": "Write to (file path)", "kind": "text",
+             "default": default}])
+        if not vals:
+            return
+        path = str(vals.get("path", "")).strip() or default
+        bars = [o for o in doc.Objects if is_analysis_elem(o)]
+        plates = [o for o in doc.Objects if hasattr(o, "ShellThk")
+                  and getattr(o, "IsShell", False)]
+        sups = [o for o in doc.Objects if getattr(o, "Restrain", None)
+                and getattr(o, "AtNode", None) is not None]
+        loads = [o for o in doc.Objects if getattr(o, "LoadType", None)
+                 not in (None, "")]
+        secs = {}
+        for o in bars:
+            s = _elem_section(o)
+            secs[s] = secs.get(s, 0) + 1
+        L = []
+        L.append("=" * 72)
+        L.append("DYNFRAME CALCULATION NOTE")
+        L.append("Document: %s" % (getattr(doc, "Name", "") or "-"))
+        L.append("Date: %s" % time.strftime("%Y-%m-%d %H:%M"))
+        L.append("=" * 72)
+        L.append("")
+        L.append("MODEL SUMMARY")
+        L.append("-" * 72)
+        L.append("Members: %d   Plates/shells: %d   Supports: %d   "
+                 "Load objects: %d" % (len(bars), len(plates), len(sups),
+                                       len(loads)))
+        for s, n in sorted(secs.items()):
+            L.append("  section %-24s x %d" % (s, n))
+        cs = _cases(doc); cb = _combos(doc)
+        if cs:
+            L.append("Load cases: %s" % ", ".join(
+                "%s (%s)" % (n, nat) for (n, nat) in cs))
+        if cb:
+            L.append("Combinations: %s" % "; ".join(
+                "%s = %s" % (n, ex) for (n, ex) in cb))
+        nsheets = 0
+        for nm in self._SHEETS:
+            sh = doc.getObject(nm)
+            if sh is None:
+                continue
+            rows = _sheet_rows(sh)
+            if not rows:
+                continue
+            nsheets += 1
+            L.append("")
+            L.append(nm.upper())
+            L.append("-" * 72)
+            widths = {}
+            for (_r, vals_) in rows:
+                for i, v in enumerate(vals_):
+                    widths[i] = min(max(widths.get(i, 0), len(v)), 24)
+            for (_r, vals_) in rows:
+                if len(vals_) == 1:
+                    L.append(vals_[0])
+                else:
+                    L.append("  ".join(v[:24].ljust(widths.get(i, 8))
+                                       for i, v in enumerate(vals_)).rstrip())
+        L.append("")
+        L.append("=" * 72)
+        L.append("Generated by DynFrame (FreeCAD). Every check above is "
+                 "backed by the")
+        L.append("validation suite (tests/validate.py) - closed-form and "
+                 "Autodesk Robot")
+        L.append("cross-checks; see VALIDATION.md.")
+        try:
+            with open(path, "w") as f:
+                f.write("\n".join(L) + "\n")
+        except Exception as e:
+            err("Could not write the note: %s" % e)
+            return
+        info("Calculation note written.\n\n%s\n\n%d result table(s) + the "
+             "model summary, %d lines. Open it in any text editor or print "
+             "it to PDF for the project record." % (path, nsheets, len(L)))
 
 
 class PlateReinfEC2:
@@ -8301,6 +8669,56 @@ def _endplate_joint(beam_db, col_db, fy, tp, w_gauge, e_edge, hrows,
             "m_c": m_c, "Ft_row": Ft2, "beff_c": beff_c}
 
 
+def _endplate_Sj(col_db, beam_db, fy_unused, tp, m_p, m_c, leffs_pc, zrows,
+                 bolt="M20", Lb=None, beta=1.0, E=210000.0):
+    """Initial rotational stiffness of the end-plate joint, EN 1993-1-8 6.3:
+    the component stiffness coefficients k1 (column web panel in shear), k2
+    (column web in compression), and per tension row k3 (column web in
+    tension), k4 (column flange bending), k5 (end-plate bending) and k10
+    (bolts, 1.6 As/Lb); rows are combined into k_eff / k_eq with the
+    equivalent lever arm z_eq, giving Sj,ini = E z_eq^2 / sum(1/ki).
+    leffs_pc = [(leff_plate, leff_colflange)] per row; zrows the lever arms."""
+    twc = col_db.get("_tw", 10.0); tfc = col_db.get("_tf", 15.0)
+    dc = max(col_db.get("_h", 300.0) - 2.0 * tfc, 1.0)
+    Avc = col_db.get("Av_web", 0.5 * col_db.get("A", 5000.0))
+    As = {"M12": 84.3, "M16": 157.0, "M20": 245.0, "M24": 353.0,
+          "M30": 561.0}.get(bolt, 245.0)
+    if Lb is None:
+        Lb = tfc + tp + 12.0        # grip: flange + plate + washers/half heads
+    keffs = []
+    for (lp, lc), z in zip(leffs_pc, zrows):
+        k3 = 0.7 * lc * twc / dc
+        k4 = 0.9 * lc * tfc ** 3 / max(m_c, 1e-6) ** 3
+        k5 = 0.9 * lp * tp ** 3 / max(m_p, 1e-6) ** 3
+        k10 = 1.6 * As / Lb
+        keff = 1.0 / (1.0 / k3 + 1.0 / k4 + 1.0 / k5 + 1.0 / k10)
+        keffs.append((keff, z, k3, k4, k5, k10))
+    sz = sum(k * z for (k, z, k3, k4, k5, k10) in keffs)
+    szz = sum(k * z * z for (k, z, k3, k4, k5, k10) in keffs)
+    zeq = szz / sz if sz > 0 else (zrows[0] if zrows else 1.0)
+    keq = sz / zeq if zeq > 0 else 0.0
+    beff_c = beam_db.get("_tf", 15.0) + 5.0 * tfc + 2.0 * tp
+    k1 = 0.38 * Avc / (max(beta, 1e-6) * zeq) if zeq > 0 else 1e30
+    k2 = 0.7 * beff_c * twc / dc
+    denom = 1.0 / k1 + 1.0 / k2 + (1.0 / keq if keq > 0 else 1e30)
+    Sj = E * zeq * zeq / denom if denom > 0 else 0.0
+    return {"Sj_ini": Sj, "k1": k1, "k2": k2, "keq": keq, "zeq": zeq,
+            "rows": keffs, "Lb": Lb}
+
+
+def _joint_classify(Sj_ini, E, Ib, Lbeam, braced=True):
+    """EN 1993-1-8 5.2.2.5 stiffness classification of a beam-to-column joint:
+    RIGID if Sj,ini >= kb E Ib / Lbeam (kb = 8 for a braced frame, 25 for an
+    unbraced one), NOMINALLY PINNED if Sj,ini <= 0.5 E Ib / Lbeam, otherwise
+    SEMI-RIGID. Returns (class, rigid limit, pinned limit)."""
+    kb = 8.0 if braced else 25.0
+    lim_r = kb * E * Ib / Lbeam if Lbeam > 0 else 1e30
+    lim_p = 0.5 * E * Ib / Lbeam if Lbeam > 0 else 0.0
+    cls = ("rigid" if Sj_ini >= lim_r
+           else ("nominally pinned" if Sj_ini <= lim_p else "semi-rigid"))
+    return cls, lim_r, lim_p
+
+
 class EndPlateEC3:
     """Bolted end-plate moment connection (EC3-1-8 component method)."""
     _GR = {"S235": 235.0, "S275": 275.0, "S355": 355.0}
@@ -8361,6 +8779,10 @@ class EndPlateEC3:
              "kind": "float", "default": 120.0},
             {"key": "beta", "label": "Panel shear beta (1 one-sided, "
              "0 balanced)", "kind": "float", "default": 1.0},
+            {"key": "lbeam", "label": "Beam span for classification (mm)",
+             "kind": "float", "default": 6000.0},
+            {"key": "braced", "label": "Frame bracing", "kind": "combo",
+             "options": ["Braced", "Unbraced"], "default": "Braced"},
         ])
         if not vals:
             return
@@ -8377,6 +8799,16 @@ class EndPlateEC3:
                             max(vals.get("a", 0.0), 0.0))
         MEd = vals["med"] * 1e6
         util = MEd / r["Mj_Rd"] if r["Mj_Rd"] > 0 else 1e9
+        # rotational stiffness (6.3) + the EC3 5.2.2.5 classification
+        sj = _endplate_Sj(cdb, bdb, fy, max(vals["tp"], 1e-6), r["m_p"],
+                          r["m_c"],
+                          [(rr["leff_p"], rr["leff_c"]) for rr in r["rows"]],
+                          [rr["h"] for rr in r["rows"]], vals["bolt"],
+                          None, max(vals.get("beta", 1.0), 1e-6))
+        Ib = max(bdb.get("Iz", 0.0), bdb.get("Iy", 0.0))
+        jcls, lim_r, lim_p = _joint_classify(
+            sj["Sj_ini"], 210000.0, Ib, max(vals.get("lbeam", 6000.0), 1.0),
+            vals.get("braced", "Braced") == "Braced")
         lines = []
         for i, rr in enumerate(r["rows"], 1):
             lines.append(
@@ -8392,8 +8824,11 @@ class EndPlateEC3:
              "%s\n\nGlobal limits: column web compression %.1f kN, beam "
              "flange compression %.1f kN, web panel shear Vwp,Rd %.1f kN "
              "(governing: %s).\nBolt row resistance (2 bolts) %.1f kN; "
-             "m_plate=%.1f, m_colflange=%.1f mm.\n\nStiffness (Sj) and weld "
-             "checks are not included - verify the flange welds with the "
+             "m_plate=%.1f, m_colflange=%.1f mm.\n\n"
+             "Rotational stiffness Sj,ini = %.0f kNm/rad (k1=%.2f k2=%.2f "
+             "keq=%.2f mm, zeq=%.0f mm) -> the joint is %s for a %.1f m %s "
+             "beam span (rigid limit %.0f, pinned limit %.0f kNm/rad).\n\n"
+             "Weld checks are separate - verify the flange welds with the "
              "Fillet Weld command. Effective lengths use the circular / "
              "non-circular patterns; for a row beside the beam flange enter "
              "the Table 6.6 leff directly."
@@ -8401,7 +8836,10 @@ class EndPlateEC3:
                 "OK" if util <= 1.0 else "FAIL",
                 "\n".join(lines), r["Fc_wc"] / 1e3, r["Fc_fb"] / 1e3,
                 r["Vwp"] / 1e3, r["glim"], r["Ft_row"] / 1e3, r["m_p"],
-                r["m_c"]))
+                r["m_c"], sj["Sj_ini"] / 1e6, sj["k1"], sj["k2"], sj["keq"],
+                sj["zeq"], jcls, vals.get("lbeam", 6000.0) / 1e3,
+                vals.get("braced", "Braced").lower(), lim_r / 1e6,
+                lim_p / 1e6))
 
 
 class BasePlateEC3:
@@ -15802,6 +16240,7 @@ _add("DynFrame_ModalAnalysis", ModalAnalysis)
 _add("DynFrame_BucklingAnalysis", BucklingAnalysis)
 _add("DynFrame_ResponseSpectrum", ResponseSpectrum)
 _add("DynFrame_LateralForceEC8", LateralForceEC8)
+_add("DynFrame_HarmonicAnalysis", HarmonicAnalysis)
 _add("DynFrame_Envelope", Envelope)
 _add("DynFrame_MovingLoad", MovingLoad)
 _add("DynFrame_ImportGroundMotion", ImportGroundMotion)
@@ -15810,6 +16249,7 @@ _add("DynFrame_TimeHistory", TimeHistory)
 _add("DynFrame_CodeCheck", CodeCheck)
 _add("DynFrame_OptimiseSectionEC3", OptimiseSectionEC3)
 _add("DynFrame_DesignGroupsEC3", DesignGroupsEC3)
+_add("DynFrame_CalcNote", CalcNote)
 _add("DynFrame_ShowDiagram", ShowDiagram)
 _add("DynFrame_ResultsViewer", ResultsViewer)
 _add("DynFrame_ClearAnalysis", ClearAnalysis)

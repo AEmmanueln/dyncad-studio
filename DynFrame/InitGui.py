@@ -62,7 +62,7 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
                  "DynFrame_Combinations"]
         results = ["DynFrame_RunAnalysis", "DynFrame_ModalAnalysis",
                    "DynFrame_BucklingAnalysis", "DynFrame_ResponseSpectrum",
-                   "DynFrame_LateralForceEC8",
+                   "DynFrame_LateralForceEC8", "DynFrame_HarmonicAnalysis",
                    "DynFrame_ImportGroundMotion", "DynFrame_GMSpectrum",
                    "DynFrame_TimeHistory", "DynFrame_Envelope",
                    "DynFrame_MovingLoad", "DynFrame_CodeCheck",
@@ -79,7 +79,8 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
                    "DynFrame_DeflectionCheck",
                    "DynFrame_WallThermal", "DynFrame_ThermalBridge2D",
                    "DynFrame_FireThermal",
-                   "DynFrame_ShowDiagram", "DynFrame_ClearAnalysis"]
+                   "DynFrame_ShowDiagram", "DynFrame_CalcNote",
+                   "DynFrame_ClearAnalysis"]
         cfd = ["DynFrame_CfdStudy", "DynFrame_CfdAssignBC",
                "DynFrame_CfdFlowInternal", "DynFrame_CfdGallery",
                "DynFrame_CfdExamples", "DynFrame_CfdDomain",

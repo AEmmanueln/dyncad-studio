@@ -2060,6 +2060,125 @@ print("  T-stub modes 412.5/248.5/282.2 kN (mode 2) + thick/thin mode flips; "
                           _rj["Mj_Rd"] / 1e6))
 print("end-plate joint OK")
 
+# ---------- joint rotational stiffness Sj + EC3 5.2.2 classification -------
+print("\n== EC3-1-8 6.3 joint stiffness Sj,ini + classification ==")
+# hand calc, UB356 column+beam (twc=8, tfc=13, dc=332, Avc=3153, tfb=13),
+# tp=20, m_p=34, m_c=41, one row leff=200 at z=320, M20 (As=245),
+# Lb = tfc+tp+12 = 45:
+#   k3 = 0.7*200*8/332       = 3.373494
+#   k4 = 0.9*200*13^3/41^3   = 5.737874
+#   k5 = 0.9*200*20^3/34^3   = 36.637492
+#   k10 = 1.6*245/45         = 8.711111
+#   keff = 1/sum(1/ki)       = 1.631855  (single row -> zeq=320, keq=keff)
+#   k1 = 0.38*3153/320       = 3.744188   k2 = 0.7*118*8/332 = 1.990361
+#   Sj = 210000*320^2 / (1/k1+1/k2+1/keq) = 1.555666e10 = 15556.7 kNm/rad
+_sj = C._endplate_Sj(_bj, _bj, 275.0, 20.0, 34.0, 41.0, [(200.0, 200.0)],
+                     [320.0], "M20", None, 1.0)
+assert abs(_sj["rows"][0][2] - 3.373494) < 1e-5, _sj["rows"][0][2]   # k3
+assert abs(_sj["rows"][0][3] - 5.737874) < 1e-5, _sj["rows"][0][3]   # k4
+assert abs(_sj["rows"][0][4] - 36.637492) < 1e-5, _sj["rows"][0][4]   # k5
+assert abs(_sj["rows"][0][5] - 8.711111) < 1e-5, _sj["rows"][0][5]   # k10
+assert abs(_sj["keq"] - 1.631855) < 1e-5, _sj["keq"]
+assert abs(_sj["zeq"] - 320.0) < 1e-9 and abs(_sj["Lb"] - 45.0) < 1e-9
+assert abs(_sj["k1"] - 3.744188) < 1e-5 and abs(_sj["k2"] - 1.990361) < 1e-5
+assert abs(_sj["Sj_ini"] / 1e6 - 15556.7) < 0.5, _sj["Sj_ini"] / 1e6
+# two rows: zeq is the k-weighted sqrt-mean, between the two lever arms
+_sj2 = C._endplate_Sj(_bj, _bj, 275.0, 20.0, 34.0, 41.0,
+                      [(200.0, 200.0), (200.0, 200.0)], [320.0, 240.0])
+assert 240.0 < _sj2["zeq"] < 320.0, _sj2["zeq"]
+assert _sj2["Sj_ini"] > _sj["Sj_ini"]          # a second row stiffens the joint
+# classification (5.2.2.5) against a 6 m UB356 beam, braced: kb=8
+#   rigid limit  = 8*210000*160.4e6/6000   = 4.4912e10 = 44912 kNm/rad
+#   pinned limit = 0.5*210000*160.4e6/6000 = 2.807e9   =  2807 kNm/rad
+_cls, _lr, _lp = C._joint_classify(_sj["Sj_ini"], 210000.0, 160.4e6, 6000.0,
+                                   True)
+assert abs(_lr / 1e6 - 44912.0) < 5.0 and abs(_lp / 1e6 - 2807.0) < 1.0
+assert _cls == "semi-rigid", _cls
+assert C._joint_classify(5e10, 210000.0, 160.4e6, 6000.0, True)[0] == "rigid"
+assert C._joint_classify(1e9, 210000.0, 160.4e6, 6000.0, True)[0] \
+    == "nominally pinned"
+# unbraced uses kb=25, so the same joint is no longer rigid
+assert C._joint_classify(5e10, 210000.0, 160.4e6, 6000.0, False)[0] \
+    == "semi-rigid"
+print("  components k3/k4/k5/k10 = 3.373/5.738/36.637/8.711 mm; keq=%.4f, "
+      "zeq=%.0f -> Sj,ini=%.0f kNm/rad; %s for a 6 m braced beam "
+      "(limits %.0f / %.0f)" % (_sj["keq"], _sj["zeq"], _sj["Sj_ini"] / 1e6,
+                                _cls, _lr / 1e6, _lp / 1e6))
+print("joint stiffness + classification OK")
+
+# ---------- harmonic (frequency response) ----------
+print("\n== Harmonic analysis (FRF): resonance DAF = 1/(2 zeta) ==")
+# cantilever, A=2000, I=1e6, L=2000, steel: f1 = (1.875^2/2pi) sqrt(EI/rhoA L^4)
+#   EI=2.1e11, rho*A = 7.85e-9*2000 = 1.57e-5 t/mm, L^4=1.6e13
+#   -> sqrt(836.0)=28.91 -> f1 = 0.5595*28.91 = 16.18 Hz
+# At resonance a tip-loaded cantilever's response is ~97% mode 1, so the
+# amplification peaks at ~0.97/(2*0.05) = 9.7 and -> 1 well below f1.
+C._section_props_from_name = lambda name: (2000.0, 1.0e6, 1.0e6, 2.0e6, 100.0)
+dH = Doc(); FreeCAD.ActiveDocument = dH
+bH = dH.addObject("Part::Feature", "HBm")
+bH.Shape = Shape(0, [Vec(0, 0, 0), Vec(2000, 0, 0)])
+bH.IsBar = True; bH.Section = "IPE 200"; bH.Material = "Steel S235"
+bH.BarStart = Vec(0, 0, 0); bH.BarEnd = Vec(2000, 0, 0)
+sH = dH.addObject("Part::Feature", "SH"); sH.Restrain = "111111"
+sH.AtNode = Vec(0, 0, 0)
+nlH = dH.addObject("Part::Feature", "NLH"); nlH.LoadType = "Nodal"
+nlH.LoadCase = "DL1"; nlH.LoadVec = Vec(0, 0, -1000.0)
+nlH.LoadMom = Vec(0, 0, 0); nlH.AtNode = Vec(2000, 0, 0)
+C.form_dialog = lambda title, fields: {"case": "DL1", "fmin": 2.0,
+    "fmax": 40.0, "nf": 191, "zeta": 5.0, "nm": 12}
+gH = {}; C.info = lambda m, g=gH: g.setdefault("msg", m)
+C.HarmonicAnalysis().Activated()
+hsh = dH.getObject("Harmonic")
+assert hsh is not None, "Harmonic table"
+hrows = []
+_rr = 3
+while ("A%d" % _rr) in hsh._cells:
+    try:
+        hrows.append((float(hsh._cells["A%d" % _rr]),
+                      float(hsh._cells["B%d" % _rr]),
+                      float(hsh._cells["C%d" % _rr])))
+    except ValueError:
+        break
+    _rr += 1
+assert len(hrows) == 191, len(hrows)
+_pk = max(hrows, key=lambda t: t[1])
+assert abs(_pk[0] - 16.18) < 0.6, _pk[0]            # resonance at f1
+assert 8.5 < _pk[2] < 11.0, _pk[2]                  # DAF ~ 0.97/(2 zeta)
+assert hrows[0][2] < 1.1, hrows[0][2]               # quasi-static well below f1
+# heavier damping must flatten the peak towards 1/(2 zeta) = 2.5
+C.form_dialog = lambda title, fields: {"case": "DL1", "fmin": 2.0,
+    "fmax": 40.0, "nf": 191, "zeta": 20.0, "nm": 12}
+C.HarmonicAnalysis().Activated()
+hsh2 = dH.getObject("Harmonic")
+_d2 = max(float(hsh2._cells["C%d" % r]) for r in range(3, 194)
+          if ("C%d" % r) in hsh2._cells)
+assert 2.0 < _d2 < 3.2, _d2
+print("  cantilever f1=%.2f Hz: peak |u|=%.4f mm at %.2f Hz, DAF=%.2f "
+      "(expect ~9.7 = 0.97/2zeta); zeta=20%% flattens it to %.2f (~2.5); "
+      "DAF=%.3f at 2 Hz" % (16.18, _pk[1], _pk[0], _pk[2], _d2, hrows[0][2]))
+print("harmonic analysis OK")
+
+# ---------- calculation note ----------
+print("\n== Calculation note (printable report) ==")
+import tempfile as _tf, os as _os
+_nt = _os.path.join(_tf.mkdtemp(prefix="dyncad_note_"), "note.txt")
+C.form_dialog = lambda title, fields: {"path": _nt}
+gN = {}; C.info = lambda m, g=gN: g.setdefault("msg", m)
+C.CalcNote().Activated()          # on the harmonic document (bars + Harmonic)
+assert _os.path.exists(_nt), _nt
+_txt = open(_nt).read()
+assert "DYNFRAME CALCULATION NOTE" in _txt and "MODEL SUMMARY" in _txt
+assert "HARMONIC" in _txt, "result table included"
+assert "Members: 1" in _txt, _txt[:400]
+assert "IPE 200" in _txt            # section inventory
+assert "note written" in gN["msg"].lower()
+# _sheet_rows reads a sheet back faithfully
+_sr = C._sheet_rows(dH.getObject("Harmonic"))
+assert _sr and _sr[0][0] == 1 and "HARMONIC" in _sr[0][1][0].upper()
+print("  note written (%d chars): model summary + %d section(s) + the "
+      "Harmonic table" % (len(_txt), 1))
+print("calculation note OK")
+
 # ---------- welds, combined footing, AISC, EC9 ----------
 print("\n== fillet weld + combined footing + AISC + EC9 ==")
 # fillet weld S275: f_vw,d = 430/(sqrt3*0.85*1.25) = 233.7 MPa

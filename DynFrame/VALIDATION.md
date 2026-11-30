@@ -45,7 +45,9 @@ analysis); the St-Venant torsion check matches to a few percent.
 - **Static FE** — cantilever/simply-supported/fixed beams, both planes, all six
   force components and load-case superposition, exact (wL⁴/8EI, 5wL⁴/384EI,
   wL²/8, wL²/12); bar loads exact (PL³/3EI, PL, UDL, triangular); releases give
-  the propped cantilever (wL²/8). **Axis convention**: the element triad follows
+  the propped cantilever (wL²/8), and a **semi-rigid end spring** reproduces
+  both limits (wL²/8 as S → 0, wL²/12 as S → ∞) with the closed-form
+  5wL²/48 and wL²/24 at S = 4EI/L to 1 part in 10⁶. **Axis convention**: the element triad follows
   the drawn profile, so a gravity-loaded IPE 300 beam deflects PL³/3EI_strong
   (0.1590 vs 0.1588 exact, moment in Mz = the EC3 major axis) and a horizontal
   load gives PL³/3EI_weak (2.1070 vs 2.1069) — a 13× stiffness ratio caught to
@@ -111,6 +113,4 @@ analysis); the St-Venant torsion check matches to a few percent.
 DynFrame reproduces **Robot's workflow and core engineering** on FreeCAD's
 kernel. Known gaps (see the README): open-section warping torsion; the
 Table-6.6 α effective-length chart (enter l_eff manually for a row beside the
-beam flange); feeding S_j,ini back into the frame as a semi-rigid spring (it
-is reported and classified, not yet assembled); pile groups; automatic code
-detailing/drawings. CFD stays with OpenFOAM (see `CFD_with_OpenFOAM.md`).
+beam flange); pile groups; automatic code detailing/drawings. CFD stays with OpenFOAM (see `CFD_with_OpenFOAM.md`).

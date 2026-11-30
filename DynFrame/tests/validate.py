@@ -476,6 +476,79 @@ print("released   max|Mz| = %.0f (expect wL^2/8  = %.0f)"%(m_rel, 10*2000**2/8))
 assert abs(m_fixed-10*2000**2/12)<1e3 and abs(m_rel-10*2000**2/8)<1e3, (m_fixed,m_rel)
 print("member release OK")
 
+print("\n=== Semi-rigid end spring: interpolates release <-> rigid exactly ===")
+# Fixed-fixed beam, UDL w, with a ROTATIONAL SPRING S at end j in the gravity
+# bending plane (local rz, dof 11). Slope-deflection with theta_i = 0 and the
+# spring condition M_ji = -S theta_j gives
+#     theta_j = -(wL^2/12) / (S + 4EI/L)
+#     |M_j| = (wL^2/12) * S/(S + 4EI/L)      |M_i| = wL^2/12 + (2EI/L)|theta_j|
+# so S = 0 -> the propped cantilever (wL^2/8, 0), S -> inf -> fixed-fixed
+# (wL^2/12 both ends), and S = 4EI/L -> |M_i| = 5wL^2/48, |M_j| = wL^2/24.
+def run_spring(S):
+    import json as _js
+    d = Doc(); FreeCAD.ActiveDocument = d
+    b = d.addObject("Part::Feature", "B1")
+    b.Shape = Shape(0, [Vec(0, 0, 0), Vec(2000, 0, 0)])
+    b.IsBar = True; b.Section = "IPE 200"; b.Material = "Steel S235"
+    b.BarStart = Vec(0, 0, 0); b.BarEnd = Vec(2000, 0, 0)
+    if S is not None:
+        b.SprJ = _js.dumps([0, 0, 0, 0, 0, S])      # rz spring at end j
+    for p in (Vec(0, 0, 0), Vec(2000, 0, 0)):
+        s = d.addObject("Part::Feature", "S"); s.Restrain = "111111"; s.AtNode = p
+    ld = d.addObject("Part::Feature", "L"); ld.LoadType = "Member"
+    ld.LoadCase = "DL1"; ld.OnMember = "B1"; ld.LoadVec = Vec(0, 0, -10.0)
+    C.info = lambda m: None
+    C.get_item = lambda t, l, items, cur=0: ("All loads", True)
+    C.RunAnalysis().Activated(run_pick="All loads", include_sw=False)
+    return getattr(b, "ResMz", 0.0)
+_w, _L, _EI = 10.0, 2000.0, 210000.0 * 1.0e6
+_S0 = 4.0 * _EI / _L                       # 4EI/L = 4.2e8 N.mm/rad
+_m_rigid = _w * _L ** 2 / 12.0             # 3.3333e6
+_m_prop = _w * _L ** 2 / 8.0               # 5.0e6
+m_stiff = run_spring(1e6 * _S0)            # S >> 4EI/L -> fixed-fixed
+m_soft = run_spring(_S0 * 1e-6)            # S << 4EI/L -> propped cantilever
+m_semi = run_spring(_S0)                   # S = 4EI/L  -> 5wL^2/48
+assert abs(m_stiff - _m_rigid) / _m_rigid < 1e-4, (m_stiff, _m_rigid)
+assert abs(m_soft - _m_prop) / _m_prop < 1e-4, (m_soft, _m_prop)
+assert abs(m_semi - 5.0 * _w * _L ** 2 / 48.0) / m_semi < 1e-6, m_semi
+assert _m_rigid < m_semi < _m_prop         # strictly between the two limits
+# the end-j moment itself: |M_j| = wL^2/24 at S = 4EI/L (half the fixed value)
+import json as _jsp
+dSP = Doc(); FreeCAD.ActiveDocument = dSP
+bSP = dSP.addObject("Part::Feature", "B1")
+bSP.Shape = Shape(0, [Vec(0, 0, 0), Vec(2000, 0, 0)])
+bSP.IsBar = True; bSP.Section = "IPE 200"; bSP.Material = "Steel S235"
+bSP.BarStart = Vec(0, 0, 0); bSP.BarEnd = Vec(2000, 0, 0)
+bSP.SprJ = _jsp.dumps([0, 0, 0, 0, 0, _S0])
+for p in (Vec(0, 0, 0), Vec(2000, 0, 0)):
+    s = dSP.addObject("Part::Feature", "S"); s.Restrain = "111111"; s.AtNode = p
+ld = dSP.addObject("Part::Feature", "L"); ld.LoadType = "Member"
+ld.LoadCase = "DL1"; ld.OnMember = "B1"; ld.LoadVec = Vec(0, 0, -10.0)
+C.info = lambda m: None
+C.RunAnalysis().Activated(run_pick="All loads", include_sw=False)
+stSP = dSP.getObject("AnalysisState")
+import json as _js2
+_sampSP = _js2.loads(stSP.StSamp)[0]["Mz"]
+assert abs(abs(_sampSP[-1]) - _w * _L ** 2 / 24.0) / (_w * _L ** 2 / 24.0) \
+    < 1e-6, _sampSP[-1]
+assert abs(abs(_sampSP[0]) - 5.0 * _w * _L ** 2 / 48.0) \
+    / (5.0 * _w * _L ** 2 / 48.0) < 1e-6, _sampSP[0]
+# _condense itself: S = 0 must reproduce the plain release exactly
+_kl = C._beam_k_local(210000.0, 80769.0, 2000.0, 1.0e6, 1.0e6, 2.0e6, 2000.0)
+_fz = __import__("numpy").zeros(12)
+_ka, _fa, _ia = C._condense(_kl, _fz, {11})
+_kb, _fb, _ib = C._condense(_kl, _fz, set(), {11: 0.0})
+assert _ib is None                       # a zero spring is not a release
+_kc, _fc2, _ic = C._condense(_kl, _fz, {11}, {11: 1e9})
+assert abs(_ka - C._condense(_kl, _fz, set(), {11: 1e-12})[0]).max() \
+    / abs(_ka).max() < 1e-6              # S -> 0 == released
+print("  UDL fixed-fixed beam, spring at end j: S<<4EI/L -> max|Mz|=%.0f "
+      "(propped wL^2/8=%.0f), S>>4EI/L -> %.0f (fixed wL^2/12=%.0f), "
+      "S=4EI/L -> %.0f (closed form 5wL^2/48=%.0f) with |M_j|=wL^2/24"
+      % (m_soft, _m_prop, m_stiff, _m_rigid, m_semi,
+         5.0 * _w * _L ** 2 / 48.0))
+print("semi-rigid end spring OK")
+
 print("\n=== Nodal moment: cantilever tip moment about global Y -> constant member moment ===")
 # a tip moment about global Y bends the X-beam in its vertical (web) plane =
 # STRONG-axis bending = local Mz under the geometry-consistent triad.

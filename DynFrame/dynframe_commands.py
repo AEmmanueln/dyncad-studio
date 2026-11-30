@@ -1961,32 +1961,91 @@ def _beam_kg_local(N, L):
     return kg
 
 
-def _condense(kl, fef, rel):
-    """Static condensation of released local DOFs (member end releases). `rel`
-    is a set of local DOF indices (0-11) released at the member ends (e.g.
-    My/Mz rotations for a pinned connection). Returns (k_cond, f_cond,
-    rec_info) with the released rows/cols zeroed so the released actions are
-    zero; rec_info recovers the released displacements afterwards. Validated:
-    fixed-fixed UDL with My released at one end -> propped cantilever (My_i =
-    wL^2/8, My_j = 0)."""
+def _condense(kl, fef, rel, spr=None):
+    """Condensation of released / semi-rigid local DOFs at the member ends.
+
+    `rel` is a set of local DOF indices (0-11) FULLY released (a pinned
+    connection: zero stiffness), and `spr` an optional {dof: S} of SEMI-RIGID
+    rotational/axial spring stiffnesses connecting the member end to the node
+    (Robot's elastic releases). Both are handled by one formulation: with the
+    element end DOF u_e as an internal unknown and the node DOF u_n, the
+    spring gives (k_cc + S) u_e = fef_c + S u_n - k_cr u_r, and eliminating
+    u_e leaves, with A = (k_cc + S)^-1,
+
+        K_rr = k_rr - k_rc A k_cr      K_rc = k_rc A S
+        K_cr = S A k_cr                K_cc = S - S A S
+        F_r  = fef_r - k_rc A fef_c    F_c  = S A fef_c
+
+    S = 0 reproduces the released element exactly (zero rows/cols, the
+    classic static condensation) and S -> infinity the rigid one, so a release
+    and a spring are the two ends of the same expression.
+
+    Returns (k_cond, f_cond, rec_info); rec_info recovers the member-end
+    displacements afterwards. Validated: fixed-fixed UDL with Mz released at
+    one end -> propped cantilever (wL^2/8, 0); with a spring S = 4EI/L ->
+    5wL^2/48 and wL^2/24, the closed form, and the two limits recovered."""
     import numpy as np
-    if not rel:
+    spr = {int(d): float(s) for d, s in (spr or {}).items()
+           if float(s) > 0.0 and int(d) not in rel}
+    if not rel and not spr:
         return kl, fef, None
-    c = sorted(rel); r = [d for d in range(12) if d not in rel]
-    kcc = kl[np.ix_(c, c)]
+    c = sorted(set(rel) | set(spr))
+    r = [d for d in range(12) if d not in c]
+    Svec = np.array([spr.get(d, 0.0) for d in c], float)
+    Smat = np.diag(Svec)
     try:
-        kcci = np.linalg.inv(kcc)
+        A = np.linalg.inv(kl[np.ix_(c, c)] + Smat)
     except Exception:
         return kl, fef, None
     krr = kl[np.ix_(r, r)]; krc = kl[np.ix_(r, c)]; kcr = kl[np.ix_(c, r)]
-    kstar = krr - krc @ kcci @ kcr
-    fstar = fef[r] - krc @ kcci @ fef[c]
+    fc = fef[c]
+    Krr = krr - krc @ A @ kcr
+    Krc = krc @ A @ Smat
+    Kcr = Smat @ A @ kcr
+    Kcc = Smat - Smat @ A @ Smat
+    Fr = fef[r] - krc @ A @ fc
+    Fc = Smat @ A @ fc
     kf = np.zeros((12, 12)); ff = np.zeros(12)
     for i, ri in enumerate(r):
-        ff[ri] = fstar[i]
+        ff[ri] = Fr[i]
         for j, rj in enumerate(r):
-            kf[ri, rj] = kstar[i, j]
-    return kf, ff, (r, c, kcci, kcr, fef[c])
+            kf[ri, rj] = Krr[i, j]
+        for j, cj in enumerate(c):
+            kf[ri, cj] = Krc[i, j]
+    for i, ci in enumerate(c):
+        ff[ci] = Fc[i]
+        for j, rj in enumerate(r):
+            kf[ci, rj] = Kcr[i, j]
+        for j, cj in enumerate(c):
+            kf[ci, cj] = Kcc[i, j]
+    return kf, ff, (r, c, A, kcr, fc, Svec)
+
+
+def _bar_springs(o):
+    """Semi-rigid end-spring stiffnesses of a bar as {local dof: S}, from its
+    SprI/SprJ properties (a JSON list of 6 stiffnesses per end: translational
+    N/mm, rotational N.mm/rad; 0 = rigid). End j maps to 6+k. A DOF also
+    flagged in RelI/RelJ stays fully released."""
+    import json
+    out = {}
+    for attr, off in (("SprI", 0), ("SprJ", 6)):
+        raw = getattr(o, attr, None)
+        if not raw:
+            continue
+        try:
+            vals = json.loads(str(raw))
+        except Exception:
+            continue
+        if not isinstance(vals, (list, tuple)):
+            continue
+        for k, s in enumerate(vals[:6]):
+            try:
+                s = float(s)
+            except Exception:
+                continue
+            if s > 0.0:
+                out[off + k] = s
+    return out
 
 
 def _bar_releases(o):
@@ -5226,13 +5285,19 @@ class MemberReleases:
     def GetResources(self):
         return {"Pixmap": _icon("release"), "MenuText": "Member Releases",
                 "ToolTip": "Release member end DOFs (e.g. moment releases for a "
-                           "pinned connection, or pin both ends for a truss member) "
-                           "on the selected bars.", "Accel": "A, E"}
+                           "pinned connection, or pin both ends for a truss "
+                           "member) on the selected bars - or make them "
+                           "SEMI-RIGID by giving a rotational spring "
+                           "stiffness S (N.mm/rad), the way a real bolted "
+                           "joint behaves between pinned and fixed. The "
+                           "End-Plate Joint command computes S for you.",
+                "Accel": "A, E"}
 
     def IsActive(self):
         return bool(selected_elems())
 
     def Activated(self):
+        import json
         elems = [m for m in selected_elems() if is_bar(m)]
         if not elems:
             info("Select one or more bars, then set their end releases.")
@@ -5240,22 +5305,66 @@ class MemberReleases:
         doc = FreeCAD.ActiveDocument
         vals = form_dialog("Member Releases (%d bar(s))" % len(elems), [
             {"key": "_i", "kind": "info", "default":
-             "A release frees that DOF at the member end (the member transfers no "
-             "moment there). Pin both ends = a truss-type member."},
+             "A release frees that DOF at the member end (the member transfers "
+             "no moment there); pin both ends = a truss-type member. A "
+             "SEMI-RIGID spring instead connects the member end to the node "
+             "through a rotational stiffness S: S = 0 behaves as a release, a "
+             "very large S as rigid, and the real joint sits in between. Set "
+             "S to 0 below to use the plain release preset. Take S from the "
+             "End-Plate Joint command's Sj,ini (convert kNm/rad -> N.mm/rad "
+             "by x 1e6)."},
             {"key": "p", "label": "Release", "kind": "combo",
              "options": list(self._PRESETS.keys()),
              "default": "Pinned both ends (My, Mz)"},
+            {"key": "s", "label": "Semi-rigid spring S (N.mm/rad, 0 = none)",
+             "kind": "float", "default": 0.0, "max": 1e18},
+            {"key": "sw", "label": "Apply the spring to", "kind": "combo",
+             "options": ["Both ends", "Start (i) only", "End (j) only"],
+             "default": "Both ends"},
+            {"key": "sa", "label": "Spring axis", "kind": "combo",
+             "options": ["Mz (major-axis bending)", "My (minor-axis bending)",
+                         "Both My and Mz"], "default": "Mz (major-axis bending)"},
         ])
         if not vals:
             return
         ri, rj = self._PRESETS[vals["p"]]
+        S = max(float(vals.get("s", 0.0)), 0.0)
+        axes = []
+        sa = str(vals.get("sa", ""))
+        if sa.startswith("Mz") or sa.startswith("Both"):
+            axes.append(5)
+        if sa.startswith("My") or sa.startswith("Both"):
+            axes.append(4)
+        where = str(vals.get("sw", "Both ends"))
         doc.openTransaction("DynFrame: member releases")
         for m in elems:
+            si = [0.0] * 6; sj = [0.0] * 6
+            if S > 0.0:
+                for k in axes:
+                    if where != "End (j) only":
+                        si[k] = S
+                    if where != "Start (i) only":
+                        sj[k] = S
+                # a sprung DOF must not also be fully released
+                ri = "".join("0" if (si[k] > 0 and k < 6) else ch
+                             for k, ch in enumerate(ri))
+                rj = "".join("0" if (sj[k] > 0 and k < 6) else ch
+                             for k, ch in enumerate(rj))
             _set(m, "App::PropertyString", "RelI", ri)
             _set(m, "App::PropertyString", "RelJ", rj)
+            _set(m, "App::PropertyString", "SprI", json.dumps(si))
+            _set(m, "App::PropertyString", "SprJ", json.dumps(sj))
         doc.commitTransaction(); doc.recompute()
-        info("Set '%s' on %d bar(s). Re-run Calculate to apply."
-             % (vals["p"], len(elems)))
+        info("Set '%s'%s on %d bar(s). Re-run Calculate to apply.%s"
+             % (vals["p"],
+                (" with a semi-rigid spring S = %.3g N.mm/rad (%.0f kNm/rad) "
+                 "on %s, axis %s" % (S, S / 1e6, where.lower(), sa))
+                if S > 0 else "", len(elems),
+                ("\n\nA sprung DOF overrides the release preset at that DOF - "
+                 "the member end now rotates against S instead of being free. "
+                 "Classify the joint with the End-Plate Joint command "
+                 "(rigid / semi-rigid / pinned) to check the model matches "
+                 "the real connection.") if S > 0 else ""))
 
 
 class MemberType:
@@ -5493,7 +5602,8 @@ class RunAnalysis:
             el["fef"] = fl
             # member end releases (condensation of released local DOFs)
             rel = _bar_releases(el["o"])
-            kc, fc, el["rel_info"] = _condense(kl, fl, rel)
+            kc, fc, el["rel_info"] = _condense(kl, fl, rel,
+                                               _bar_springs(el["o"]))
             Kctr = T.T @ kc @ T; Fctr = T.T @ fc
             el["Kctr"] = Kctr; el["Fctr"] = Fctr   # for the tension-only active set
             K[np.ix_(dofs, dofs)] += Kctr
@@ -5694,9 +5804,12 @@ class RunAnalysis:
         for el in elems:
             dloc = el["T"] @ u[el["dofs"]]
             ri = el.get("rel_info")
-            if ri is not None:                 # recover released DOF displacements
-                r, c, kcci, kcr, fc = ri        # zero released end force: q_c = 0
-                uc = kcci @ (fc - kcr @ dloc[r])
+            if ri is not None:
+                # recover the MEMBER-END displacements behind the releases /
+                # end springs: (k_cc + S) u_e = fef_c + S u_node - k_cr u_r
+                # (a full release is the S = 0 case, q_c = 0, as before)
+                r, c, A, kcr, fc, Svec = ri
+                uc = A @ (fc + Svec * dloc[c] - kcr @ dloc[r])
                 dloc = dloc.copy()
                 for idx, ci in enumerate(c):
                     dloc[ci] = uc[idx]

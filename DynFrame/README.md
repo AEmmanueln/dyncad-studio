@@ -526,6 +526,18 @@ spreadsheets at the root.
   end-to-end chord**, so a rigid-body translation or rotation correctly reads
   as zero; results and a pass/fail per member go to the `Deflections` table
   (run it on an SLS combination).
+- **Semi-rigid (elastic) member end releases** — a real bolted joint is
+  neither pinned nor fixed, and **Member Releases** now lets you give a member
+  end a **rotational spring stiffness S** instead of a plain release
+  (Robot's elastic releases). The member end rotates against S relative to the
+  node, so **S = 0 behaves exactly as a release, a very large S as rigid**,
+  and the real joint sits in between — feed it the **S_j,ini** the End-Plate
+  Joint command computes (× 10⁶ to convert kN·m/rad → N·mm/rad) and the frame
+  is analysed with the stiffness the connection actually has. Releases and
+  springs are handled by one condensation, so both limits are exact.
+  (Validated: a fixed-fixed UDL beam with a spring at one end reproduces the
+  propped cantilever wL²/8 as S → 0 and wL²/12 as S → ∞, and at S = 4EI/L
+  gives the closed-form 5wL²/48 and wL²/24 to 1 part in 10⁶.)
 - **Elastic (spring) supports** — model foundations / soil: in **Define
   Support** choose *Elastic (spring)* and enter the spring stiffnesses per DOF
   (Kx, Ky, Kz in N/mm; Krx, Kry, Krz in N·mm/rad). The springs add stiffness

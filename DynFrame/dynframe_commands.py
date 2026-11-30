@@ -3317,6 +3317,98 @@ def _ec3_member_check(db, fy, E, G, N, My, Mz, Lcr_maj, Lcr_min, Lltb,
             "VplwRd": VplwRd, "Vmaj": Vmaj}
 
 
+def _warp_a(E, G, Iw, It):
+    """Torsional bending length a = sqrt(E I_w / (G I_t)) of a thin-walled open
+    section - the length over which warping restraint decays. A member much
+    longer than a behaves in pure St-Venant torsion; one much shorter carries
+    its torque almost entirely by warping."""
+    if It <= 0.0 or G <= 0.0:
+        return float("inf")
+    return (E * Iw / (G * It)) ** 0.5
+
+
+def _warp_cantilever(T, L, E, G, Iw, It):
+    """Non-uniform (warping) torsion of a CANTILEVER with a tip torque T,
+    solving E I_w th'''' - G I_t th'' = 0 with th = th' = 0 at the fixed end
+    and zero bimoment at the free end:
+
+        th'(x) = (T/G I_t) [1 - cosh((L-x)/a)/cosh(L/a)]
+        th(L)  = (T/G I_t) [L - a tanh(L/a)]
+        |B|max = T a tanh(L/a)                 (at the fixed end)
+
+    At the fixed end th' = 0, so the whole torque is carried by WARPING there;
+    at the free end the St-Venant share is T[1 - 1/cosh(L/a)]. The limits are
+    th -> T L/(G I_t) for a -> 0 (pure St-Venant) and th -> T L^3/(3 E I_w)
+    for L/a -> 0 (a warping cantilever of stiffness 3 E I_w/L^3)."""
+    import math
+    a = _warp_a(E, G, Iw, It)
+    GIt = G * It
+    if not (a < float("inf")) or a <= 0.0 or GIt <= 0.0:
+        return {"a": a, "theta": 0.0, "B": 0.0, "Tt_free": T, "Tw_free": 0.0,
+                "Tt_fix": 0.0, "Tw_fix": T}
+    u = L / a
+    th = 0.0
+    if u > 50.0:                         # tanh -> 1 without overflowing
+        th = T / GIt * (L - a)
+        B = T * a
+        sech = 0.0
+    else:
+        th = T / GIt * (L - a * math.tanh(u))
+        B = T * a * math.tanh(u)
+        sech = 1.0 / math.cosh(u)
+    return {"a": a, "theta": th, "B": B,
+            "Tt_free": T * (1.0 - sech), "Tw_free": T * sech,
+            "Tt_fix": 0.0, "Tw_fix": T}
+
+
+def _warp_simple_mid(T, L, E, G, Iw, It):
+    """Non-uniform torsion of a member with TORSIONALLY PINNED ends (rotation
+    held, warping free) under a concentrated torque T at midspan:
+
+        th(L/2) = (T/2 G I_t) [L/2 - a tanh(L/2a)]
+        |B|max  = (T a/2) tanh(L/2a)           (at midspan)
+
+    At midspan th' = 0, so the torque there is carried entirely by warping; at
+    the supports the St-Venant share is (T/2)[1 - 1/cosh(L/2a)]."""
+    import math
+    a = _warp_a(E, G, Iw, It)
+    GIt = G * It
+    if not (a < float("inf")) or a <= 0.0 or GIt <= 0.0:
+        return {"a": a, "theta": 0.0, "B": 0.0, "Tt_end": 0.5 * T,
+                "Tw_end": 0.0, "Tt_mid": 0.0, "Tw_mid": 0.5 * T}
+    u = L / (2.0 * a)
+    if u > 50.0:
+        th = T / (2.0 * GIt) * (L / 2.0 - a)
+        B = 0.5 * T * a
+        sech = 0.0
+    else:
+        th = T / (2.0 * GIt) * (L / 2.0 - a * math.tanh(u))
+        B = 0.5 * T * a * math.tanh(u)
+        sech = 1.0 / math.cosh(u)
+    return {"a": a, "theta": th, "B": B,
+            "Tt_end": 0.5 * T * (1.0 - sech), "Tw_end": 0.5 * T * sech,
+            "Tt_mid": 0.0, "Tw_mid": 0.5 * T}
+
+
+def _warp_stresses(B, Tw, db, Iw):
+    """Warping stresses of a doubly-symmetric I-section from the bimoment B and
+    the warping torque Tw. The sectorial coordinate is om = h_m s/2 (s from the
+    flange centre, h_m = h - t_f), so om_max = h_m b/4 and
+
+        sigma_w = B om_max / I_w          (warping normal stress, flange tips)
+        tau_w   = Tw h_m b^2 / (16 I_w)   (warping shear, flange centre)
+
+    Consistent with I_w = I_z h_m^2/4 used elsewhere for M_cr."""
+    h = db.get("_h", 0.0); b = db.get("_b", 0.0); tf = db.get("_tf", 0.0)
+    hm = max(h - tf, 0.0)
+    if Iw <= 0.0 or hm <= 0.0 or b <= 0.0:
+        return 0.0, 0.0, 0.0
+    om = hm * b / 4.0
+    sig = abs(B) * om / Iw
+    tau = abs(Tw) * hm * b * b / (16.0 * Iw)
+    return sig, tau, om
+
+
 def _ec3_torsion(T_Ed, It, tw, tf, Az, fy, gM0=1.0):
     """EN 1993-1-1 6.2.7 St-Venant torsion of an open I/H section: the torsional
     shear stresses in the flange and web (tau = T t / It), their utilisation
@@ -9535,6 +9627,127 @@ class EndPlateEC3:
                 sj["zeq"], jcls, vals.get("lbeam", 6000.0) / 1e3,
                 vals.get("braced", "Braced").lower(), lim_r / 1e6,
                 lim_p / 1e6))
+
+
+class WarpingTorsionEC3:
+    """Non-uniform (warping) torsion of an open section in closed form: the
+    St-Venant / warping split along the member, the bimoment, the warping
+    normal and shear stresses and the combined EN 1993-1-1 6.2.7 check."""
+
+    _GR = {"S235": 235.0, "S275": 275.0, "S355": 355.0, "S420": 420.0}
+    _CASE = {"Cantilever, torque at the free end": "cant",
+             "Torsionally pinned ends, torque at midspan": "ss"}
+
+    def GetResources(self):
+        return {"Pixmap": _icon("warping"),
+                "MenuText": "Warping Torsion (EC3)",
+                "ToolTip": "Non-uniform (warping) torsion of an open section, "
+                           "solved in closed form: the torsional bending "
+                           "length a = sqrt(EIw/GIt), the split of the torque "
+                           "between St-Venant and warping along the member, "
+                           "the bimoment B, the warping normal stress at the "
+                           "flange tips and the warping shear, combined with "
+                           "bending into the EN 1993-1-1 6.2.7 check - the "
+                           "warping analysis the plain torsion check leaves "
+                           "out.", "Accel": "A, T"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        vals = form_dialog("Warping Torsion (EN 1993-1-1 6.2.7)", [
+            {"key": "_i", "kind": "info", "default":
+             "An open section resists torque partly by St-Venant shear and "
+             "partly by WARPING of the flanges, which adds a normal stress at "
+             "the flange tips. The split is governed by the torsional bending "
+             "length a = sqrt(EIw/GIt): a member much longer than a is "
+             "essentially St-Venant, a shorter one carries its torque almost "
+             "entirely by warping. Closed-form solutions for the two standard "
+             "cases below; the bimoment is largest where warping is "
+             "restrained."},
+            {"key": "sec", "label": "Section", "kind": "section",
+             "default": "UB 610x229x101"},
+            {"key": "grade", "label": "Steel grade", "kind": "combo",
+             "options": list(self._GR.keys()), "default": "S355"},
+            {"key": "case", "label": "Case", "kind": "combo",
+             "options": list(self._CASE.keys()),
+             "default": "Cantilever, torque at the free end"},
+            {"key": "T", "label": "Applied torque T (kNm)", "kind": "float",
+             "default": 10.0},
+            {"key": "L", "label": "Member length L (m)", "kind": "float",
+             "default": 6.0},
+            {"key": "sig", "label": "Coexisting bending stress (MPa, 0 = none)",
+             "kind": "float", "default": 0.0},
+            {"key": "tau", "label": "Coexisting shear stress (MPa, 0 = none)",
+             "kind": "float", "default": 0.0},
+            {"key": "gm0", "label": "gamma_M0", "kind": "float",
+             "default": 1.0},
+        ])
+        if not vals:
+            return
+        db = _section_db(vals["sec"])
+        if db is None:
+            err("Section not in the profile library."); return
+        if db.get("kind") not in ("I", "U", "T"):
+            info("Warping torsion matters for OPEN sections (I, channel, "
+                 "tee). A closed box or tube carries torque in St-Venant "
+                 "shear - use the Torsion Check for those.")
+            return
+        fy = self._GR.get(vals["grade"], 355.0)
+        gM0 = max(vals["gm0"], 1e-6)
+        E = 210000.0; G = 80769.0
+        Iw = db.get("Iw", 0.0); It = db.get("It", 0.0)
+        T = vals["T"] * 1e6                 # kNm -> N.mm
+        L = max(vals["L"], 1e-6) * 1e3
+        kind = self._CASE.get(vals["case"], "cant")
+        r = (_warp_cantilever(T, L, E, G, Iw, It) if kind == "cant"
+             else _warp_simple_mid(T, L, E, G, Iw, It))
+        a = r["a"]
+        if kind == "cant":
+            Tt_r, Tw_r = r["Tt_free"], r["Tw_free"]
+            where_B = "the fixed end"; where_T = "the free end"
+            Tt_B, Tw_B = r["Tt_fix"], r["Tw_fix"]
+        else:
+            Tt_r, Tw_r = r["Tt_end"], r["Tw_end"]
+            where_B = "midspan"; where_T = "the supports"
+            Tt_B, Tw_B = r["Tt_mid"], r["Tw_mid"]
+        sig_w, tau_w, om = _warp_stresses(r["B"], Tw_B, db, Iw)
+        # St-Venant shear where it is largest, with the existing 6.2.7 engine
+        tr = _ec3_torsion(abs(Tt_r), It, db.get("_tw", 0.0),
+                          db.get("_tf", 0.0),
+                          db.get("Av_web", 0.5 * db["A"]), fy, gM0)
+        fyd = fy / gM0
+        sig_tot = abs(vals.get("sig", 0.0)) + sig_w
+        tau_tot = abs(vals.get("tau", 0.0)) + tr["tau_f"] + tau_w
+        vm = (sig_tot ** 2 + 3.0 * tau_tot ** 2) ** 0.5
+        util = vm / fyd
+        info("Warping torsion (EN 1993-1-1 6.2.7), %s, %s.\n\n"
+             "I_t = %.4g mm4, I_w = %.4g mm6 -> torsional bending length "
+             "a = %.1f mm (%.2f m); L/a = %.2f\n\n"
+             "Twist at the loaded point: %.5f rad (%.3f deg)\n"
+             "Bimoment |B| = %.4g N.mm2 at %s\n"
+             "At %s the torque splits St-Venant %.3f / warping %.3f kNm "
+             "(%.0f%% warping)\n"
+             "At %s warping carries %.3f kNm of it\n\n"
+             "Warping normal stress at the flange tips (om_max = %.1f mm2): "
+             "sigma_w = %.1f MPa\nWarping shear tau_w = %.1f MPa; St-Venant "
+             "tau_t = %.1f MPa (flange)\n\n"
+             "Combined with the coexisting %.0f MPa bending and %.0f MPa "
+             "shear: von Mises %.1f MPa vs f_yd = %.1f -> utilisation %.2f "
+             "-> %s\n\n"
+             "Closed-form solution of E I_w th'''' - G I_t th'' = 0 for this "
+             "case, so it is exact for it rather than a general FE warping "
+             "analysis: a member with other torsional boundary conditions or "
+             "a distributed torque needs the equivalent case chosen with "
+             "care. The plain Torsion Check covers St-Venant alone."
+             % (vals["sec"], vals["case"], It, Iw, a, a / 1e3,
+                L / a if a > 0 else 0.0, r["theta"],
+                r["theta"] * 57.29578, r["B"], where_B, where_T,
+                Tt_r / 1e6, Tw_r / 1e6,
+                100.0 * Tw_r / T if T > 0 else 0.0, where_B, Tw_B / 1e6,
+                om, sig_w, tau_w, tr["tau_f"], abs(vals.get("sig", 0.0)),
+                abs(vals.get("tau", 0.0)), vm, fyd, util,
+                "OK" if util <= 1.0 else "FAIL"))
 
 
 class FootfallAnalysis:
@@ -17333,6 +17546,7 @@ _add("DynFrame_TimberEC5", TimberEC5)
 _add("DynFrame_BasePlateEC3", BasePlateEC3)
 _add("DynFrame_EndPlateEC3", EndPlateEC3)
 _add("DynFrame_CompositeBeamEC4", CompositeBeamEC4)
+_add("DynFrame_WarpingTorsionEC3", WarpingTorsionEC3)
 _add("DynFrame_FootfallAnalysis", FootfallAnalysis)
 _add("DynFrame_FatigueEC3", FatigueEC3)
 _add("DynFrame_PileGroupEC7", PileGroupEC7)

@@ -36,9 +36,14 @@ digit** by DynFrame's `_ec3_member_check`:
 | — M_y,V,Rd at V = 500 kN (ρ = 0.300) | — | 334.7 kN·m (hand 334.7) |
 
 Matching Robot's beam-column interaction and LTB uses the Steel Code Check's
-**LTB-susceptible** and **LTB load-position** options. The only acknowledged
-difference is open-section **warping** torsion (Robot does a full thin-walled
-analysis); the St-Venant torsion check matches to a few percent.
+**LTB-susceptible** and **LTB load-position** options. The 3 % difference in
+the torsion row is open-section **warping**: Robot runs a full thin-walled
+analysis, and DynFrame's *member* code check uses St-Venant torsion alone.
+Warping is now covered by its own **Warping Torsion** command, which solves
+E·I_w·θ'''' − G·I_t·θ'' = 0 in closed form for the standard cases (the
+torsional bending length for this very member is a = 2.92 m, which is why a
+6 m member sits in the transition zone where the two differ) — but that is a
+separate check, not yet folded into the member utilisation.
 
 ## 2. Validated against closed-form / textbook results
 
@@ -87,6 +92,13 @@ analysis); the St-Venant torsion check matches to a few percent.
   15 557 kN·m/rad, every coefficient to 1 part in 10⁵, with the 5.2.2.5
   classification and its braced/unbraced limits); EN 1990 combinations exact;
   SLS deflection.
+- **Warping torsion** — the closed-form solution satisfies the governing
+  equation G·I_t·θ′ − E·I_w·θ‴ = T to 1 part in 10¹² at every station, meets
+  θ′(0) = 0 at the warping restraint, and integrates to the stated θ(L) to
+  1 part in 10⁹; it reproduces both asymptotes — T·L/(G·I_t) for L = 200a
+  (pure St-Venant) and T·L³/(3E·I_w) for L = a/50 (a pure warping cantilever)
+  — with |B| = T·a·tanh(L/a) and the σ_w / τ_w expressions consistent with the
+  I_w = I_z·h_m²/4 used for M_cr.
 - **Footfall** — the resonant branch reproduces the SDOF identity
   a = ω²(F/k)/2ζ exactly and scales correctly with damping and the mode
   factors (R = 11.79 for F = 100 N, ζ = 3 %, M_e = 20 t); the impulsive rms
@@ -132,8 +144,10 @@ analysis); the St-Venant torsion check matches to a few percent.
 ## 3. Scope and honest limits
 
 DynFrame reproduces **Robot's workflow and core engineering** on FreeCAD's
-kernel. Known gaps (see the README): open-section warping torsion; the
-Table-6.6 α effective-length chart (enter l_eff manually for a row beside the
+kernel. Known gaps (see the README): warping torsion is a separate
+closed-form command for the standard cases, not a general 7-DOF warping
+element, and is not folded into the member code check; the Table-6.6 α
+effective-length chart (enter l_eff manually for a row beside the
 beam flange); pile groups are analysed under a rigid cap, so their
 geotechnical capacity and group (shadowing) effects are still EN 1997 work
 done separately; automatic code detailing/drawings. CFD stays with OpenFOAM

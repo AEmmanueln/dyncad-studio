@@ -541,6 +541,19 @@ spreadsheets at the root.
   immediate. (Validated: a cantilever peaks at its exact f₁ = 16.18 Hz with
   DAF = 9.70 ≈ 0.97/2ζ, flattening to 2.48 ≈ 1/2ζ at ζ = 20 %, and → 1.0
   well below resonance.)
+- **Warping Torsion (EC3)** — an open section resists torque partly by
+  St-Venant shear and partly by **warping** of the flanges, which adds a
+  normal stress at the flange tips that the plain torsion check misses. This
+  solves **E·I_w·θ'''' − G·I_t·θ'' = 0** in closed form for the two standard
+  cases (cantilever with a tip torque; torsionally pinned ends with a midspan
+  torque) and reports the **torsional bending length a = √(E·I_w/G·I_t)**, the
+  twist, the **bimoment B**, how the torque splits between St-Venant and
+  warping along the member, the warping normal stress σ_w = B·ω_max/I_w and
+  shear τ_w, and the combined EN 1993-1-1 6.2.7 von Mises check. A member much
+  longer than *a* is essentially St-Venant; a shorter one carries its torque
+  almost entirely by warping. (Validated: the solution satisfies the governing
+  equation to 1 part in 10¹² at every station and reproduces both asymptotes —
+  T·L/G·I_t for L = 200a and the warping cantilever T·L³/3E·I_w for L = a/50.)
 - **Footfall (Floor Vibration)** — floor vibration under walking, Robot's
   footfall analysis: a **low-frequency floor** responds by **resonance** when
   a walking harmonic coincides with its mode, giving

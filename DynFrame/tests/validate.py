@@ -2475,6 +2475,89 @@ print("  resonance a=F/(2 zeta Me)=0.08333 -> rms 0.05893, R=11.79 (and the "
       % (_Rexp, _vr / 1e-4))
 print("footfall OK")
 
+# ---------- warping (non-uniform) torsion ----------
+print("\n== Warping torsion: closed form vs both asymptotic limits ==")
+_E, _G = 210000.0, 80769.0
+_wdb = C._section_db("UB 610x229x101")        # It=770000, Iw from Iz*hm^2/4
+_Iw, _It = _wdb["Iw"], _wdb["It"]
+_a = C._warp_a(_E, _G, _Iw, _It)
+assert abs(_a - (_E * _Iw / (_G * _It)) ** 0.5) < 1e-9
+# a LONG member -> pure St-Venant: theta -> T L/(G It), warping share -> 0
+_Tq = 10.0e6
+_lng = C._warp_cantilever(_Tq, 200.0 * _a, _E, _G, _Iw, _It)
+_st = _Tq * (200.0 * _a) / (_G * _It)
+assert abs(_lng["theta"] - _st) / _st < 0.006, (_lng["theta"], _st)
+assert _lng["Tw_free"] / _Tq < 1e-6           # all St-Venant at the free end
+# a SHORT member -> warping cantilever of stiffness 3EIw/L^3
+_Ls = _a / 50.0
+_sht = C._warp_cantilever(_Tq, _Ls, _E, _G, _Iw, _It)
+_thw = _Tq * _Ls ** 3 / (3.0 * _E * _Iw)
+assert abs(_sht["theta"] - _thw) / _thw < 0.002, (_sht["theta"], _thw)
+assert _sht["Tw_free"] / _Tq > 0.999          # all warping
+# the closed form must satisfy the governing ODE and the BCs. Rebuild
+# theta'(x) = (T/GIt)[1 - cosh((L-x)/a)/cosh(L/a)] and check: theta'(0)=0
+# (warping restraint), the total torque GIt th' - EIw th''' = T everywhere,
+# and theta(L) = integral of theta'
+_Lw = 6000.0
+_cv = C._warp_cantilever(_Tq, _Lw, _E, _G, _Iw, _It)
+def _thp(x):      # theta'(x)
+    return _Tq / (_G * _It) * (1.0 - _mt.cosh((_Lw - x) / _a)
+                               / _mt.cosh(_Lw / _a))
+def _thppp(x):    # theta'''(x)
+    return -_Tq / (_G * _It * _a * _a) * (_mt.cosh((_Lw - x) / _a)
+                                          / _mt.cosh(_Lw / _a))
+assert abs(_thp(0.0)) < 1e-18
+for _x in (0.0, 1500.0, 3000.0, 6000.0):
+    _tot = _G * _It * _thp(_x) - _E * _Iw * _thppp(_x)
+    assert abs(_tot - _Tq) / _Tq < 1e-12, (_x, _tot)
+_NQ = 200000; _acc = 0.0
+for _i in range(_NQ):
+    _acc += _thp(_Lw * (_i + 0.5) / _NQ)
+assert abs(_cv["theta"] - _acc * _Lw / _NQ) / _cv["theta"] < 1e-9
+# the bimoment at the fixed end is T a tanh(L/a), and warping carries it all
+assert abs(_cv["B"] - _Tq * _a * _mt.tanh(_Lw / _a)) < 1e-6
+assert _cv["Tt_fix"] == 0.0 and abs(_cv["Tw_fix"] - _Tq) < 1e-9
+assert abs(_cv["Tt_free"] + _cv["Tw_free"] - _Tq) / _Tq < 1e-12
+# pinned-ends case: th(L/2) and |B|max per the derivation, torque split
+_ss = C._warp_simple_mid(_Tq, _Lw, _E, _G, _Iw, _It)
+_u = _Lw / (2.0 * _a)
+assert abs(_ss["theta"] - _Tq / (2 * _G * _It)
+           * (_Lw / 2.0 - _a * _mt.tanh(_u))) < 1e-12
+assert abs(_ss["B"] - 0.5 * _Tq * _a * _mt.tanh(_u)) < 1e-6
+assert _ss["Tt_mid"] == 0.0                    # all warping at midspan
+assert abs(_ss["Tt_end"] + _ss["Tw_end"] - 0.5 * _Tq) / _Tq < 1e-12
+# it is softer than the cantilever's half-length equivalent? check the limits
+assert abs(C._warp_simple_mid(_Tq, 400.0 * _a, _E, _G, _Iw, _It)["theta"]
+           - _Tq * (400.0 * _a) / (4.0 * _G * _It)) / (
+    _Tq * (400.0 * _a) / (4.0 * _G * _It)) < 0.01   # -> T(L/2)/(2GIt)
+# warping stresses: om_max = hm b/4 and Iw = Iz hm^2/4 are consistent, so
+# sigma_w = B om/Iw  and  tau_w = Tw hm b^2/(16 Iw)
+_hm = _wdb["_h"] - _wdb["_tf"]
+_sw, _tw2, _om = C._warp_stresses(_cv["B"], _Tq, _wdb, _Iw)
+assert abs(_om - _hm * _wdb["_b"] / 4.0) < 1e-9
+assert abs(_sw - _cv["B"] * _om / _Iw) < 1e-9
+assert abs(_tw2 - _Tq * _hm * _wdb["_b"] ** 2 / (16.0 * _Iw)) < 1e-9
+# a closed section has no warping to speak of -> the command declines it
+C.form_dialog = lambda title, fields: {"sec": "SHS 100x100x6",
+    "grade": "S355", "case": "Cantilever, torque at the free end", "T": 10.0,
+    "L": 6.0, "sig": 0.0, "tau": 0.0, "gm0": 1.0}
+gW0 = {}; C.info = lambda m, g=gW0: g.setdefault("msg", m)
+C.WarpingTorsionEC3().Activated()
+assert "OPEN sections" in gW0["msg"], gW0["msg"][:120]
+C.form_dialog = lambda title, fields: {"sec": "UB 610x229x101",
+    "grade": "S355", "case": "Cantilever, torque at the free end", "T": 10.0,
+    "L": 6.0, "sig": 0.0, "tau": 0.0, "gm0": 1.0}
+gW = {}; C.info = lambda m, g=gW: g.setdefault("msg", m)
+C.WarpingTorsionEC3().Activated()
+assert "Warping torsion" in gW["msg"] and "sigma_w" in gW["msg"]
+assert ("a = %.1f mm" % _a) in gW["msg"], (gW["msg"][:300], _a)
+print("  UB610: a=%.0f mm; L=200a -> theta within 0.6%% of T L/GIt (pure "
+      "St-Venant), L=a/50 -> within 0.2%% of T L^3/3EIw (pure warping); the "
+      "closed form satisfies GIt th' - EIw th''' = T to 1e-12 at every x, "
+      "th'(0)=0, and integrates to theta(L) to 1e-9; |B|=T a tanh(L/a)"
+      % _a)
+print("warping torsion OK")
+
 # ---------- pile group under a rigid cap ----------
 print("\n== Pile group (rigid cap): equilibrium identities exact ==")
 # 4 piles at (+-1500, +-1500), N = 2000 kN, My = 600 kNm:

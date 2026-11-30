@@ -2289,6 +2289,86 @@ print("  components k3/k4/k5/k10 = 3.373/5.738/36.637/8.711 mm; keq=%.4f, "
                                 _cls, _lr / 1e6, _lp / 1e6))
 print("joint stiffness + classification OK")
 
+# ---------- EC4 composite beam ----------
+print("\n== EN 1994-1-1 composite beam (Mpl,Rd + shear connection) ==")
+# E_cm = 22000 (f_cm/10)^0.3: C30/37 -> 32837 MPa (EN 1992 Table 3.1)
+assert abs(C._ecm(30.0) - 32836.57) < 0.5, C._ecm(30.0)
+assert abs(C._ecm(25.0) - 31475.81) < 0.5, C._ecm(25.0)
+# effective width 5.4.1.2: b_ei = min(Le/8, b_i)
+_be, _b1, _b2 = C._composite_beff(10000.0, 1500.0)
+assert abs(_be - 2500.0) < 1e-9 and abs(_b1 - 1250.0) < 1e-9     # Le/8 governs
+assert abs(C._composite_beff(10000.0, 800.0)[0] - 1600.0) < 1e-9  # b_i governs
+assert abs(C._composite_beff(10000.0, 1500.0, 1500.0, 100.0)[0]
+           - 2600.0) < 1e-9                                       # + b0
+# stud 6.6.3.1: 19 mm, h_sc=100, fu=450, C30/37 -> shank 81.656 governs
+_P, _Ps, _Pc, _al = C._stud_PRd(19.0, 100.0, 450.0, 30.0)
+assert abs(_Ps / 1e3 - 81.6563) < 1e-3, _Ps
+assert abs(_Pc / 1e3 - 83.1261) < 1e-3, _Pc
+assert abs(_P - _Ps) < 1e-6 and _al == 1.0
+# alpha: 0.2(hsc/d + 1) for 3 <= hsc/d <= 4, and no connector below 3
+assert abs(C._stud_PRd(20.0, 70.0, 450.0, 30.0)[3] - 0.9) < 1e-12
+assert C._stud_PRd(20.0, 50.0, 450.0, 30.0)[3] == 0.0
+# kt (deck ribs) scales P_Rd
+assert abs(C._stud_PRd(19.0, 100.0, 450.0, 30.0, kt=0.7)[0]
+           - 0.7 * _P) < 1e-9
+_cdb = C._section_db("IPE 400")       # A=8067.8, h=400, b=180, tw=8.6, tf=13.5
+# Case A - PNA in the slab: Npla = 8067.8*355 = 2864.1 kN <= Ncf = 17*2500*120
+#   = 5100 kN; x = Npla/(17*2500) = 67.3899 mm; lever = 200+120-x/2 = 286.305;
+#   Mpl = 819.9975 kNm
+_cA = C._composite_Mpl(_cdb, 355.0, 2500.0, 120.0, 30.0)
+assert _cA["where"] == "slab"
+assert abs(_cA["fcd"] - 17.0) < 1e-12
+assert abs(_cA["Npla"] / 1e3 - 2864.069) < 0.01, _cA["Npla"]
+assert abs(_cA["Ncf"] / 1e3 - 5100.0) < 1e-6
+assert abs(_cA["x"] - 67.38986) < 1e-4, _cA["x"]
+assert abs(_cA["Mpl"] / 1e6 - 819.9975) < 1e-3, _cA["Mpl"] / 1e6
+# Case B - PNA inside the steel: thin slab (beff=1000, hc=60) -> Ncf=1020 kN
+#   < Npla; C = (Npla-Ncf)/2 = 922.03 kN -> Ac = 2597.3 mm2 > flange 2430,
+#   so the PNA is in the WEB at z = 13.5 + (2597.3-2430)/8.6 = 32.951 mm;
+#   resultants 1942.05 kN at dT=291.247 and dC=-12.048 -> Mpl = 589.01 kNm
+_cB = C._composite_Mpl(_cdb, 355.0, 1000.0, 60.0, 30.0)
+assert _cB["where"] == "steel"
+assert abs(_cB["z"] - 32.9512) < 1e-3, _cB["z"]
+assert _cB["z"] > _cdb["_tf"]                     # genuinely into the web
+assert abs(_cB["Mpl"] / 1e6 - 589.0095) < 1e-3, _cB["Mpl"] / 1e6
+# force equilibrium behind case B: total compression == total tension
+_AcB = C._isec_area_above(_cdb, _cB["z"])[0]
+assert abs((_cB["Ncf"] + 0.5 * (_cB["Npla"] - _cB["Ncf"]))
+           - (_cdb["A"] - _AcB) * 355.0) / _cB["Npla"] < 1e-9
+# the composite resistance always sits above the bare steel and below Case A
+_Mpla = _cdb["Wpl_z"] * 355.0
+assert abs(_Mpla / 1e6 - 439.6044) < 1e-3, _Mpla / 1e6
+assert _Mpla < _cB["Mpl"] < _cA["Mpl"]
+# _isec_area_above / _isec_depth_for_area are inverses across all three zones
+for _z in (5.0, 13.5, 100.0, 200.0, 390.0, 400.0):
+    _a, _c0 = C._isec_area_above(_cdb, _z)
+    assert abs(C._isec_depth_for_area(_cdb, _a) - _z) < 1e-6, _z
+    assert 0.0 <= _c0 <= _z + 1e-9
+assert abs(C._isec_area_above(_cdb, 400.0)[0] - _cdb["A"]) / _cdb["A"] < 0.02
+# shear connection: full connection needs Npla/PRd = 35.07 studs per half span
+_eta, _nreq = C._composite_shear_conn(_cA["Nc"], 36, _P)
+assert abs(_nreq - 35.0747) < 1e-3, _nreq
+assert _eta == 1.0                                 # 36 >= 35.07 -> full
+assert abs(C._composite_shear_conn(_cA["Nc"], 18, _P)[0] - 0.5133) < 1e-3
+# capping the concrete force by the studs provided moves the PNA into the steel
+_cP = C._composite_Mpl(_cdb, 355.0, 2500.0, 120.0, 30.0,
+                       Nc_avail=18 * _P)
+assert _cP["where"] == "steel" and _Mpla < _cP["Mpl"] < _cA["Mpl"]
+# end to end
+C.form_dialog = lambda title, fields: {"sec": "IPE 400", "grade": "S355",
+    "conc": "C30/37", "L": 10.0, "b1": 1500.0, "hc": 120.0, "hp": 0.0,
+    "d": "19 mm", "hsc": 100.0, "fu": 450.0, "n": 0, "kt": 1.0, "med": 600.0}
+gC4 = {}; C.info = lambda m, g=gC4: g.setdefault("msg", m)
+C.CompositeBeamEC4().Activated()
+assert "b_eff = 2500" in gC4["msg"], gC4["msg"][:200]
+assert "820.0 kNm" in gC4["msg"] and "eta = 1.00" in gC4["msg"]
+assert "OK" in gC4["msg"]
+print("  b_eff=2500 (Le/8); P_Rd=81.66 kN (shank 81.66 / concrete 83.13, "
+      "alpha=1); PNA in slab x=67.39 -> Mpl,Rd=820.0 kNm (steel alone "
+      "439.6); PNA in steel (web, z=32.95) -> 589.0 kNm with C=T; full "
+      "connection needs 35.07 studs")
+print("EC4 composite beam OK")
+
 # ---------- harmonic (frequency response) ----------
 print("\n== Harmonic analysis (FRF): resonance DAF = 1/(2 zeta) ==")
 # cantilever, A=2000, I=1e6, L=2000, steel: f1 = (1.875^2/2pi) sqrt(EI/rhoA L^4)

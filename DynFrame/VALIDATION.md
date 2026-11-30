@@ -87,6 +87,13 @@ analysis); the St-Venant torsion check matches to a few percent.
   15 557 kN·m/rad, every coefficient to 1 part in 10⁵, with the 5.2.2.5
   classification and its braced/unbraced limits); EN 1990 combinations exact;
   SLS deflection.
+- **Composite beams (EC4)** — E_cm to Table 3.1; b_eff with both the L_e/8 and
+  b_i branches; stud P_Rd = 81.66 kN (shank) against 83.13 (concrete) with the
+  α = 1 / 0.2(h_sc/d+1) / 0 branches; an IPE 400 + 120 mm C30/37 slab gives
+  x = 67.39 mm and M_pl,Rd = 820.0 kN·m (bare steel 439.6), a thin slab drives
+  the plastic neutral axis 32.95 mm into the **web** for 589.0 kN·m with
+  compression = tension to 1 part in 10⁹, and full shear connection needs
+  35.07 studs per half span — every figure the hand calc.
 - **Harmonic (FRF)** — a tip-loaded cantilever resonates at its exact
   f₁ = 16.18 Hz with DAF = 9.70 (≈ 0.97/2ζ, the mode-1 share of the static
   tip deflection), flattens to 2.48 (≈ 1/2ζ) at ζ = 20 %, and reads 1.015

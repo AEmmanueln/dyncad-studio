@@ -255,6 +255,22 @@ spreadsheets at the root.
   allocation Mj = 90 kN·m exactly, V_wp,Rd / F_c,fb of a UB356 joint to the
   digit, and the whole stiffness chain to S_j,ini = 15 557 kN·m/rad with
   every coefficient to 1 part in 10⁵.)
+- **Composite Beam (EC4)** — design a composite steel-concrete beam to
+  EN 1994-1-1, the way Robot's composite module does: the **effective slab
+  width** b_eff = b₀ + Σ min(L_e/8, b_i) (5.4.1.2); the **plastic moment
+  resistance** M_pl,Rd (6.2.1.2) with the neutral axis found automatically
+  either **in the slab** (x = N_pl,a/0.85f_cd·b_eff) or **inside the steel
+  section** — flange or web — where the steel also takes compression
+  C = (N_pl,a − N_c)/2 and the resultants are resolved about the top of the
+  steel; the **headed-stud resistance** P_Rd (6.6.3.1, the lesser of shank
+  shear 0.8f_u·A_s and concrete failure 0.29α d²√(f_ck·E_cm), with α from
+  h_sc/d and the k_t deck-rib reduction); and the **degree of shear
+  connection** η = n·P_Rd/N_c with the partial-connection M_Rd interpolated
+  from the bare-steel M_pl,a,Rd. (Validated: b_eff and both α branches; an
+  IPE 400 + 120 mm C30/37 slab → x = 67.39 mm, M_pl,Rd = 820.0 kN·m against
+  439.6 for the bare steel; a thin slab drives the PNA 32.95 mm into the
+  **web** → 589.0 kN·m with compression = tension to 1 part in 10⁹;
+  P_Rd = 81.66 kN and 35.07 studs per half span — all to the hand calc.)
 - **Bolted Connection (EC3)** — check a bolt group in a shear/tension connection
   to EN 1993-1-8: per-bolt **shear** F_v,Rd (α_v·f_ub·A/γ_M2, threads in or out
   of the plane), **bearing** F_b,Rd (k₁·α_b·f_u·d·t/γ_M2 from the end/edge

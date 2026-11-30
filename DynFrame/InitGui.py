@@ -72,7 +72,7 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
                    "DynFrame_RcBeamEC2", "DynFrame_RcColumnEC2",
                    "DynFrame_PadFootingEC2", "DynFrame_CombinedFootingEC2",
                    "DynFrame_TimberEC5", "DynFrame_BasePlateEC3",
-                   "DynFrame_EndPlateEC3",
+                   "DynFrame_EndPlateEC3", "DynFrame_CompositeBeamEC4",
                    "DynFrame_BoltedConnEC3", "DynFrame_FilletWeldEC3",
                    "DynFrame_MasonryEC6", "DynFrame_AiscSteel",
                    "DynFrame_AluminiumEC9", "DynFrame_TorsionCheckEC3",

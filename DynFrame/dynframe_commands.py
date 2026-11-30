@@ -2357,6 +2357,135 @@ def _fctm(fck):
     return 2.12 * math.log(1.0 + (fck + 8.0) / 10.0)
 
 
+def _ecm(fck):
+    """Secant modulus of elasticity of concrete E_cm (MPa), EN 1992-1-1
+    Table 3.1: E_cm = 22000 (f_cm/10)^0.3 with f_cm = f_ck + 8."""
+    return 22000.0 * ((fck + 8.0) / 10.0) ** 0.3
+
+
+def _composite_beff(Le, b1, b2=None, b0=0.0):
+    """Effective width of a composite beam's concrete flange, EN 1994-1-1
+    5.4.1.2: b_eff = b0 + sum b_ei with b_ei = min(Le/8, b_i), where Le is the
+    approximate distance between points of zero bending moment (the span for a
+    simply supported beam), b_i the available half-slab each side and b0 the
+    transverse spacing of the stud rows. Returns (b_eff, b_e1, b_e2)."""
+    b2 = b1 if b2 is None else b2
+    be1 = min(Le / 8.0, float(b1))
+    be2 = min(Le / 8.0, float(b2))
+    return b0 + be1 + be2, be1, be2
+
+
+def _stud_PRd(d, hsc, fu, fck, Ecm=None, gV=1.25, kt=1.0):
+    """Design shear resistance of one headed stud, EN 1994-1-1 6.6.3.1:
+    the smaller of shank shear  0.8 f_u (pi d^2/4)/gamma_V  and concrete
+    failure  0.29 alpha d^2 sqrt(f_ck E_cm)/gamma_V, with alpha = 1 for
+    h_sc/d > 4 and 0.2(h_sc/d + 1) for 3 <= h_sc/d <= 4. `kt` is the
+    reduction factor for studs in the ribs of profiled sheeting (6.6.4).
+    Returns (P_Rd, P_steel, P_conc, alpha)."""
+    import math
+    Ecm = _ecm(fck) if Ecm is None else Ecm
+    rat = (hsc / d) if d > 0 else 0.0
+    if rat > 4.0:
+        alpha = 1.0
+    elif rat >= 3.0:
+        alpha = 0.2 * (rat + 1.0)
+    else:
+        alpha = 0.0                      # too short to count as a connector
+    Ps = 0.8 * fu * (math.pi * d * d / 4.0) / gV
+    Pc = 0.29 * alpha * d * d * math.sqrt(fck * Ecm) / gV
+    return kt * min(Ps, Pc), Ps, Pc, alpha
+
+
+def _isec_area_above(db, z):
+    """(area, centroid depth below the top) of the part of an I-section above
+    depth z. Used to place the plastic neutral axis when it falls inside the
+    steel of a composite beam."""
+    h = db.get("_h", 0.0); b = db.get("_b", 0.0)
+    tw = db.get("_tw", 0.0); tf = db.get("_tf", 0.0)
+    if z <= 0.0:
+        return 0.0, 0.0
+    if z <= tf:                                        # inside the top flange
+        return b * z, z / 2.0
+    if z <= h - tf:                                    # into the web
+        a1 = b * tf; a2 = tw * (z - tf)
+        A = a1 + a2
+        return A, (a1 * tf / 2.0 + a2 * (tf + (z - tf) / 2.0)) / A
+    z = min(z, h)
+    a1 = b * tf; a2 = tw * (h - 2.0 * tf); a3 = b * (z - (h - tf))
+    A = a1 + a2 + a3
+    cz = (a1 * tf / 2.0 + a2 * (tf + (h - 2.0 * tf) / 2.0)
+          + a3 * ((h - tf) + (z - (h - tf)) / 2.0)) / A
+    return A, cz
+
+
+def _isec_depth_for_area(db, Ac):
+    """Depth z from the top of an I-section at which the area above equals Ac
+    (the inverse of _isec_area_above), solved zone by zone."""
+    h = db.get("_h", 0.0); b = db.get("_b", 0.0)
+    tw = db.get("_tw", 0.0); tf = db.get("_tf", 0.0)
+    if Ac <= 0.0:
+        return 0.0
+    Af = b * tf
+    if Ac <= Af:
+        return Ac / b if b > 0 else 0.0
+    Aw = tw * (h - 2.0 * tf)
+    if Ac <= Af + Aw:
+        return tf + (Ac - Af) / tw if tw > 0 else tf
+    return min(h, (h - tf) + (Ac - Af - Aw) / b if b > 0 else h)
+
+
+def _composite_Mpl(db, fy, beff, hc, fck, hp=0.0, gM0=1.0, gC=1.5,
+                   acc=0.85, Nc_avail=None):
+    """Plastic moment resistance of a composite (steel + concrete slab) beam in
+    sagging bending, EN 1994-1-1 6.2.1.2.
+
+    N_pl,a = A_a f_y/gM0 (steel), N_c,f = acc f_ck/gC b_eff h_c (concrete over
+    the deck). With FULL shear connection the smaller force fixes the plastic
+    neutral axis:
+
+      * N_pl,a <= N_c,f -> the PNA is in the slab: x = N_pl,a/(acc f_cd b_eff)
+        and M_pl,Rd = N_pl,a (h_a/2 + h_p + h_c - x/2).
+      * otherwise the PNA is inside the steel: the steel carries a compression
+        C = (N_pl,a - N_c)/2, the resultants are (N_c + C) each side and
+        M_pl,Rd = C_tot (d_T - d_C) about the top of the steel.
+
+    `Nc_avail` caps the concrete force by the shear connection actually
+    provided (n P_Rd), which is how partial shear connection is handled.
+    Returns a dict with Npla, Ncf, Nc, x or z, the PNA location and Mpl."""
+    A = db["A"]; ha = db.get("_h", 0.0)
+    fcd = acc * fck / gC
+    Npla = A * fy / gM0
+    Ncf = fcd * beff * hc
+    Nc = min(Ncf, Npla) if Nc_avail is None else min(Ncf, Npla, Nc_avail)
+    if Nc >= Npla - 1e-9:                      # PNA in the slab
+        x = Npla / (fcd * beff) if (fcd * beff) > 0 else 0.0
+        lever = ha / 2.0 + hp + hc - x / 2.0
+        return {"Npla": Npla, "Ncf": Ncf, "Nc": Npla, "where": "slab",
+                "x": x, "z": 0.0, "lever": lever, "Mpl": Npla * lever,
+                "fcd": fcd}
+    # PNA inside the steel section
+    C = 0.5 * (Npla - Nc)
+    Ac = C / (fy / gM0) if fy > 0 else 0.0     # steel area in compression
+    z = _isec_depth_for_area(db, Ac)
+    Aa_c, d_c_steel = _isec_area_above(db, z)
+    Ctot = Nc + C
+    # concrete block (full hc) sits (hp + hc/2) ABOVE the top of the steel
+    d_C = (Nc * (-(hp + hc / 2.0)) + C * d_c_steel) / Ctot if Ctot > 0 else 0.0
+    At = A - Aa_c
+    d_T = ((A * (ha / 2.0) - Aa_c * d_c_steel) / At) if At > 1e-9 else ha / 2.0
+    Mpl = Ctot * (d_T - d_C)
+    return {"Npla": Npla, "Ncf": Ncf, "Nc": Nc, "where": "steel", "x": hc,
+            "z": z, "lever": d_T - d_C, "Mpl": Mpl, "fcd": fcd}
+
+
+def _composite_shear_conn(Nc_full, n_studs, PRd):
+    """Degree of shear connection eta = n P_Rd / N_c,full and the number of
+    studs needed for full connection (EN 1994-1-1 6.6.1.1/6.2.1.3)."""
+    n_req = (Nc_full / PRd) if PRd > 0 else 0.0
+    eta = (n_studs * PRd / Nc_full) if Nc_full > 0 else 0.0
+    return min(eta, 1.0), n_req
+
+
 def _ec2_slab_as(med, h, cover, dia, layer, fck, fyk,
                  gc=1.5, gs=1.15, acc=0.85):
     """Required tension-steel area (mm^2 per metre width) for a 1 m slab strip
@@ -9267,6 +9396,128 @@ class EndPlateEC3:
                 sj["zeq"], jcls, vals.get("lbeam", 6000.0) / 1e3,
                 vals.get("braced", "Braced").lower(), lim_r / 1e6,
                 lim_p / 1e6))
+
+
+class CompositeBeamEC4:
+    """Composite (steel + concrete slab) beam design to EN 1994-1-1: effective
+    slab width, plastic moment resistance with the neutral axis in the slab or
+    in the steel, headed-stud shear connection and the degree of shear
+    connection with the partial-connection moment resistance."""
+
+    _GR = {"S235": 235.0, "S275": 275.0, "S355": 355.0, "S420": 420.0}
+    _STUD = {"19 mm": 19.0, "22 mm": 22.0, "16 mm": 16.0, "25 mm": 25.0}
+
+    def GetResources(self):
+        return {"Pixmap": _icon("composite"),
+                "MenuText": "Composite Beam (EC4)",
+                "ToolTip": "Design a composite steel-concrete beam to "
+                           "EN 1994-1-1: effective slab width (5.4.1.2), "
+                           "plastic moment resistance M_pl,Rd with the "
+                           "neutral axis in the slab or inside the steel "
+                           "section (6.2.1.2), headed-stud resistance P_Rd "
+                           "(6.6.3.1, shank shear vs concrete failure) and "
+                           "the degree of shear connection with the partial-"
+                           "connection M_Rd - the composite design Robot "
+                           "does.", "Accel": "A, C"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        import math
+        vals = form_dialog("Composite Beam (EN 1994-1-1)", [
+            {"key": "_i", "kind": "info", "default":
+             "Sagging bending of a simply supported composite beam. The slab "
+             "is taken as h_c of concrete above a deck profile of height h_p "
+             "(h_p = 0 for a solid slab). Studs are counted over the HALF "
+             "span (the shear span from the support to midspan)."},
+            {"key": "sec", "label": "Steel section", "kind": "section",
+             "default": "IPE 400"},
+            {"key": "grade", "label": "Steel grade", "kind": "combo",
+             "options": list(self._GR.keys()), "default": "S355"},
+            {"key": "conc", "label": "Concrete grade", "kind": "combo",
+             "options": list(CONCRETE_GRADES.keys()), "default": "C30/37"},
+            {"key": "L", "label": "Span L (m)", "kind": "float",
+             "default": 10.0},
+            {"key": "b1", "label": "Slab available each side b1 (mm)",
+             "kind": "float", "default": 1500.0},
+            {"key": "hc", "label": "Concrete above the deck h_c (mm)",
+             "kind": "float", "default": 120.0},
+            {"key": "hp", "label": "Deck profile height h_p (mm, 0 = solid)",
+             "kind": "float", "default": 0.0},
+            {"key": "d", "label": "Stud diameter", "kind": "combo",
+             "options": list(self._STUD.keys()), "default": "19 mm"},
+            {"key": "hsc", "label": "Stud height h_sc (mm)", "kind": "float",
+             "default": 100.0},
+            {"key": "fu", "label": "Stud ultimate strength f_u (MPa)",
+             "kind": "float", "default": 450.0},
+            {"key": "n", "label": "Studs per half span (0 = full connection)",
+             "kind": "int", "default": 0},
+            {"key": "kt", "label": "Deck reduction factor k_t",
+             "kind": "float", "default": 1.0},
+            {"key": "med", "label": "Applied sagging moment M_Ed (kNm)",
+             "kind": "float", "default": 600.0},
+        ])
+        if not vals:
+            return
+        db = _section_db(vals["sec"])
+        if db is None:
+            err("Section not in the profile library."); return
+        fy = self._GR.get(vals["grade"], 355.0)
+        fck = CONCRETE_GRADES.get(vals["conc"], 30.0)
+        Ecm = _ecm(fck)
+        L = max(vals["L"], 1e-6) * 1e3
+        hc = max(vals["hc"], 1.0); hp = max(vals["hp"], 0.0)
+        beff, be1, be2 = _composite_beff(L, max(vals["b1"], 0.0))
+        dstud = self._STUD.get(vals["d"], 19.0)
+        PRd, Ps, Pc, alpha = _stud_PRd(dstud, max(vals["hsc"], 1.0),
+                                       vals["fu"], fck, Ecm, 1.25,
+                                       max(vals.get("kt", 1.0), 1e-6))
+        full = _composite_Mpl(db, fy, beff, hc, fck, hp)
+        Ncfull = full["Nc"]
+        eta_req, n_req = _composite_shear_conn(Ncfull, 0, PRd)
+        n = int(vals.get("n", 0) or 0)
+        if n <= 0:
+            n = int(math.ceil(n_req))
+            note_n = " (set to the %d needed for full connection)" % n
+        else:
+            note_n = ""
+        eta, _nr = _composite_shear_conn(Ncfull, n, PRd)
+        res = _composite_Mpl(db, fy, beff, hc, fck, hp,
+                             Nc_avail=n * PRd)
+        # steel alone, for the partial-connection interpolation
+        Wpl = max(db.get("Wpl_z", 0.0), db.get("Wpl_y", 0.0))
+        Mpla = Wpl * fy
+        MRd = res["Mpl"] if eta >= 1.0 else max(
+            Mpla + (full["Mpl"] - Mpla) * eta, res["Mpl"])
+        MEd = vals["med"] * 1e6
+        util = MEd / MRd if MRd > 0 else 1e9
+        info("Composite beam design (EN 1994-1-1).\n\n"
+             "Effective slab width b_eff = %.0f mm (b_e = %.0f + %.0f, "
+             "L/8 = %.0f)\nSteel N_pl,a = %.0f kN   Concrete N_c,f = %.0f kN "
+             "-> plastic neutral axis in the %s%s\n"
+             "M_pl,Rd (full connection) = %.1f kNm   (steel alone "
+             "M_pl,a,Rd = %.1f kNm)\n\n"
+             "Stud %s x %.0f mm, f_u = %.0f: P_Rd = %.1f kN "
+             "(shank %.1f, concrete %.1f, alpha = %.2f)\n"
+             "Full connection needs %.1f studs per half span; %d provided%s "
+             "-> degree of shear connection eta = %.2f\n"
+             "M_Rd = %.1f kNm%s\n\n"
+             "M_Ed = %.1f kNm -> utilisation %.2f -> %s\n\n"
+             "Sagging bending with the slab in compression; check the hogging "
+             "regions, the slab's transverse reinforcement, longitudinal "
+             "shear and deflection (use an SLS combination) separately. "
+             "Studs must also satisfy the EN 1994-1-1 6.6.5 detailing rules."
+             % (beff, be1, be2, L / 8.0, full["Npla"] / 1e3,
+                full["Ncf"] / 1e3, full["where"],
+                (" (x = %.1f mm of the %.0f mm slab)" % (full["x"], hc))
+                if full["where"] == "slab"
+                else (" at %.1f mm below the top of the steel" % full["z"]),
+                full["Mpl"] / 1e6, Mpla / 1e6, vals["d"], vals["hsc"],
+                vals["fu"], PRd / 1e3, Ps / 1e3, Pc / 1e3, alpha,
+                n_req, n, note_n, eta, MRd / 1e6,
+                "" if eta >= 1.0 else " (partial connection, interpolated)",
+                MEd / 1e6, util, "OK" if util <= 1.0 else "FAIL"))
 
 
 class BasePlateEC3:
@@ -16639,6 +16890,7 @@ _add("DynFrame_PadFootingEC2", PadFootingEC2)
 _add("DynFrame_TimberEC5", TimberEC5)
 _add("DynFrame_BasePlateEC3", BasePlateEC3)
 _add("DynFrame_EndPlateEC3", EndPlateEC3)
+_add("DynFrame_CompositeBeamEC4", CompositeBeamEC4)
 _add("DynFrame_BoltedConnEC3", BoltedConnEC3)
 _add("DynFrame_FilletWeldEC3", FilletWeldEC3)
 _add("DynFrame_MasonryEC6", MasonryEC6)

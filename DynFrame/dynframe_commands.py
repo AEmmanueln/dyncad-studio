@@ -4109,6 +4109,130 @@ def _wind_qp(z_m, vb0, z0, zmin, c0=1.0, rho=1.25, cdir=1.0, cseason=1.0):
     return qp, vm, ce
 
 
+def _snow_mu1(alpha_deg):
+    """EN 1991-1-3 Table 5.2 snow-load shape coefficient mu_1 for a mono- or
+    duopitch roof of pitch alpha: 0.8 up to 30 deg, falling linearly to 0 at
+    60 deg, and zero beyond (the snow slides off)."""
+    a = abs(float(alpha_deg))
+    if a <= 30.0:
+        return 0.8
+    if a >= 60.0:
+        return 0.0
+    return 0.8 * (60.0 - a) / 30.0
+
+
+def _snow_load(sk, alpha_deg, Ce=1.0, Ct=1.0, mu_factor=1.0):
+    """EN 1991-1-3 6.2: snow load on the roof s = mu_i * C_e * C_t * s_k, with
+    s_k the characteristic ground snow load (any consistent unit; s comes back
+    in the same one). mu_factor scales mu_1 for an unbalanced / drifted
+    arrangement (0.5 on the lightly loaded slope of a duopitch roof).
+    Returns (s, mu_1 used). The result is per unit area of the roof's
+    HORIZONTAL projection."""
+    mu = _snow_mu1(alpha_deg) * float(mu_factor)
+    return mu * Ce * Ct * float(sk), mu
+
+
+def _snow_line_load(s, spacing, alpha_deg):
+    """Vertical line load (per unit length ALONG a rafter) from a snow load `s`
+    given per unit HORIZONTAL area, for a rafter spacing `spacing` and pitch
+    alpha: the member covers spacing/cos(a) of roof per unit horizontal run,
+    so w = s * spacing * cos(alpha). Units follow s and spacing."""
+    import math
+    return float(s) * float(spacing) * math.cos(math.radians(abs(alpha_deg)))
+
+
+def _poly_area_3d(pts):
+    """Area of a planar 3-4 sided polygon in 3D (triangle fan from pts[0])."""
+    import numpy as np
+    P = [np.array([p.x, p.y, p.z], float) if hasattr(p, "x")
+         else np.asarray(p, float) for p in pts]
+    a = 0.0
+    for i in range(1, len(P) - 1):
+        a += 0.5 * float(np.linalg.norm(np.cross(P[i] - P[0], P[i + 1] - P[0])))
+    return a
+
+
+def _on_segment(q, a, b, tol=1.0):
+    """True when point q lies on the segment a-b within `tol` (mm): used to
+    find the members running along a load panel's edge."""
+    import numpy as np
+    Q = np.array([q.x, q.y, q.z], float)
+    A = np.array([a.x, a.y, a.z], float)
+    B = np.array([b.x, b.y, b.z], float)
+    d = B - A; L2 = float(d @ d)
+    if L2 < 1e-18:
+        return bool(np.linalg.norm(Q - A) <= tol)
+    t = float((Q - A) @ d) / L2
+    if t < -tol / (L2 ** 0.5) or t > 1.0 + tol / (L2 ** 0.5):
+        return False
+    t = min(1.0, max(0.0, t))
+    return bool(np.linalg.norm(Q - (A + t * d)) <= tol)
+
+
+def _cladding_loads(corners, p, mode="two-way", span=None):
+    """Distribute a panel (cladding) area load `p` onto the panel's edges as
+    equivalent uniform line loads, the way Robot's claddings transfer an area
+    load to the supporting beams.
+
+    corners: 3 or 4 panel corner points (ordered round the panel).
+    mode: 'one-way' puts the whole load on the two edges most PERPENDICULAR to
+    `span` (each carrying p*L_span/2, exact for a one-way deck); 'two-way'
+    uses the triangle/trapezoid tributary areas of the equivalent rectangle
+    (short edges triangular, long edges trapezoidal), reduced to the
+    equivalent UDL per edge.
+
+    Whatever the panel's shape, the result is NORMALISED so that
+    sum(w_i * L_i) == p * Area exactly - load is conserved by construction.
+    Returns (edges, A) where edges = [((i, j), w)] with i, j corner indices."""
+    import numpy as np
+    n = len(corners)
+    P = [np.array([c.x, c.y, c.z], float) if hasattr(c, "x")
+         else np.asarray(c, float) for c in corners]
+    A = _poly_area_3d(corners)
+    idx = [(i, (i + 1) % n) for i in range(n)]
+    lens = [float(np.linalg.norm(P[j] - P[i])) for (i, j) in idx]
+    trib = [0.0] * n
+    if mode == "one-way" and span is not None and n == 4:
+        sp = np.asarray(span, float)
+        if np.linalg.norm(sp) > 1e-12:
+            sp = sp / np.linalg.norm(sp)
+        # the two edges most perpendicular to the span carry everything
+        perp = []
+        for k, (i, j) in enumerate(idx):
+            e = P[j] - P[i]
+            if np.linalg.norm(e) > 1e-12:
+                e = e / np.linalg.norm(e)
+            perp.append((abs(float(e @ sp)), k))
+        perp.sort()
+        for (_d, k) in perp[:2]:
+            trib[k] = 0.5 * A
+    elif n == 3:
+        # triangle: centroid fan - each edge takes the (edge, centroid) third
+        for k in range(3):
+            trib[k] = A / 3.0
+    else:
+        # two-way: equivalent rectangle a (short) x b (long) from the mean
+        # opposite-edge lengths; short edges triangular (p a^2/4), long edges
+        # trapezoidal (p a (2b-a)/4)
+        s1 = 0.5 * (lens[0] + lens[2]); s2 = 0.5 * (lens[1] + lens[3])
+        a_, b_ = (s1, s2) if s1 <= s2 else (s2, s1)
+        tri = a_ * a_ / 4.0
+        trap = a_ * (2.0 * b_ - a_) / 4.0
+        for k in range(4):
+            Lk = lens[k]
+            trib[k] = tri if abs(Lk - a_) <= abs(Lk - b_) else trap
+    tot = sum(trib)
+    if tot <= 1e-12:
+        return [], A
+    scale = A / tot                      # exact load conservation
+    edges = []
+    for k, (i, j) in enumerate(idx):
+        Lk = lens[k]
+        w = (p * trib[k] * scale / Lk) if Lk > 1e-9 else 0.0
+        edges.append(((i, j), w))
+    return edges, A
+
+
 def _sway_phi(h_m, m):
     """EN 1993-1-1 (5.3.2) global initial sway imperfection
     phi = phi_0 * alpha_h * alpha_m, with phi_0 = 1/200,
@@ -4531,6 +4655,196 @@ class AddWindLoad:
              "to apply. Tip: set c_p to your net windward+leeward coefficient."
              % (vals["case"], n, vals["dir"], cdir * cseas * vb0, vals["terr"],
                 (ztop - zg) / 1000.0, qp_ref / 1000.0, ce_ref, vm_ref, qtop, cp, btrib))
+
+
+class AddSnowLoad:
+    """EN 1991-1-3 snow load generator: s = mu_1 C_e C_t s_k applied to the
+    selected roof members as vertical line loads, with mu_1 from each member's
+    own pitch and the balanced / unbalanced (drift) arrangements of a duopitch
+    roof."""
+
+    _EXP = {"Normal topography": 1.0, "Windswept topography": 0.8,
+            "Sheltered topography": 1.2}
+    _ARR = ["Balanced (both slopes, Case i)",
+            "Unbalanced - reduce the slope rising towards +X",
+            "Unbalanced - reduce the slope rising towards -X"]
+
+    def GetResources(self):
+        return {"Pixmap": _icon("snow"), "MenuText": "Add Snow Load (EC1)",
+                "ToolTip": "Generate EN 1991-1-3 snow loads on the selected "
+                           "roof members: s = mu_1 C_e C_t s_k with the shape "
+                           "coefficient mu_1 taken from each member's own "
+                           "pitch (0.8 up to 30 deg, falling to 0 at 60 deg) "
+                           "and converted to a vertical line load for the "
+                           "rafter spacing (s is per horizontal area, so "
+                           "w = s * spacing * cos a). Balanced and unbalanced "
+                           "(drift) arrangements.", "Accel": "A, W"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        import math
+        doc = FreeCAD.ActiveDocument
+        sel = selected_elems()
+        if not sel:
+            info("Select the roof members (rafters / purlins) in the 3D view "
+                 "first, then add the snow load.")
+            return
+        cs = [c[0] for c in _cases(doc)]
+        vals = form_dialog("Add Snow Load (EN 1991-1-3)", [
+            {"key": "_i", "kind": "info", "default":
+             "s = mu_1 * C_e * C_t * s_k per unit HORIZONTAL area; each "
+             "selected member's pitch gives its own mu_1 and the load is "
+             "converted to a line load along the member for the spacing "
+             "below (w = s * spacing * cos a). Members steeper than 60 deg "
+             "get no snow. Put snow in its own case (nature Snow) so EN 1990 "
+             "combinations treat it correctly."},
+            {"key": "case", "label": "Load case", "kind": "combo",
+             "options": cs, "default": cs[-1]},
+            {"key": "sk", "label": "Ground snow load s_k (kN/m2)",
+             "kind": "float", "default": 0.6},
+            {"key": "ce", "label": "Exposure coefficient C_e", "kind": "combo",
+             "options": list(self._EXP.keys()), "default": "Normal topography"},
+            {"key": "ct", "label": "Thermal coefficient C_t", "kind": "float",
+             "default": 1.0},
+            {"key": "sp", "label": "Member (rafter) spacing (mm)",
+             "kind": "float", "default": 5000.0},
+            {"key": "arr", "label": "Arrangement", "kind": "combo",
+             "options": self._ARR, "default": self._ARR[0]},
+        ])
+        if not vals:
+            return
+        Ce = self._EXP.get(vals["ce"], 1.0); Ct = max(vals["ct"], 1e-6)
+        sk = vals["sk"] * 1e-3                     # kN/m2 -> N/mm2
+        spacing = max(vals["sp"], 1e-6)
+        arr = vals.get("arr", self._ARR[0])
+        doc.openTransaction("DynFrame: snow load")
+        rows = []; nz = 0
+        for m in sel:
+            s0, e0 = _elem_ends(m)
+            d = e0 - s0; L = d.Length
+            if L < 1e-9:
+                continue
+            alpha = math.degrees(math.asin(min(1.0, abs(d.z) / L)))
+            fac = 1.0
+            if arr != self._ARR[0]:
+                rising_px = (d.z * d.x) > 0.0     # rises towards +X
+                if ("+X" in arr and rising_px) or ("-X" in arr and not rising_px):
+                    fac = 0.5
+            s, mu = _snow_load(sk, alpha, Ce, Ct, fac)
+            w = _snow_line_load(s, spacing, alpha)
+            if w <= 1e-12:
+                rows.append((str(m.Label), alpha, mu, 0.0)); continue
+            _apply_line(doc, vals["case"], FreeCAD.Vector(0, 0, -w), [m])
+            rows.append((str(m.Label), alpha, mu, w)); nz += 1
+        doc.commitTransaction(); doc.recompute()
+        if not rows:
+            info("No valid members in the selection."); return
+        lines = "\n".join("   %-22s pitch %5.1f deg  mu_1=%.3f  w=%.4f N/mm "
+                          "(%.2f kN/m)" % (nm, a, mu, w, w)
+                          for (nm, a, mu, w) in rows[:12])
+        info("Snow load generated (EN 1991-1-3) on case '%s'.\n\n"
+             "s_k=%.2f kN/m2, C_e=%.2f (%s), C_t=%.2f, spacing=%.0f mm, %s\n\n"
+             "%s\n\n%d of %d member(s) loaded (a member steeper than 60 deg "
+             "carries no snow). s is per horizontal area, so the line load is "
+             "s x spacing x cos(pitch)."
+             % (vals["case"], vals["sk"], Ce, vals["ce"], Ct, spacing, arr,
+                lines, nz, len(rows)))
+
+
+class AddCladdingLoad:
+    """Robot-style cladding: an area load on a panel, transferred to the
+    supporting beams as equivalent line loads with the total load conserved
+    exactly."""
+
+    _MODES = ["Two-way (tributary)", "One-way spanning X",
+              "One-way spanning Y", "One-way spanning Z"]
+
+    def GetResources(self):
+        return {"Pixmap": _icon("cladding"),
+                "MenuText": "Add Cladding (Area) Load",
+                "ToolTip": "Robot-style cladding / load panel: select 3 or 4 "
+                           "corner node vertices and give an area load - "
+                           "DynFrame transfers it to the members along the "
+                           "panel edges as line loads, one-way (to the two "
+                           "edges perpendicular to the span) or two-way "
+                           "(triangle/trapezoid tributary). The total load is "
+                           "conserved exactly, so nothing is lost or "
+                           "double-counted.", "Accel": "A, L"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        pts = _sel_vertices()
+        if len(pts) not in (3, 4):
+            info("Select 3 or 4 corner node vertices of the panel in the 3D "
+                 "view first (the members along its edges receive the load).")
+            return
+        cs = [c[0] for c in _cases(doc)]
+        vals = form_dialog("Add Cladding (Area) Load", [
+            {"key": "_i", "kind": "info", "default":
+             "The area load is distributed to the members lying along the "
+             "panel's edges. One-way sends it all to the two edges "
+             "perpendicular to the span direction; two-way uses the "
+             "triangle / trapezoid tributary areas. Either way the total "
+             "(load x area) is matched exactly by the sum of the member line "
+             "loads."},
+            {"key": "case", "label": "Load case", "kind": "combo",
+             "options": cs, "default": cs[-1]},
+            {"key": "p", "label": "Area load (kN/m2, + = downward)",
+             "kind": "float", "default": 2.5},
+            {"key": "mode", "label": "Distribution", "kind": "combo",
+             "options": self._MODES, "default": self._MODES[0]},
+        ])
+        if not vals:
+            return
+        p = vals["p"] * 1e-3                       # kN/m2 -> N/mm2
+        if abs(p) < 1e-15:
+            return
+        mode = vals.get("mode", self._MODES[0])
+        if mode.startswith("One-way"):
+            dirv = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0),
+                    "Z": (0.0, 0.0, 1.0)}[mode.strip()[-1]]
+            edges, A = _cladding_loads(pts, abs(p), "one-way", dirv)
+        else:
+            edges, A = _cladding_loads(pts, abs(p), "two-way")
+        if not edges:
+            info("Could not work out the panel geometry (degenerate corners?)")
+            return
+        bars = [o for o in doc.Objects if is_analysis_elem(o)]
+        doc.openTransaction("DynFrame: cladding load")
+        nap = 0; unmatched = 0; applied_total = 0.0
+        for ((i, j), w) in edges:
+            if w <= 1e-15:
+                continue
+            a = pts[i]; b = pts[j]
+            seg = [m for m in bars if _on_segment(_elem_ends(m)[0], a, b)
+                   and _on_segment(_elem_ends(m)[1], a, b)]
+            if not seg:
+                unmatched += 1
+                continue
+            _apply_line(doc, vals["case"], FreeCAD.Vector(0, 0, -w), seg)
+            nap += len(seg)
+            for m in seg:
+                s0, e0 = _elem_ends(m)
+                applied_total += w * (e0 - s0).Length
+        doc.commitTransaction(); doc.recompute()
+        want = abs(p) * A
+        info("Cladding load transferred to the supporting members.\n\n"
+             "Panel area %.3f m2, area load %.2f kN/m2 -> total %.2f kN "
+             "(%s).\nApplied to %d member(s): %.2f kN%s\n\n"
+             "The distribution conserves the total load exactly; an edge with "
+             "no member along it is reported so nothing is silently lost. "
+             "Loads are vertical (global -Z) line loads in case '%s'."
+             % (A / 1e6, vals["p"], want / 1e3, mode, nap,
+                applied_total / 1e3,
+                ("\n%d panel edge(s) had NO member along them - that share of "
+                 "the load (%.2f kN) was not applied; add the edge beams and "
+                 "re-run." % (unmatched, (want - applied_total) / 1e3))
+                if unmatched else " (the whole panel load)", vals["case"]))
 
 
 class AddImperfection:
@@ -16239,6 +16553,8 @@ _add("DynFrame_RunAnalysis", RunAnalysis)
 _add("DynFrame_ModalAnalysis", ModalAnalysis)
 _add("DynFrame_BucklingAnalysis", BucklingAnalysis)
 _add("DynFrame_ResponseSpectrum", ResponseSpectrum)
+_add("DynFrame_AddSnowLoad", AddSnowLoad)
+_add("DynFrame_AddCladdingLoad", AddCladdingLoad)
 _add("DynFrame_LateralForceEC8", LateralForceEC8)
 _add("DynFrame_HarmonicAnalysis", HarmonicAnalysis)
 _add("DynFrame_Envelope", Envelope)

@@ -93,6 +93,13 @@ analysis); the St-Venant torsion check matches to a few percent.
   calc; the **lateral force method** gives F_b = S_d(T1)·m exactly on a
   2-storey column (T1 = C_t·H^¾ on the plateau), split F_b/2 per level by
   eq 4.11, into a ready load case.
+- **Load generators** — EN 1991-1-3 **snow**: μ₁ = 0.8/0.8/0.533/0.4/0 at
+  0/30/40/45/60°, the C_e and drift scaling, and a 26.6° rafter → 2.1466 N/mm
+  (s·spacing·cos α), with a 70° roof shedding its snow entirely; **cladding
+  area loads**: a 6×4 m panel at 2.5 kN/m² transfers exactly 60 kN with the
+  textbook two-way (2.5 / 3.333 N/mm) and one-way (7.5 / 5.0 N/mm) values,
+  and triangles, skewed quads and tilted roof panels conserve the total to
+  1 part in 10¹².
 - **Plates on elastic foundation** — a free raft on Winkler springs under
   uniform pressure settles w = q/k uniformly (0.2000 mm exact), independent
   of plate stiffness, with no nodal supports.

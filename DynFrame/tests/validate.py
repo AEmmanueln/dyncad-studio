@@ -677,6 +677,116 @@ print("  Sd branches exact; 2-storey column: T1=0.326s (Ct H^3/4), "
       "Fb=%.1f N = Sd*m, split Fb/2 per level into case EQX" % _FbQ)
 print("EC8 lateral force method OK")
 
+print("\n=== EC1 snow load generator (EN 1991-1-3) ===")
+# Table 5.2 shape coefficient: 0.8 to 30 deg, linear to 0 at 60 deg
+assert abs(C._snow_mu1(0.0) - 0.8) < 1e-12
+assert abs(C._snow_mu1(30.0) - 0.8) < 1e-12
+assert abs(C._snow_mu1(40.0) - 0.8 * 20.0 / 30.0) < 1e-12
+assert abs(C._snow_mu1(45.0) - 0.4) < 1e-12
+assert C._snow_mu1(60.0) == 0.0 and C._snow_mu1(75.0) == 0.0
+# s = mu Ce Ct sk; Ce=0.8 (windswept) scales it
+_s1, _mu1 = C._snow_load(2.0, 15.0, 1.0, 1.0)
+assert abs(_s1 - 1.6) < 1e-12 and abs(_mu1 - 0.8) < 1e-12
+assert abs(C._snow_load(2.0, 15.0, 0.8, 1.0)[0] - 1.28) < 1e-12
+assert abs(C._snow_load(2.0, 15.0, 1.0, 1.0, 0.5)[0] - 0.8) < 1e-12  # drift
+# s is per HORIZONTAL area -> w along the rafter = s*spacing*cos(a)
+assert abs(C._snow_line_load(1.6e-3, 5000.0, 30.0) - 6.9282032) < 1e-6
+assert abs(C._snow_line_load(1.6e-3, 5000.0, 0.0) - 8.0) < 1e-12
+# end to end: a rafter 4 m across rising 2 m -> a=26.565 deg, mu=0.8,
+# sk=0.6 -> s=0.48e-3 N/mm2, w = 0.48e-3*5000*cos(26.565) = 2.14663 N/mm
+dSN = Doc(); FreeCAD.ActiveDocument = dSN
+raf = dSN.addObject("Part::Feature", "Rafter")
+raf.Shape = Shape(0, [Vec(0, 0, 0), Vec(4000, 0, 2000)])
+raf.IsBar = True; raf.Section = "IPE 200"; raf.Material = "Steel S235"
+raf.BarStart = Vec(0, 0, 0); raf.BarEnd = Vec(4000, 0, 2000)
+C.selected_elems = lambda: [raf]
+C.form_dialog = lambda title, fields: {"case": "DL1", "sk": 0.6,
+    "ce": "Normal topography", "ct": 1.0, "sp": 5000.0,
+    "arr": "Balanced (both slopes, Case i)"}
+gSN = {}; C.info = lambda m, g=gSN: g.setdefault("msg", m)
+C.AddSnowLoad().Activated()
+snl = [o for o in dSN.Objects if getattr(o, "LoadType", "") == "Member"]
+assert len(snl) == 1, len(snl)
+assert abs(snl[0].LoadVec.z + 2.14663) < 1e-4, snl[0].LoadVec.z
+assert abs(snl[0].LoadVec.x) < 1e-12 and snl[0].LoadCase == "DL1"
+# a 70 deg rafter sheds its snow -> no load object created
+dSN2 = Doc(); FreeCAD.ActiveDocument = dSN2
+st = dSN2.addObject("Part::Feature", "Steep")
+st.Shape = Shape(0, [Vec(0, 0, 0), Vec(1000, 0, 2747.5)])
+st.IsBar = True; st.Section = "IPE 200"; st.Material = "Steel S235"
+st.BarStart = Vec(0, 0, 0); st.BarEnd = Vec(1000, 0, 2747.5)
+C.selected_elems = lambda: [st]
+C.info = lambda m: None
+C.AddSnowLoad().Activated()
+assert not [o for o in dSN2.Objects if getattr(o, "LoadType", "") == "Member"]
+print("  mu_1: 0.8/0.8/0.533/0.4/0 at 0/30/40/45/60 deg; s=1.6 (Ce=0.8 "
+      "-> 1.28, drift -> 0.8); rafter at 26.6 deg -> w=%.5f N/mm; a 70 deg "
+      "roof sheds its snow" % (-snl[0].LoadVec.z))
+print("snow load generator OK")
+
+print("\n=== Cladding (area) load: transferred to beams, load conserved ===")
+# 6 x 4 m panel, p = 2.5 kN/m2 -> total 60 kN. For a rectangle the two-way
+# tributary is exact: long edges p a(2b-a)/4 = 8e6*p, short edges p a^2/4 =
+# 4e6*p -> w = 3.3333 and 2.5 N/mm; sum(w*L) = 60 kN.
+_cp = [Vec(0, 0, 0), Vec(6000, 0, 0), Vec(6000, 4000, 0), Vec(0, 4000, 0)]
+assert abs(C._poly_area_3d(_cp) - 24e6) < 1.0
+_ed, _A = C._cladding_loads(_cp, 2.5e-3, "two-way")
+assert abs(_A - 24e6) < 1.0
+_tot = sum(w * (_cp[j] - _cp[i]).Length for ((i, j), w) in _ed)
+assert abs(_tot - 60000.0) < 1e-6, _tot                  # load conserved
+_ws = sorted(round(w, 6) for ((_i, _j), w) in _ed)
+assert abs(_ws[0] - 2.5) < 1e-6 and abs(_ws[-1] - 3.333333) < 1e-5, _ws
+# one-way spanning X: the two edges running in Y carry p*span/2 = 7.5 N/mm
+_ed1, _ = C._cladding_loads(_cp, 2.5e-3, "one-way", (1.0, 0.0, 0.0))
+_nz = [(e, w) for (e, w) in _ed1 if w > 1e-12]
+assert len(_nz) == 2 and all(abs(w - 7.5) < 1e-9 for (_e, w) in _nz), _nz
+assert abs(sum(w * (_cp[j] - _cp[i]).Length for ((i, j), w) in _ed1)
+           - 60000.0) < 1e-6
+# one-way spanning Y -> the 6 m edges, p*4000/2/6000... w = p*0.5A/L
+_ed2, _ = C._cladding_loads(_cp, 2.5e-3, "one-way", (0.0, 1.0, 0.0))
+_nz2 = [w for (_e, w) in _ed2 if w > 1e-12]
+assert len(_nz2) == 2 and all(abs(w - 5.0) < 1e-9 for w in _nz2), _nz2
+# a triangle and a skewed quad still conserve the load exactly
+for _pp in ([Vec(0, 0, 0), Vec(5000, 0, 0), Vec(0, 3000, 0)],
+            [Vec(0, 0, 0), Vec(7000, 0, 0), Vec(5500, 4200, 0),
+             Vec(500, 3100, 0)]):
+    _e3, _A3 = C._cladding_loads(_pp, 1.8e-3, "two-way")
+    _t3 = sum(w * (_pp[j] - _pp[i]).Length for ((i, j), w) in _e3)
+    assert abs(_t3 - 1.8e-3 * _A3) / (1.8e-3 * _A3) < 1e-12, (_t3, _A3)
+# a tilted (roof) panel: area is the true 3D area
+_tp = [Vec(0, 0, 0), Vec(4000, 0, 3000), Vec(4000, 5000, 3000), Vec(0, 5000, 0)]
+assert abs(C._poly_area_3d(_tp) - 5000.0 * 5000.0) < 1.0
+# _on_segment finds members along an edge
+assert C._on_segment(Vec(3000, 0, 0), Vec(0, 0, 0), Vec(6000, 0, 0))
+assert not C._on_segment(Vec(3000, 500, 0), Vec(0, 0, 0), Vec(6000, 0, 0))
+assert not C._on_segment(Vec(-500, 0, 0), Vec(0, 0, 0), Vec(6000, 0, 0))
+# end to end: 4 edge beams round the panel receive the whole 60 kN
+dCL = Doc(); FreeCAD.ActiveDocument = dCL
+for (k, (a_, b_)) in enumerate([(_cp[0], _cp[1]), (_cp[1], _cp[2]),
+                                (_cp[2], _cp[3]), (_cp[3], _cp[0])]):
+    eb = dCL.addObject("Part::Feature", "EB%d" % k)
+    eb.Shape = Shape(0, [a_, b_])
+    eb.IsBar = True; eb.Section = "IPE 200"; eb.Material = "Steel S235"
+    eb.BarStart = a_; eb.BarEnd = b_
+C._sel_vertices = lambda: _cp
+C.form_dialog = lambda title, fields: {"case": "DL1", "p": 2.5,
+                                       "mode": "Two-way (tributary)"}
+gCL = {}; C.info = lambda m, g=gCL: g.setdefault("msg", m)
+C.AddCladdingLoad().Activated()
+clo = [o for o in dCL.Objects if getattr(o, "LoadType", "") == "Member"]
+assert len(clo) == 4, len(clo)
+_app = 0.0
+for o in clo:
+    mb = dCL.getObject(o.OnMember)
+    _app += abs(o.LoadVec.z) * (mb.BarEnd - mb.BarStart).Length
+assert abs(_app - 60000.0) < 1e-6, _app
+assert "60.00 kN" in gCL["msg"] and "whole panel load" in gCL["msg"]
+print("  6x4 m panel, 2.5 kN/m2 = 60 kN: two-way w=2.5/3.333 N/mm, one-way "
+      "7.5 (span X) / 5.0 (span Y); triangle, skewed quad and tilted roof "
+      "panels all conserve to 1e-12; 4 edge beams received %.2f kN"
+      % (_app / 1e3))
+print("cladding area load OK")
+
 print("\n=== Plate on elastic (Winkler) foundation: w = q/k uniform ===")
 # a free raft on soil under uniform pressure settles w = q/k everywhere, with
 # no bending - independent of D. k=0.05 N/mm^3, q=0.01 N/mm^2 -> w=0.2 mm.

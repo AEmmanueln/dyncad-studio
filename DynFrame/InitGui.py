@@ -57,6 +57,7 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
         loads = ["DynFrame_NewLoadCase", "DynFrame_DefineSupport",
                  "DynFrame_AddNodalLoad", "DynFrame_AddMemberLoad",
                  "DynFrame_AddPlateLoad", "DynFrame_AddWindLoad",
+                 "DynFrame_AddSnowLoad", "DynFrame_AddCladdingLoad",
                  "DynFrame_AddImperfection", "DynFrame_AddSettlement",
                  "DynFrame_MemberReleases", "DynFrame_MemberType",
                  "DynFrame_Combinations"]

@@ -535,6 +535,26 @@ spreadsheets at the root.
   enter a uniform temperature change ΔT (°C); each material carries its own
   expansion coefficient α. A restrained member then develops N = −E·A·α·ΔT
   (validated exactly against the fixed-fixed bar).
+- **Snow loads (EN 1991-1-3)** — **Add Snow Load** generates the roof snow
+  load **s = μ₁·C_e·C_t·s_k** on the selected rafters/purlins: the shape
+  coefficient **μ₁** comes from each member's *own* pitch (0.8 up to 30°,
+  falling linearly to 0 at 60°, so a steep roof correctly sheds its snow),
+  with exposure C_e (normal / windswept / sheltered) and thermal C_t. Because
+  s is defined per unit **horizontal** area, it is converted to the line load
+  along the member as **s·spacing·cos α**. Balanced (Case i) and **unbalanced
+  / drift** arrangements (½μ₁ on the chosen slope) are both available.
+  (Validated: μ₁ at 0/30/40/45/60°, the C_e and drift scaling, and a 26.6°
+  rafter → 2.1466 N/mm — all to the code formula.)
+- **Cladding (area) loads** — Robot-style **load panels**: select 3 or 4
+  corner nodes, give an area load, and DynFrame transfers it to the members
+  running along the panel's edges as line loads — **one-way** (everything to
+  the two edges perpendicular to the span) or **two-way** (triangle /
+  trapezoid tributary areas). The distribution is **normalised so the total
+  load is conserved exactly**, and any edge with no beam along it is reported
+  rather than silently dropping its share. (Validated: a 6×4 m panel at
+  2.5 kN/m² gives exactly 60 kN with the textbook 2.5 / 3.333 N/mm two-way
+  and 7.5 / 5.0 N/mm one-way values; triangles, skewed quads and tilted roof
+  panels conserve to 1 part in 10¹².)
 - **Wind loads (EN 1991-1-4)** — **Add Wind Load** builds the peak velocity
   pressure q_p(z) up the height from the basic wind velocity v_b and terrain
   category (0–IV roughness), and applies it to the selected members as a

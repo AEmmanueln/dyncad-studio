@@ -1590,6 +1590,82 @@ print("  two axles (spacing~0) max|Mz|=%.0f  (exact (2P)L/4=%.0f)  ratio=%.4f"
       %(rmz2,2*Pm*Lb/4,rmz2/(2*Pm*Lb/4)))
 assert abs(rmz2-2*Pm*Lb/4)/(2*Pm*Lb/4)<0.02, (rmz2,2*Pm*Lb/4)
 print("moving load envelope OK")
+print("\n=== Moving load honours member releases (was silently ignored) ===")
+# A two-span continuous girder carrying a moving axle, then the SAME girder
+# with the internal connection released. Continuous, the hogging moment over
+# the centre support is real; with the release it must be ZERO there, and the
+# sagging moment must rise to the simply-supported PL/4 of a single span.
+# Before this fix _frame_stiffness ignored releases, so both models gave the
+# identical (continuous) answer.
+C._section_props_from_name = lambda name: (2000.0, 1.0e6, 1.0e6, 2.0e6, 100.0)
+_Lsp, _Pm2 = 6000.0, 100000.0
+def _two_span(release):
+    d = Doc(); FreeCAD.ActiveDocument = d
+    bars = []
+    for (k, x0) in ((0, 0.0), (1, _Lsp)):
+        b = d.addObject("Part::Feature", "Sp%d" % k)
+        b.Shape = Shape(0, [Vec(x0, 0, 0), Vec(x0 + _Lsp, 0, 0)])
+        b.IsBar = True; b.Section = "IPE 200"; b.Material = "Steel S235"
+        b.BarStart = Vec(x0, 0, 0); b.BarEnd = Vec(x0 + _Lsp, 0, 0)
+        bars.append(b)
+    if release:
+        bars[1].RelI = "000001"          # release rz at the start of span 2
+    for (x, m) in ((0.0, "111101"), (_Lsp, "011101"),
+                   (2 * _Lsp, "011101")):
+        sp = d.addObject("Part::Feature", "S%d" % int(x))
+        sp.Restrain = m; sp.AtNode = Vec(x, 0, 0)
+    C.selected_elems = lambda bb=bars: bb
+    C.form_dialog = lambda title, fields: {"P": _Pm2, "dir": "-Z (gravity)",
+        "naxle": 1, "spacing": 1500.0, "nsta": 49}
+    C.info = lambda m: None
+    C.MovingLoad().Activated()
+    return d, bars
+_dc, _bc = _two_span(False)
+_dr, _br = _two_span(True)
+_mc = max(getattr(b, "ResMz", 0.0) for b in _bc)
+_mr = max(getattr(b, "ResMz", 0.0) for b in _br)
+_ss = _Pm2 * _Lsp / 4.0                 # simply supported single span
+print("  continuous max|Mz| = %.0f ; with the release = %.0f ; "
+      "single-span PL/4 = %.0f" % (_mc, _mr, _ss))
+# the released model must differ from the continuous one - the whole point
+assert abs(_mr - _mc) / _mc > 0.05, (_mc, _mr)
+# and span 2, now pinned at both ends, must reach the simply supported PL/4
+assert abs(getattr(_br[1], "ResMz", 0.0) - _ss) / _ss < 0.02, (
+    getattr(_br[1], "ResMz", 0.0), _ss)
+# released end carries no moment: the first sample of span 2 is ~zero
+import json as _jsm
+_stm = _dr.getObject("AnalysisState")
+_smp = _jsm.loads(_stm.StSamp)
+_sp2 = [x for x in _smp if len(x.get("Mz", [])) > 0][-1]["Mz"]
+assert abs(_sp2[0]) < 0.02 * _ss, _sp2[0]
+# a spring support also reaches the model now: a very soft vertical spring
+# under the centre support must behave close to a single 2L simply supported
+# span, i.e. far softer than the continuous case
+_ds = Doc(); FreeCAD.ActiveDocument = _ds
+_bs = []
+for (k, x0) in ((0, 0.0), (1, _Lsp)):
+    b = _ds.addObject("Part::Feature", "Ss%d" % k)
+    b.Shape = Shape(0, [Vec(x0, 0, 0), Vec(x0 + _Lsp, 0, 0)])
+    b.IsBar = True; b.Section = "IPE 200"; b.Material = "Steel S235"
+    b.BarStart = Vec(x0, 0, 0); b.BarEnd = Vec(x0 + _Lsp, 0, 0)
+    _bs.append(b)
+for (x, m) in ((0.0, "111101"), (2 * _Lsp, "011101")):
+    sp = _ds.addObject("Part::Feature", "Sg%d" % int(x))
+    sp.Restrain = m; sp.AtNode = Vec(x, 0, 0)
+_sg = _ds.addObject("Part::Feature", "Spr")
+_sg.Springs = _jsm.dumps([1e9, 1e9, 50.0, 0.0, 0.0, 0.0])   # soft in Z
+_sg.AtNode = Vec(_Lsp, 0, 0)
+C.selected_elems = lambda bb=_bs: bb
+C.form_dialog = lambda title, fields: {"P": _Pm2, "dir": "-Z (gravity)",
+    "naxle": 1, "spacing": 1500.0, "nsta": 25}
+C.info = lambda m: None
+C.MovingLoad().Activated()
+_msp = max(getattr(b, "ResMz", 0.0) for b in _bs)
+print("  soft spring under the centre support -> max|Mz| = %.0f "
+      "(continuous %.0f, so the spring is felt)" % (_msp, _mc))
+assert _msp > 1.5 * _mc, (_msp, _mc)
+print("moving load with releases / springs OK")
+
 
 print("\n=== EC2 punching shear (hand calc + command) ===")
 # internal 400x400 column, d=200, C30/37, rho_l=0.01, V_Ed=800 kN, beta=1.15

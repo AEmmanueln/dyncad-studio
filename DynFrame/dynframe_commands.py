@@ -15167,9 +15167,14 @@ class Envelope:
 def _frame_stiffness(doc):
     """Assemble the bare frame (bars only - no loads) into its global stiffness
     K plus the element data and fixed-DOF set, for repeated solves at many load
-    positions (moving-load / influence analysis). Member releases, plates,
-    springs and settlement are not included here - this is the clean live-load
-    carrier model."""
+    positions (moving-load / influence analysis).
+
+    Member end releases and semi-rigid end springs ARE honoured (a pinned truss
+    must not be analysed as a rigid frame), as are elastic spring supports;
+    each element keeps both its full local stiffness, for the force recovery,
+    and the condensation record needed to recover the member-end
+    displacements. Plates and prescribed settlement are not included - this is
+    the bar frame carrying the live load."""
     import numpy as np
     objs, _k = _analysis_objs(doc)
     nodes = []
@@ -15196,15 +15201,31 @@ def _frame_stiffness(doc):
         T, L = _beam_T(nodes[n1], nodes[n2])
         kl = _beam_k_local(E, G, A, Iy, Iz, J, L)
         dofs = [6 * n1 + i for i in range(6)] + [6 * n2 + i for i in range(6)]
+        kc, _fc, relinfo = _condense(kl, np.zeros(12), _bar_releases(o),
+                                     _bar_springs(o))
         elems.append({"o": o, "n1": n1, "n2": n2, "A": A, "Iy": Iy, "Iz": Iz,
                       "J": J, "c": c, "E": E, "G": G, "Fy": Fy,
                       "sec": _elem_section(o), "T": T, "L": L, "kl": kl,
-                      "dofs": dofs})
+                      "kl_cond": kc, "rel_info": relinfo, "dofs": dofs})
     ndof = 6 * len(nodes)
     K = np.zeros((ndof, ndof))
     for el in elems:
-        K[np.ix_(el["dofs"], el["dofs"])] += el["T"].T @ el["kl"] @ el["T"]
+        K[np.ix_(el["dofs"], el["dofs"])] += (el["T"].T @ el["kl_cond"]
+                                              @ el["T"])
     fixed = set(); sup = []
+    for o in doc.Objects:                      # elastic (spring) supports
+        spj = getattr(o, "Springs", None)
+        at = getattr(o, "AtNode", None)
+        if spj and at is not None:
+            i = nid(FreeCAD.Vector(at), make=False)
+            if i >= 0:
+                try:
+                    import json as _js
+                    for k, sv in enumerate(_js.loads(spj)[:6]):
+                        K[6 * i + k, 6 * i + k] += float(sv)
+                    sup.append(i)
+                except Exception:
+                    pass
     for o in doc.Objects:
         r = getattr(o, "Restrain", None); at = getattr(o, "AtNode", None)
         if r and at is not None:
@@ -15345,6 +15366,16 @@ def _pt_samples(el, u, pts_local, NS=10):
     fef = np.zeros(12)
     for (px, py, pz, a) in pts_local:
         fef = fef + _fef_point_local(px, py, pz, L, a)
+    ri = el.get("rel_info")
+    if ri is not None:
+        # recover the member-end displacements behind the releases / springs
+        # before taking forces off the FULL stiffness, exactly as the main
+        # solver does; otherwise a pinned end would show a moment.
+        r_, c_, A_, kcr_, fc_, Svec_ = ri
+        uc = A_ @ (fc_ + fef[c_] + Svec_ * dloc[c_] - kcr_ @ dloc[r_])
+        dloc = dloc.copy()
+        for idx, ci in enumerate(c_):
+            dloc[ci] = uc[idx]
     fend = el["kl"] @ dloc - fef
     A = el["A"]; c = el["c"]; Imin = min(el["Iy"], el["Iz"])
 
@@ -15417,7 +15448,9 @@ class MovingLoad:
              "is stepped along the selected lane and the model solved at each "
              "position; the worst force at every section is kept (the influence "
              "envelope). Set axles > 1 for a vehicle/train (load = per axle). "
-             "Member releases are not applied in this live-load carrier model. The "
+             "Member end releases and springs ARE honoured; plates and "
+             "prescribed settlement are not part of this live-load carrier "
+             "model. The "
              "envelope forces are stored, so a following Steel Code Check uses them."},
             {"key": "P", "label": "Load per axle P (N)", "kind": "float",
              "default": 100000.0},

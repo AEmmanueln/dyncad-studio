@@ -3123,6 +3123,137 @@ def _buckling_curves(db):
     return ("c", "c")                # channels, tees, angles, solids
 
 
+# ── EN 1993-1-5 effective widths: Class 4 (slender) cross-sections ───
+# A Class 4 section buckles locally before it yields, so part of each slender
+# plate is simply not there as far as resistance goes. Checking such a section
+# on its GROSS properties overestimates its strength, so these give the
+# effective area (uniform compression) and effective modulus (bending) that
+# the member check uses instead.
+def _ksigma(psi, internal=True):
+    """Plate buckling coefficient k_sigma, EN 1993-1-5 Tables 4.1 (internal
+    compression elements, e.g. a web) and 4.2 (outstands, e.g. a flange), as a
+    function of the end-stress ratio psi = sigma2/sigma1. psi = 1 is uniform
+    compression (k = 4.0 internal, 0.43 outstand) and psi = -1 pure bending
+    (23.9 internal, 0.85 outstand)."""
+    p = max(-3.0, min(1.0, float(psi)))
+    if internal:
+        if p >= 1.0:
+            return 4.0
+        if p > 0.0:
+            return 8.2 / (1.05 + p)
+        if p == 0.0:
+            return 7.81
+        if p > -1.0:
+            return 7.81 - 6.29 * p + 9.78 * p * p
+        if p == -1.0:
+            return 23.9
+        return 5.98 * (1.0 - p) ** 2
+    # outstand with the maximum compression at the supported edge: this single
+    # expression reproduces Table 4.2 (0.43 / 0.57 / 0.85 at psi = 1 / 0 / -1)
+    return 0.57 - 0.21 * p + 0.07 * p * p
+
+
+def _plate_lambda(b_bar, t, fy, ksig):
+    """Plate slenderness lambda_p_bar = (b/t)/(28.4 eps sqrt(k_sigma)),
+    EN 1993-1-5 4.4(2), with eps = sqrt(235/fy)."""
+    if t <= 0.0 or ksig <= 0.0 or fy <= 0.0:
+        return 0.0
+    eps = (235.0 / fy) ** 0.5
+    return (b_bar / t) / (28.4 * eps * ksig ** 0.5)
+
+
+def _plate_rho(lam_p, internal=True, psi=1.0):
+    """Width reduction factor rho, EN 1993-1-5 4.4(2): the fraction of a
+    compressed plate that stays effective. 1.0 below the slenderness limit,
+    then (lam - 0.055(3+psi))/lam^2 for an internal element and
+    (lam - 0.188)/lam^2 for an outstand, capped at 1.0."""
+    lp = float(lam_p)
+    if lp <= 0.0:
+        return 1.0
+    if internal:
+        r = 0.085 - 0.055 * float(psi)
+        lim = 0.5 + (r ** 0.5 if r > 0.0 else 0.0)
+        if lp <= lim:
+            return 1.0
+        rho = (lp - 0.055 * (3.0 + float(psi))) / (lp * lp)
+    else:
+        if lp <= 0.748:
+            return 1.0
+        rho = (lp - 0.188) / (lp * lp)
+    return max(0.0, min(1.0, rho))
+
+
+def _eff_area_I(db, fy):
+    """Effective area of an I-section in UNIFORM COMPRESSION, EN 1993-1-5:
+    both flange outstands and the web are compressed at psi = 1, so
+    A_eff = A - 2(1-rho_f) c_f t_f - (1-rho_w) c_w t_w. The section stays
+    doubly symmetric, so the centroid does not shift (e_N = 0) and no extra
+    moment arises. Returns (A_eff, rho_flange, rho_web)."""
+    h = db.get("_h", 0.0); b = db.get("_b", 0.0)
+    tw = db.get("_tw", 0.0); tf = db.get("_tf", 0.0)
+    A = db.get("A", 0.0)
+    if min(h, b, tw, tf) <= 0.0:
+        return A, 1.0, 1.0
+    cf = (b - tw) / 2.0
+    cw = h - 2.0 * tf
+    rf = _plate_rho(_plate_lambda(cf, tf, fy, _ksigma(1.0, False)), False, 1.0)
+    rw = _plate_rho(_plate_lambda(cw, tw, fy, _ksigma(1.0, True)), True, 1.0)
+    Aeff = A - 2.0 * (1.0 - rf) * cf * tf - (1.0 - rw) * cw * tw
+    return max(Aeff, 0.0), rf, rw
+
+
+def _eff_wel_I(db, fy):
+    """Effective section modulus of a doubly-symmetric I-section in
+    MAJOR-AXIS BENDING, EN 1993-1-5. The compression flange outstand is
+    uniformly compressed (psi = 1) and the web is in pure bending (psi = -1,
+    k = 23.9) with only its compressed half b_c = c_w/2 reducible; the
+    effective part is b_eff = rho b_c, split 0.4/0.6 between the flange end
+    and the neutral axis (Table 4.1), leaving a non-effective 'hole' between
+    them. The holes sit on the compression side, so the centroid shifts away
+    from it and the extreme compression fibre moves further out - which is
+    what makes W_eff smaller than W_el. Returns
+    (W_eff, rho_flange, rho_web, centroid shift)."""
+    h = db.get("_h", 0.0); b = db.get("_b", 0.0)
+    tw = db.get("_tw", 0.0); tf = db.get("_tf", 0.0)
+    A = db.get("A", 0.0)
+    Wel = max(db.get("Wel_z", 0.0), db.get("Wel_y", 0.0))
+    Ig = max(db.get("Iz", 0.0), db.get("Iy", 0.0))
+    if min(h, b, tw, tf) <= 0.0 or A <= 0.0:
+        return Wel, 1.0, 1.0, 0.0
+    cf = (b - tw) / 2.0
+    cw = h - 2.0 * tf
+    rf = _plate_rho(_plate_lambda(cf, tf, fy, _ksigma(1.0, False)), False, 1.0)
+    rw = _plate_rho(_plate_lambda(cw, tw, fy, _ksigma(-1.0, True)), True, -1.0)
+    holes = []                      # (area, y above the gross centroid, own I)
+    if rf < 1.0:
+        ah = 2.0 * (1.0 - rf) * cf * tf
+        holes.append((ah, h / 2.0 - tf / 2.0,
+                      2.0 * (1.0 - rf) * cf * tf ** 3 / 12.0))
+    if rw < 1.0:
+        bc = cw / 2.0
+        beff = rw * bc
+        be1 = 0.4 * beff            # next to the compression flange
+        be2 = 0.6 * beff            # next to the neutral axis
+        hh = bc - beff
+        if hh > 0.0:
+            y_top = bc - be1
+            y_bot = be2
+            holes.append((hh * tw, 0.5 * (y_top + y_bot), tw * hh ** 3 / 12.0))
+    if not holes:
+        return Wel, rf, rw, 0.0
+    Ah = sum(a for (a, _y, _i) in holes)
+    Aeff = A - Ah
+    if Aeff <= 0.0:
+        return 0.0, rf, rw, 0.0
+    # centroid of the effective section, measured from the gross centroid
+    yc = -sum(a * y for (a, y, _i) in holes) / Aeff
+    I0 = Ig - sum(i + a * y * y for (a, y, i) in holes)
+    Ieff = I0 - Aeff * yc * yc
+    zc = h / 2.0 - yc               # gross centroid to extreme compression
+    Weff = (Ieff / zc) if (zc > 0.0 and Ieff > 0.0) else 0.0
+    return max(Weff, 0.0), rf, rw, yc
+
+
 def _classify(db, fy, N, Mmaj):
     """EN 1993-1-1 Table 5.2 cross-section class (1..4) under axial force N
     (N<0 = compression) and major-axis moment Mmaj. Returns (class, detail)."""
@@ -3241,6 +3372,22 @@ def _ec3_member_check(db, fy, E, G, N, My, Mz, Lcr_maj, Lcr_min, Lltb,
     Wy = Wpl_maj if plastic else Wel_maj
     Wz = Wpl_min if plastic else Wel_min
     A = db["A"]; comp = max(0.0, -N)
+    # Class 4: the slender plates buckle locally before yield, so the section
+    # is checked on its EFFECTIVE properties (EN 1993-1-5) - A_eff from
+    # uniform compression and W_eff from bending, per EN 1993-1-1 6.2.9.3.
+    # Gross properties would overestimate the resistance. Implemented for
+    # I-sections; other Class 4 shapes stay on gross properties and the
+    # command says so.
+    eff = None
+    if cls >= 4 and db.get("kind") == "I":
+        Aeff, rf_c, rw_c = _eff_area_I(db, fy)
+        Weff, rf_b, rw_b, shift = _eff_wel_I(db, fy)
+        A = Aeff if Aeff > 0.0 else A
+        if Weff > 0.0:
+            Wy = Weff
+        eff = {"Aeff": Aeff, "Weff": Weff, "rho_f_comp": rf_c,
+               "rho_w_comp": rw_c, "rho_f_bend": rf_b, "rho_w_bend": rw_b,
+               "shift": shift, "Agross": db["A"], "Wgross": Wel_maj}
     Wy_lt = Wy    # full modulus kept for the LTB slenderness (6.3.2.2)
 
     # EN 1993-1-1 6.2.8 shear-moment interaction: where the shear accompanying
@@ -3314,7 +3461,7 @@ def _ec3_member_check(db, fy, E, G, N, My, Mz, Lcr_maj, Lcr_min, Lltb,
             "gov": gov, "chiy": chiy, "chiz": chiz, "chiLT": chiLT,
             "lam_lt": lam_lt, "Mcr": Mc, "NcRd": NcRd, "McyRd": McyRd0,
             "MbRd": MbRd, "curves": (cmaj, cmin), "rho_v": rho_v,
-            "VplwRd": VplwRd, "Vmaj": Vmaj}
+            "VplwRd": VplwRd, "Vmaj": Vmaj, "eff": eff}
 
 
 def _warp_a(E, G, Iw, It):
@@ -7911,9 +8058,11 @@ class CodeCheck:
             notes += ("\n%d member(s) skipped (non-steel material or section not "
                       "in the library)." % skipped)
         if cls4:
-            notes += ("\n%d Class-4 member(s): checked on gross elastic properties "
-                      "(effective-section reduction not applied - treat as "
-                      "indicative and verify separately)." % cls4)
+            notes += ("\n%d Class-4 member(s): checked on EFFECTIVE properties "
+                      "(EN 1993-1-5 effective widths: A_eff in compression, "
+                      "W_eff in bending) for I-sections; any other Class-4 "
+                      "shape (angle, slender hollow) is still on gross "
+                      "properties and should be verified separately." % cls4)
         info("Steel code check complete (EN 1993-1-1).\n\n"
              "Members checked: %d\nMax utilisation: %.2f  (on %s)\nOverall: %s\n\n"
              "Each member is classified (Class 1-4) and checked for cross-section "
@@ -8110,8 +8259,9 @@ class OptimiseSectionEC3:
              "flexural buckling (auto curve), lateral-torsional buckling via Mcr, "
              "the Annex-B interaction (6.61/6.62) and the 6.2.8 shear-moment "
              "reduction. The ranked table is written to the 'SectionOptimiser' "
-             "spreadsheet. Class-4 sizes are reported but not auto-selected "
-             "(effective-section reduction is not applied)." % (headline, listing))
+             "spreadsheet. Class-4 I-sections are checked on their "
+             "EN 1993-1-5 effective properties; other Class-4 shapes are "
+             "reported but not auto-selected." % (headline, listing))
 
 
 class DesignGroupsEC3:

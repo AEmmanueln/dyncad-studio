@@ -436,6 +436,13 @@ spreadsheets at the root.
   to the enveloped maxima (`Pos = env`). The `CodeCheck` table lists the class,
   χ_LT and both interaction utilisations per member, with the governing check,
   its position and OK/FAIL, and members are coloured green→red by utilisation.
+  A **Class 4** (slender) section is checked on its **EN 1993-1-5 effective
+  properties** — the part of each over-slender plate that buckles locally
+  before yield simply is not counted: ρ from the plate slenderness gives
+  **A_eff** in compression and **W_eff** in bending (with the centroid shift
+  that comes of removing material from the compression side). Gross properties
+  would *overstate* the resistance, so this matters: 51 sizes in the
+  catalogue are Class 4 at some stress state, common IPEs among them.
   After a check, *Show Result / Diagram* offers **Ratio** — the utilisation
   drawn **along** each member as a colour contour with red anchored at 1.0
   (the code limit), exactly like Robot's ratio map.

@@ -2369,6 +2369,106 @@ print("  b_eff=2500 (Le/8); P_Rd=81.66 kN (shank 81.66 / concrete 83.13, "
       "connection needs 35.07 studs")
 print("EC4 composite beam OK")
 
+# ---------- EN 1993-1-5 effective widths for Class 4 sections ----------
+print("\n== EN 1993-1-5 effective widths (Class 4 cross-sections) ==")
+# k_sigma, Tables 4.1 / 4.2 at the three tabulated anchor points
+assert abs(C._ksigma(1.0, True) - 4.0) < 1e-12
+assert abs(C._ksigma(0.0, True) - 7.81) < 1e-12
+assert abs(C._ksigma(-1.0, True) - 23.9) < 1e-12
+assert abs(C._ksigma(0.5, True) - 8.2 / 1.55) < 1e-12
+assert abs(C._ksigma(-2.0, True) - 5.98 * 9.0) < 1e-12
+assert abs(C._ksigma(1.0, False) - 0.43) < 1e-12      # flange, uniform comp
+assert abs(C._ksigma(0.0, False) - 0.57) < 1e-12
+assert abs(C._ksigma(-1.0, False) - 0.85) < 1e-12
+# lambda_p_bar = (b/t)/(28.4 eps sqrt k): a 100/10 plate, S355, k=4
+_epsS = (235.0 / 355.0) ** 0.5
+assert abs(C._plate_lambda(100.0, 10.0, 355.0, 4.0)
+           - 10.0 / (28.4 * _epsS * 2.0)) < 1e-12
+# rho: 1.0 below the limit, the code expression above it, never above 1
+assert C._plate_rho(0.6, True, 1.0) == 1.0            # limit 0.6732
+assert C._plate_rho(0.70, False, 1.0) == 1.0          # outstand limit 0.748
+_l = 1.2
+assert abs(C._plate_rho(_l, True, 1.0) - (_l - 0.22) / _l ** 2) < 1e-12
+assert abs(C._plate_rho(_l, False, 1.0) - (_l - 0.188) / _l ** 2) < 1e-12
+assert C._plate_rho(0.5, True, -1.0) == 1.0           # psi=-1 limit 0.8742
+assert 0.0 <= C._plate_rho(5.0, True, 1.0) <= 1.0
+# IPE 400 at S235 is Class 4 in PURE COMPRESSION (web c/t = 43.4 > 42 eps).
+# Hand calc: cf=85.7, cw=373; flange lam=0.34087 <= 0.748 -> rho_f = 1;
+# web lam=(373/8.6)/(28.4*2)=0.76359 > 0.6732 -> rho_w=(0.76359-0.22)/
+# 0.76359^2 = 0.93229; A_eff = 8067.8 - (1-0.93229)*373*8.6 = 7850.59
+_e4 = C._section_db("IPE 400")
+assert C._classify(_e4, 235.0, -1e6, 0.0)[0] >= 4
+_Ae, _rf, _rw = C._eff_area_I(_e4, 235.0)
+assert abs(_rf - 1.0) < 1e-12, _rf
+assert abs(_rw - 0.93229) < 1e-5, _rw
+assert abs(_Ae - 7850.59) < 0.02, _Ae
+assert abs(_Ae - (_e4["A"] - (1.0 - _rw) * 373.0 * 8.6)) < 1e-6
+# the SAME web is fully effective in BENDING (psi=-1, k=23.9 -> lam=0.312),
+# because the tension half stabilises it: W_eff must equal W_el
+_We, _rfb, _rwb, _sh = C._eff_wel_I(_e4, 235.0)
+assert abs(_rwb - 1.0) < 1e-12 and abs(_rfb - 1.0) < 1e-12
+assert abs(_We - max(_e4["Wel_z"], _e4["Wel_y"])) < 1e-6, _We
+assert _sh == 0.0
+# a genuinely slender welded girder DOES lose area and modulus, and its
+# centroid shifts AWAY from the compression flange (so W_eff < W_el)
+_pg = {"kind": "I", "_h": 1000.0, "_b": 300.0, "_tw": 6.0, "_tf": 10.0,
+       "A": 2 * 300.0 * 10.0 + 980.0 * 6.0, "Wel_y": 0.0, "Iy": 0.0}
+_pg["Iz"] = (2 * (300.0 * 10.0 ** 3 / 12.0 + 300.0 * 10.0 * 495.0 ** 2)
+             + 6.0 * 980.0 ** 3 / 12.0)
+_pg["Wel_z"] = _pg["Iz"] / 500.0
+_Ag, _rfg, _rwg = C._eff_area_I(_pg, 355.0)
+assert _rwg < 0.3 and _rfg < 1.0                 # both plates slender
+assert 0.55 < _Ag / _pg["A"] < 0.65, _Ag / _pg["A"]
+_Wg, _, _rwgb, _shg = C._eff_wel_I(_pg, 355.0)
+assert 0.70 < _Wg / _pg["Wel_z"] < 0.85, _Wg / _pg["Wel_z"]
+assert _shg < -40.0, _shg                        # centroid moves off compression
+# ... and W_eff follows from the hole bookkeeping - rebuild it from scratch:
+# flange holes 2(1-rho_f)cf tf at the compression flange, web hole
+# (bc - rho_w bc) tw between be2 and bc - be1, then shift the centroid and
+# take I/(distance to the extreme compression fibre).
+_cfg = (300.0 - 6.0) / 2.0
+_bcg = 980.0 / 2.0
+_beffg = _rwgb * _bcg
+_hA = [(2 * (1 - _rfg) * _cfg * 10.0, 500.0 - 5.0,
+        2 * (1 - _rfg) * _cfg * 10.0 ** 3 / 12.0),
+       ((_bcg - _beffg) * 6.0,
+        0.5 * ((_bcg - 0.4 * _beffg) + 0.6 * _beffg),
+        6.0 * (_bcg - _beffg) ** 3 / 12.0)]
+_Ahg = sum(a for a, _y, _i in _hA)
+_Aeg = _pg["A"] - _Ahg
+_ycg = -sum(a * y for a, y, _i in _hA) / _Aeg
+_I0g = _pg["Iz"] - sum(i + a * y * y for a, y, i in _hA)
+_Wg_hand = (_I0g - _Aeg * _ycg ** 2) / (500.0 - _ycg)
+assert abs(_ycg - _shg) < 1e-9, (_ycg, _shg)
+assert abs(_Wg_hand - _Wg) / _Wg < 1e-12, (_Wg_hand, _Wg)
+# the member check now USES these: a Class 4 I-section in compression must
+# come out WEAKER than the gross-property answer (the old behaviour)
+_r4 = C._ec3_member_check(_e4, 235.0, 210000.0, 80769.0, N=-1.0e6, My=0.0,
+        Mz=0.0, Lcr_maj=3000.0, Lcr_min=3000.0, Lltb=0.0, C1=1.0, Cmy=1.0,
+        Cmz=1.0, CmLT=1.0, gM0=1.0, gM1=1.0)
+assert _r4["cls"] >= 4 and _r4["eff"] is not None
+assert abs(_r4["NcRd"] - _Ae * 235.0) < 1e-6, _r4["NcRd"]
+assert _r4["NcRd"] < _e4["A"] * 235.0            # strictly less than gross
+assert abs(_r4["eff"]["Aeff"] - _Ae) < 1e-9
+# and the gross-property check would have been ~2.8% optimistic
+_opt = _e4["A"] * 235.0 / _r4["NcRd"]
+assert 1.02 < _opt < 1.04, _opt
+# a Class 1/2 section is untouched (eff is None, gross properties stand)
+_r12 = C._ec3_member_check(C._section_db("UB 356x171x57"), 355.0, 210000.0,
+        80769.0, N=-409.76e3, My=0.0, Mz=47.57e6, Lcr_maj=5000.0,
+        Lcr_min=5000.0, Lltb=0.0, C1=1.0, Cmy=0.9, Cmz=0.9, CmLT=0.9,
+        gM0=1.0, gM1=1.0)
+assert _r12["cls"] <= 2 and _r12["eff"] is None
+assert abs(_r12["NcRd"] / 1e3 - 2577.30) < 1.0   # the Robot figure, unchanged
+print("  k_sigma/rho to the code tables; IPE400 S235 Class 4 in compression: "
+      "rho_w=%.5f -> A_eff=%.1f (%.1f%% of gross), but W_eff=W_el since the "
+      "web is fine in bending; slender girder A_eff=%.0f%% W_eff=%.0f%% with "
+      "a %.0f mm centroid shift; N_c,Rd now %.2f%% below the old gross answer"
+      % (_rw, _Ae, 100.0 * _Ae / _e4["A"], 100.0 * _Ag / _pg["A"],
+         100.0 * _Wg / _pg["Wel_z"], _shg, 100.0 * (_opt - 1.0)))
+print("EN 1993-1-5 effective widths OK")
+
+
 # ---------- EC3-1-9 fatigue ----------
 print("\n== EN 1993-1-9 fatigue (S-N curve + Palmgren-Miner) ==")
 # category 80: dsD = (2/5)^(1/3)*80 = 58.9453, dsL = (5/100)^(1/5)*dsD

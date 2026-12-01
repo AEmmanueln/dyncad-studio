@@ -92,6 +92,16 @@ separate check, not yet folded into the member utilisation.
   15 557 kN·m/rad, every coefficient to 1 part in 10⁵, with the 5.2.2.5
   classification and its braced/unbraced limits); EN 1990 combinations exact;
   SLS deflection.
+- **Class 4 effective widths (EN 1993-1-5)** — k_σ and ρ to the code tables
+  at every tabulated anchor; an IPE 400 at S235 (Class 4 in pure compression)
+  gives ρ_w = 0.93229 and A_eff = 7850.59 mm² to the hand calc, while its
+  W_eff stays equal to W_el because that same web is fully effective in
+  **bending** — the distinction the two stress states demand; a slender welded
+  girder loses 41 % of its area and 20 % of its modulus with a 52 mm centroid
+  shift, and its W_eff is rebuilt independently from the hole bookkeeping to
+  1 part in 10¹². The member check uses them, so N_c,Rd for that IPE 400 is
+  now 2.8 % below the old gross-property answer, while a Class 1/2 section
+  (and the Robot cross-check figure of 2577.30 kN) is untouched.
 - **Warping torsion** — the closed-form solution satisfies the governing
   equation G·I_t·θ′ − E·I_w·θ‴ = T to 1 part in 10¹² at every station, meets
   θ′(0) = 0 at the warping restraint, and integrates to the stated θ(L) to

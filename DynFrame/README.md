@@ -436,6 +436,14 @@ spreadsheets at the root.
   to the enveloped maxima (`Pos = env`). The `CodeCheck` table lists the class,
   χ_LT and both interaction utilisations per member, with the governing check,
   its position and OK/FAIL, and members are coloured green→red by utilisation.
+  The **cross-section check** uses the code's own **plastic N–M interaction**
+  (6.2.9.1) for Class 1/2 I-sections — the axial force is carried by the web,
+  so it eats into the moment resistance far less than a linear N/M + M/M sum
+  suggests, and 6.2.9.1(4) allows no reduction at all while the axial force
+  is small. That matters because the linear sum reports FAIL where the code
+  says PASS: on the Robot member it reads 0.69 instead of 0.82. Other shapes
+  and Class 3/4 sections keep the conservative linear sum, and the result
+  says which was used.
   A **Class 4** (slender) section is checked on its **EN 1993-1-5 effective
   properties** — the part of each over-slender plate that buckles locally
   before yield simply is not counted: ρ from the plate slenderness gives

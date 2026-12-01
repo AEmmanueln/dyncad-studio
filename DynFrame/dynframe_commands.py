@@ -3350,6 +3350,44 @@ def _chi_lt(lam_lt, hb):
     return min(chilt, 1.0, 1.0 / lam_lt ** 2)
 
 
+def _mn_reduced_I(db, fy, N, Mpl_maj, Mpl_min, gM0=1.0):
+    """EN 1993-1-1 6.2.9.1 plastic N-M interaction of a Class 1/2 I-section:
+    the axial force eats into the moment resistance, but far less than a
+    linear sum suggests, because the axial force is carried by the web while
+    the flanges keep providing the lever arm.
+
+        a = (A - 2 b tf)/A <= 0.5,   n = |N_Ed|/N_pl,Rd
+        M_N,y,Rd = M_pl,y,Rd (1-n)/(1-0.5a)   <= M_pl,y,Rd
+        M_N,z,Rd = M_pl,z,Rd                       for n <= a
+                 = M_pl,z,Rd [1 - ((n-a)/(1-a))^2] for n >  a
+
+    6.2.9.1(4) also allows NO reduction at all while the axial force is small:
+    for the major axis when N <= 0.25 N_pl,Rd and N <= 0.5 h_w t_w f_y/gM0,
+    and for the minor axis when N <= h_w t_w f_y/gM0. Returns
+    (M_N,maj, M_N,min, n, a)."""
+    A = db.get("A", 0.0)
+    b = db.get("_b", 0.0); tf = db.get("_tf", 0.0); tw = db.get("_tw", 0.0)
+    h = db.get("_h", 0.0)
+    Npl = A * fy / gM0
+    if Npl <= 0.0:
+        return Mpl_maj, Mpl_min, 0.0, 0.0
+    n = abs(N) / Npl
+    a = (A - 2.0 * b * tf) / A if A > 0.0 else 0.0
+    a = max(0.0, min(0.5, a))
+    hw = max(h - 2.0 * tf, 0.0)
+    Nw = hw * tw * fy / gM0            # the web's own axial resistance
+    MNmaj = Mpl_maj
+    if not (abs(N) <= 0.25 * Npl and abs(N) <= 0.5 * Nw):
+        den = 1.0 - 0.5 * a
+        MNmaj = min(Mpl_maj * (1.0 - n) / den if den > 0 else Mpl_maj,
+                    Mpl_maj)
+    MNmin = Mpl_min
+    if abs(N) > Nw:
+        if a < 1.0:
+            MNmin = Mpl_min * (1.0 - ((n - a) / (1.0 - a)) ** 2)
+    return max(MNmaj, 0.0), max(MNmin, 0.0), n, a
+
+
 def _ec3_member_check(db, fy, E, G, N, My, Mz, Lcr_maj, Lcr_min, Lltb,
                       C1, Cmy, Cmz, CmLT, gM0, gM1, susceptible=None,
                       C2=0.0, zg=0.0, Vy=0.0, Vz=0.0):
@@ -3410,9 +3448,34 @@ def _ec3_member_check(db, fy, E, G, N, My, Mz, Lcr_maj, Lcr_min, Lltb,
     NRk = A * fy; MyRk = Wy * fy; MzRk = Wz * fy
     NcRd = A * fy / gM0
     McyRd0 = Wy * fy / gM0; MczRd0 = Wz * fy / gM0
-    # 6.2 cross-section resistance (linear interaction, conservative)
-    U_sec = abs(N) / NcRd + (abs(Mmaj) / McyRd0 if McyRd0 > 0 else 0.0) \
-        + (abs(Mmin) / MczRd0 if MczRd0 > 0 else 0.0)
+    # 6.2 cross-section resistance. For a Class 1/2 I-section use the proper
+    # PLASTIC interaction of 6.2.9.1 (the axial force is carried by the web,
+    # so it eats into the moment resistance far less than a linear sum says,
+    # and 6.2.9.1(4) allows no reduction at all while N is small); the
+    # exponents are alpha = 2 and beta = 5n (>= 1) for I/H sections. Any other
+    # shape, or a Class 3/4 section, keeps the conservative linear sum.
+    sec_mode = "linear"
+    MNmaj = None; MNmin = None; n_sec = 0.0; a_sec = 0.0
+    if plastic and db.get("kind") == "I" and db.get("_b", 0.0) > 0.0:
+        MNmaj, MNmin, n_sec, a_sec = _mn_reduced_I(
+            db, fy, N, Wy * fy / gM0, Wz * fy / gM0, gM0)
+        alpha_s = 2.0
+        beta_s = max(5.0 * n_sec, 1.0)
+        tmaj = (abs(Mmaj) / MNmaj) if MNmaj > 0 else (
+            0.0 if abs(Mmaj) <= 0 else 1e9)
+        tmin = (abs(Mmin) / MNmin) if MNmin > 0 else (
+            0.0 if abs(Mmin) <= 0 else 1e9)
+        # The interaction expression is a CRITERION (<= 1), not a linear
+        # measure: with alpha = 2 a member at half its moment capacity would
+        # read 0.25. So report the worst of the individual ratios and the
+        # interaction - exact at the limit (where the criterion reaches 1 and
+        # the ratios cannot exceed it) and an honest "how close" below it.
+        U_sec = max(abs(N) / NcRd if NcRd > 0 else 0.0, tmaj, tmin,
+                    tmaj ** alpha_s + tmin ** beta_s)
+        sec_mode = "6.2.9.1"
+    else:
+        U_sec = abs(N) / NcRd + (abs(Mmaj) / McyRd0 if McyRd0 > 0 else 0.0) \
+            + (abs(Mmin) / MczRd0 if MczRd0 > 0 else 0.0)
 
     cmaj, cmin = _buckling_curves(db)
     chiy = chiz = chiLT = 1.0
@@ -3461,7 +3524,9 @@ def _ec3_member_check(db, fy, E, G, N, My, Mz, Lcr_maj, Lcr_min, Lltb,
             "gov": gov, "chiy": chiy, "chiz": chiz, "chiLT": chiLT,
             "lam_lt": lam_lt, "Mcr": Mc, "NcRd": NcRd, "McyRd": McyRd0,
             "MbRd": MbRd, "curves": (cmaj, cmin), "rho_v": rho_v,
-            "VplwRd": VplwRd, "Vmaj": Vmaj, "eff": eff}
+            "VplwRd": VplwRd, "Vmaj": Vmaj, "eff": eff,
+            "sec_mode": sec_mode, "MNmaj": MNmaj, "MNmin": MNmin,
+            "n_sec": n_sec, "a_sec": a_sec}
 
 
 def _warp_a(E, G, Iw, It):

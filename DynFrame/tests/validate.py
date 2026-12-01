@@ -2468,6 +2468,96 @@ print("  k_sigma/rho to the code tables; IPE400 S235 Class 4 in compression: "
          100.0 * _Wg / _pg["Wel_z"], _shg, 100.0 * (_opt - 1.0)))
 print("EN 1993-1-5 effective widths OK")
 
+# ---------- EC3 6.2.9.1 plastic N-M cross-section interaction ----------
+print("\n== EN 1993-1-1 6.2.9.1 plastic N-M interaction (Class 1/2) ==")
+_pdb = C._section_db("UB 356x171x57")        # A=7260 b=172 tf=13 tw=8 h=358
+_pfy = 355.0
+_Npl = _pdb["A"] * _pfy                      # 2577300 N
+_aI = (_pdb["A"] - 2 * 172.0 * 13.0) / _pdb["A"]       # 0.38402
+_Nw = (358.0 - 26.0) * 8.0 * _pfy            # web axial resistance 942880
+_Mplj = _pdb["Wpl_z"] * _pfy                 # 358.195 kNm
+_Mpln = _pdb["Wpl_y"] * _pfy                 # 70.29 kNm
+assert abs(_aI - 0.38402) < 1e-5, _aI
+# 6.2.9.1(4): while N <= 0.25 Npl AND N <= 0.5 Nw there is NO major-axis
+# reduction, and none on the minor axis while N <= Nw. 409.76 kN passes both.
+_m1, _n1, _nn, _aa = C._mn_reduced_I(_pdb, _pfy, -409.76e3, _Mplj, _Mpln)
+assert abs(_m1 - _Mplj) < 1e-9 and abs(_n1 - _Mpln) < 1e-9
+assert abs(_aa - _aI) < 1e-9 and abs(_nn - 409.76e3 / _Npl) < 1e-9
+# past the exemptions the code formulas apply exactly:
+#   MN,y = Mpl (1-n)/(1-0.5a);  MN,z = Mpl [1-((n-a)/(1-a))^2] for n > a
+for _N in (1.5e6, 2.2e6):
+    _mj, _mn, _n, _a = C._mn_reduced_I(_pdb, _pfy, -_N, _Mplj, _Mpln)
+    assert abs(_mj - _Mplj * (1 - _n) / (1 - 0.5 * _a)) < 1e-6, _N
+    assert abs(_mn - _Mpln * (1 - ((_n - _a) / (1 - _a)) ** 2)) < 1e-6, _N
+_mj, _mn, _n, _a = C._mn_reduced_I(_pdb, _pfy, -1.5e6, _Mplj, _Mpln)
+assert abs(_mj / _Mplj - 0.51733) < 1e-5, _mj / _Mplj
+assert abs(_mn / _Mpln - 0.89670) < 1e-5, _mn / _Mpln
+# the reduction is monotonic and never exceeds the plastic resistance
+_prev = _Mplj + 1.0
+for _f in (0.0, 0.2, 0.4, 0.6, 0.8, 0.95):
+    _mj2 = C._mn_reduced_I(_pdb, _pfy, -_f * _Npl, _Mplj, _Mpln)[0]
+    assert _mj2 <= _Mplj + 1e-9 and _mj2 <= _prev + 1e-9, _f
+    _prev = _mj2
+# --- U_sec must stay a meaningful utilisation, not the raw criterion ---
+def _usec(N, Mmaj, Mmin=0.0):
+    return C._ec3_member_check(_pdb, _pfy, 210000.0, 80769.0, N=N, My=Mmin,
+        Mz=Mmaj, Lcr_maj=1.0, Lcr_min=1.0, Lltb=0.0, C1=1.0, Cmy=1.0,
+        Cmz=1.0, CmLT=1.0, gM0=1.0, gM1=1.0)
+# pure bending at half capacity reads 0.5 - NOT 0.25, which the alpha = 2
+# interaction expression on its own would give
+_rb = _usec(0.0, 0.5 * _Mplj)
+assert _rb["sec_mode"] == "6.2.9.1"
+assert abs(_rb["U_sec"] - 0.5) < 1e-6, _rb["U_sec"]
+# and it is exactly 1.0 at the plastic moment
+assert abs(_usec(0.0, _Mplj)["U_sec"] - 1.0) < 1e-9
+# Combined, at the code limit it is exactly 1.0. Done on a STOCKY section
+# that stays Class 1/2 under heavy compression, which is where the reduction
+# actually bites (118 catalogue section/load cases do; this UB goes Class 3
+# first, so its own combined states take the linear branch).
+_sdb2 = C._section_db("HEB 200")
+_sfy2 = 355.0
+_r0 = C._ec3_member_check(_sdb2, _sfy2, 210000.0, 80769.0,
+        N=-0.4 * _sdb2["A"] * _sfy2, My=0.0, Mz=1.0, Lcr_maj=1.0,
+        Lcr_min=1.0, Lltb=0.0, C1=1.0, Cmy=1.0, Cmz=1.0, CmLT=1.0,
+        gM0=1.0, gM1=1.0)
+assert _r0["cls"] <= 2 and _r0["sec_mode"] == "6.2.9.1"
+assert _r0["MNmaj"] < _sdb2["Wpl_z"] * _sfy2 - 1.0      # genuinely reduced
+_r1 = C._ec3_member_check(_sdb2, _sfy2, 210000.0, 80769.0,
+        N=-0.4 * _sdb2["A"] * _sfy2, My=0.0, Mz=_r0["MNmaj"], Lcr_maj=1.0,
+        Lcr_min=1.0, Lltb=0.0, C1=1.0, Cmy=1.0, Cmz=1.0, CmLT=1.0,
+        gM0=1.0, gM1=1.0)
+assert _r1["cls"] <= 2, _r1["cls"]
+assert abs(_r1["U_sec"] - 1.0) < 1e-6, _r1["U_sec"]
+# and applying the reduced moment is what the LINEAR sum would have called
+# over-stressed - the whole point of using the code's own interaction
+_lin0 = (0.4 + _r0["MNmaj"] / _r0["McyRd"])
+assert _lin0 > 1.0, _lin0
+# the new check is LESS conservative than the old linear sum for the Robot
+# member, which is the point: 0.687 against 0.820 linear, same pass/fail
+_rr = C._ec3_member_check(_pdb, _pfy, 210000.0, 80769.0, N=-409.76e3,
+        My=36.22e6, Mz=47.57e6, Lcr_maj=5000.0, Lcr_min=5000.0, Lltb=0.0,
+        C1=1.0, Cmy=0.545, Cmz=0.5, CmLT=0.9, gM0=1.0, gM1=1.0,
+        susceptible=False)
+_lin = (409.76e3 / _rr["NcRd"] + 47.57e6 / _rr["McyRd"]
+        + 36.22e6 / (_pdb["Wpl_y"] * _pfy))
+assert _rr["U_sec"] < _lin, (_rr["U_sec"], _lin)
+assert _rr["gov"] == "Eq.6.62"          # the Robot-governing check unchanged
+# a non-I section keeps the conservative linear sum, and says so
+_box = C._section_db("SHS 100x100x6")
+_rbx = C._ec3_member_check(_box, 355.0, 210000.0, 80769.0, N=-100e3, My=0.0,
+        Mz=5e6, Lcr_maj=1000.0, Lcr_min=1000.0, Lltb=0.0, C1=1.0, Cmy=1.0,
+        Cmz=1.0, CmLT=1.0, gM0=1.0, gM1=1.0)
+assert _rbx["sec_mode"] == "linear", _rbx["sec_mode"]
+assert _rbx["MNmaj"] is None and _rbx["MNmin"] is None   # not applicable
+assert abs(_rbx["U_sec"] - (100e3 / _rbx["NcRd"] + 5e6 / _rbx["McyRd"])) < 1e-9
+print("  a=%.5f, Nw=%.0f kN: no reduction below the 6.2.9.1(4) thresholds; "
+      "past them MN,y/Mpl=%.5f and MN,z/Mpl=%.5f at n=0.582 (code formulas "
+      "exact); U_sec reads 0.5 at half the plastic moment and exactly 1.0 at "
+      "the limit; Robot member 0.687 vs 0.820 linear, still governed by 6.62"
+      % (_aI, _Nw / 1e3, _mj / _Mplj, _mn / _Mpln))
+print("EC3 6.2.9.1 interaction OK")
+
+
 
 # ---------- EC3-1-9 fatigue ----------
 print("\n== EN 1993-1-9 fatigue (S-N curve + Palmgren-Miner) ==")

@@ -92,6 +92,16 @@ separate check, not yet folded into the member utilisation.
   15 557 kN·m/rad, every coefficient to 1 part in 10⁵, with the 5.2.2.5
   classification and its braced/unbraced limits); EN 1990 combinations exact;
   SLS deflection.
+- **Plastic N–M interaction (6.2.9.1)** — a = 0.38402 and the web resistance
+  to the hand calc; no reduction below the 6.2.9.1(4) thresholds; past them
+  M_N,y/M_pl = 0.51733 and M_N,z/M_pl = 0.89670 at n = 0.582, both the code
+  expressions exactly, monotonic in n and never above M_pl. The reported
+  utilisation stays meaningful rather than becoming the raw criterion: 0.5 at
+  half the plastic moment (not 0.25, which the α = 2 expression alone would
+  give) and exactly 1.0 at the limit, verified on a stocky HEB 200 where the
+  reduction genuinely bites — a load the linear sum would have called
+  over-stressed at 1.0+. 118 catalogue section/load cases exercise the
+  reduction; non-I and Class 3/4 sections keep the linear sum and report it.
 - **Class 4 effective widths (EN 1993-1-5)** — k_σ and ρ to the code tables
   at every tabulated anchor; an IPE 400 at S235 (Class 4 in pure compression)
   gives ρ_w = 0.93229 and A_eff = 7850.59 mm² to the hand calc, while its

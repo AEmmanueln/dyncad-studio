@@ -176,7 +176,8 @@ class Triplets(object):
 
 
 # ── generalised eigenproblem by subspace iteration ───────────────────
-def subspace_eig(L, M, n, nmodes, p=None, tol=1e-10, maxit=400, seed=0):
+def subspace_eig(L, M, n, nmodes, p=None, tol=1e-10, maxit=400, seed=0,
+                 kdiag=None, mdiag=None):
     """Lowest `nmodes` eigenpairs of K phi = lambda M phi, given the banded
     Cholesky factor L of K and a mass operator M with .matmat().
 
@@ -197,9 +198,28 @@ def subspace_eig(L, M, n, nmodes, p=None, tol=1e-10, maxit=400, seed=0):
         # convergence rate, which is what a clustered spectrum needs
         p = min(n, max(nmodes + 10, 2 * nmodes + 4))
     p = max(nmodes, min(int(p), n))
+    # Starting subspace. Random vectors converge slowly; Bathe's choice is
+    # much better and costs nothing: the first vector is the mass
+    # distribution itself, and the rest are unit vectors placed at the DOFs
+    # with the largest m_jj/k_jj - the softest, heaviest directions, which is
+    # where the low modes live. On a 1400-bar frame this is the difference
+    # between converging and running out of sweeps.
     rng = np.random.default_rng(seed)
-    X = rng.standard_normal((n, p))
-    X[:, 0] = 1.0                          # a constant start helps mode 1
+    X = np.zeros((n, p))
+    if mdiag is not None and kdiag is not None and n >= p:
+        md = np.asarray(mdiag, dtype=float).ravel()
+        kd = np.asarray(kdiag, dtype=float).ravel()
+        X[:, 0] = md
+        ratio = md / np.maximum(np.abs(kd), 1e-300)
+        pick = np.argsort(-ratio)[:p - 1]
+        for c, j in enumerate(pick):
+            X[int(j), c + 1] = 1.0
+        # a dash of noise breaks exact symmetry, which otherwise leaves a
+        # symmetric structure's paired modes invisible to the iteration
+        X += 1e-6 * rng.standard_normal((n, p)) * (np.abs(X).max() or 1.0)
+    else:
+        X = rng.standard_normal((n, p))
+        X[:, 0] = 1.0
     resid = float("inf"); sweeps = 0
     for _i in range(int(maxit)):
         # The step is X_new = K^-1 (M X_old), so K X_new = M X_old is already

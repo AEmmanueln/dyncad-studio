@@ -6802,6 +6802,21 @@ class ClearAnalysis:
         info("Cleared %s." % ("everything" if everything else "results"))
 
 
+def _frame_mass_apply(subel, fine, vec):
+    """M @ vec for a meshed frame, assembled on the fly. The banded route
+    never forms the mass matrix densely, but modal participation still needs
+    M times the influence vector, so this walks the elements instead."""
+    import numpy as np
+    out = np.zeros(6 * len(fine))
+    v = np.asarray(vec, dtype=float)
+    for (a, bidx, b) in subel:
+        T, L = _beam_T(fine[a], fine[bidx])
+        ml = _beam_mass_local(b["rho"] * 1e-3, b["A"], b["J"], L)
+        dofs = [6 * a + i for i in range(6)] + [6 * bidx + i for i in range(6)]
+        out[dofs] += (T.T @ ml @ T) @ v[dofs]
+    return out
+
+
 def _frame_eigen(subel, fine, fixed, nmodes, dense_limit=1800):
     """Lowest `nmodes` vibration eigenpairs of a meshed frame.
 
@@ -6875,9 +6890,16 @@ def _frame_eigen(subel, fine, fixed, nmodes, dense_limit=1800):
                 if mg[i, j] != 0.0:
                     rm.append(pd[i]); cm.append(pd[j]); vm.append(mg[i, j])
     bw = _S.bandwidth(n, rk, ck)
-    L = _S.band_cholesky(_S.to_banded(n, bw, rk, ck, vk))
+    ab = _S.to_banded(n, bw, rk, ck, vk)
+    kdiag = ab[0].copy()                   # before the factorisation eats it
+    mdg = np.zeros(n)
+    np.add.at(mdg, np.asarray(rm, dtype=np.int64),
+              np.where(np.asarray(rm) == np.asarray(cm),
+                       np.asarray(vm, dtype=float), 0.0))
+    L = _S.band_cholesky(ab)
     Mop = _S.Triplets(n, rm, cm, vm)
-    w2, V, nfo = _S.subspace_eig(L, Mop, n, nmodes, tol=1e-9)
+    w2, V, nfo = _S.subspace_eig(L, Mop, n, nmodes, tol=1e-9,
+                                 kdiag=kdiag, mdiag=mdg)
     Phi = np.zeros((ndof, V.shape[1]))
     have = pos >= 0
     Phi[have, :] = V[pos[have], :]
@@ -7380,40 +7402,29 @@ class ResponseSpectrum:
                 cur = b["n2"] if s == NSUB else fid(pt)
                 subel.append((prev, cur, b)); prev = cur
         ndof = 6 * len(fine)
-        K = np.zeros((ndof, ndof)); M = np.zeros((ndof, ndof))
-        for (a, bidx, b) in subel:
-            T, L = _beam_T(fine[a], fine[bidx])
-            kl = _beam_k_local(b["E"], b["G"], b["A"], b["Iy"], b["Iz"], b["J"], L)
-            ml = _beam_mass_local(b["rho"] * 1e-3, b["A"], b["J"], L)
-            dofs = [6 * a + i for i in range(6)] + [6 * bidx + i for i in range(6)]
-            ix = np.ix_(dofs, dofs)
-            K[ix] += T.T @ kl @ T; M[ix] += T.T @ ml @ T
-        free = [d for d in range(ndof) if d not in fixed]
-        Kf = K[np.ix_(free, free)]; Mf = M[np.ix_(free, free)]
         try:
-            Lc = np.linalg.cholesky(Mf); Lci = np.linalg.inv(Lc)
-            Astd = Lci @ Kf @ Lci.T; Astd = 0.5 * (Astd + Astd.T)
-            w2, Y = np.linalg.eigh(Astd)
+            w2a, Phi, _eignfo = _frame_eigen(subel, fine, fixed, nmodes)
         except Exception:
             err("Seismic solve failed - add supports so the model is fully held.")
             return
-        order = [i for i in np.argsort(w2) if w2[i] > 1e-6][:nmodes]
+        if len(w2a) == 0:
+            err("No vibration modes found - check the supports."); return
         r = np.zeros(ndof)
         for i in range(len(fine)):
             r[6 * i + comp] = 1.0
-        rf = r[free]
-        Mrf = Mf @ rf
-        total_mass = float(rf @ Mrf)
+        for d in fixed:                        # held DOFs carry no inertia here
+            r[d] = 0.0
+        Mr = _frame_mass_apply(subel, fine, r)
+        total_mass = float(r @ Mr)
         rows = []; uis = []; Vis = []; fis = []
-        for idx in order:
-            w = float(np.sqrt(w2[idx])); T = 2 * np.pi / w; f = w / (2 * np.pi)
-            phi = Lci.T @ Y[:, idx]            # mass-normalised (phi^T M phi = 1)
-            gamma = float(phi @ Mrf)
+        for _mi in range(len(w2a)):
+            w = float(np.sqrt(w2a[_mi])); T = 2 * np.pi / w; f = w / (2 * np.pi)
+            phi = Phi[:, _mi]                  # mass-normalised, full length
+            gamma = float(phi @ Mr)
             meff = gamma * gamma               # tonne
             Sd = _ec8_sd(T, ag, S, TB, TC, TD, q)
             Vi = meff * Sd                     # N
-            ui = np.zeros(ndof)
-            ui[free] = gamma * phi * Sd / (w * w)   # mm
+            ui = gamma * phi * Sd / (w * w)    # mm
             uis.append(ui); Vis.append(Vi); fis.append(f)
             rows.append((T, f, 100.0 * meff / total_mass if total_mass > 1e-12 else 0.0,
                          Sd / 9810.0, Vi))
@@ -7879,34 +7890,25 @@ class HarmonicAnalysis:
             return
         free = [d for d in range(ndof) if d not in fixed]
         try:
-            Kf = K[np.ix_(free, free)]; Mf = M[np.ix_(free, free)]
-            Lc = np.linalg.cholesky(Mf); Lci = np.linalg.inv(Lc)
-            Astd = Lci @ Kf @ Lci.T; Astd = 0.5 * (Astd + Astd.T)
-            w2, Y = np.linalg.eigh(Astd)
+            w2a, Phi, _eignfo = _frame_eigen(subel, fine, fixed, nmodes)
         except Exception:
             err("Modal solve failed - check supports."); return
-        order = [i for i in np.argsort(w2) if w2[i] > 1e-6][:nmodes]
-        Ff = F[free]
+        if len(w2a) == 0:
+            err("No vibration modes found - check the supports."); return
         phis = []; gammas = []; ws = []
-        for idx in order:
-            phi = Lci.T @ Y[:, idx]
-            phis.append(phi); gammas.append(float(phi @ Ff))
-            ws.append(float(np.sqrt(w2[idx])))
-        posmap = {d: j for j, d in enumerate(free)}
-
+        for _mi in range(len(w2a)):
+            phi = Phi[:, _mi]                  # full length, zero at supports
+            phis.append(phi); gammas.append(float(phi @ F))
+            ws.append(float(np.sqrt(w2a[_mi])))
         def peak(uvec):
-            m = 0.0
-            for i in range(len(fine)):
-                s = 0.0
-                for k in range(3):
-                    d = 6 * i + k
-                    if d in posmap:
-                        s += abs(uvec[posmap[d]]) ** 2
-                m = max(m, s ** 0.5)
-            return m
+            """Largest nodal translation magnitude. The mode vectors are now
+            full length (zero at supports), so this indexes the model's own
+            DOF numbering directly."""
+            t = np.abs(np.asarray(uvec)).reshape(-1, 6)[:, :3]
+            return float(np.max(np.sqrt((t * t).sum(axis=1)))) if t.size else 0.0
 
         # modal static response (the Omega -> 0 limit of the same sum)
-        ust = np.zeros(len(free))
+        ust = np.zeros(ndof)
         for phi, g, w in zip(phis, gammas, ws):
             ust = ust + phi * g / (w * w)
         u0 = peak(ust)
@@ -7915,7 +7917,7 @@ class HarmonicAnalysis:
         for j in range(nf):
             f = fmin + (fmax - fmin) * (j / (nf - 1.0) if nf > 1 else 0.0)
             Om = 2.0 * np.pi * f
-            u = np.zeros(len(free), dtype=complex)
+            u = np.zeros(ndof, dtype=complex)
             for phi, g, w in zip(phis, gammas, ws):
                 u = u + phi * (g / (w * w - Om * Om + 2j * zeta * w * Om))
             up = peak(np.abs(u))
@@ -7926,7 +7928,7 @@ class HarmonicAnalysis:
                   or doc.addObject("Spreadsheet::Sheet", "Harmonic"))
             sh.Label = "Harmonic"; sh.clearAll()
             sh.set("A1", "HARMONIC (FRF) - case '%s' x sin(wt), zeta=%.1f%%, "
-                   "%d modes" % (vals["case"], 100 * zeta, len(order)))
+                   "%d modes" % (vals["case"], 100 * zeta, len(w2a)))
             for c, h in zip("ABC", ["f (Hz)", "peak |u| (mm)",
                                     "DAF (vs static)"]):
                 sh.set("%s2" % c, h)
@@ -7951,7 +7953,7 @@ class HarmonicAnalysis:
              "the resonances (the DAF peaks near 1/(2 zeta) = %.1f there)."
              % (vals["case"], fmin, fmax, nf, 100 * zeta, worst[1], worst[0],
                 worst[2], u0, ", ".join("%.2f" % f for f in fnat[:5]),
-                len(order), 1.0 / (2.0 * zeta)) + _memnote)
+                len(w2a), 1.0 / (2.0 * zeta)) + _memnote)
 
 
 def _defl_limits(span):

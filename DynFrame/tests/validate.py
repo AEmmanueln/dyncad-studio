@@ -2644,6 +2644,224 @@ print("  a=%.5f, Nw=%.0f kN: no reduction below the 6.2.9.1(4) thresholds; "
       % (_aI, _Nw / 1e3, _mj / _Mplj, _mn / _Mpln))
 print("EC3 6.2.9.1 interaction OK")
 
+# ---------- property sweep over the whole catalogue ----------
+# The hand calcs above pin a handful of sections to published numbers. This
+# instead asserts things that must hold for EVERY section and load state, so
+# a latent bug in a shape nobody hand-checked still gets caught: no NaN or
+# infinity, resistances positive, reduction factors inside (0, 1], the LTB
+# resistance never above the cross-section one, the reported utilisation
+# genuinely the worst of its parts, and the utilisation never FALLING as the
+# load rises.
+print("\n== Property sweep: every catalogue section x load state ==")
+import dynframe_profiles as _PSW
+_sw_n = 0; _sw_bad = []
+for _fam, _lst in _PSW.families().items():
+    for _nm, _bld in _lst:
+        _d = C._section_db(_nm)
+        if _d is None:
+            continue
+        for _fy in (235.0, 355.0):
+            _Npl = _d["A"] * _fy
+            _Mpl = max(_d["Wpl_z"], _d["Wpl_y"]) * _fy
+            for (_Nf, _Mf) in ((0.0, 0.0), (0.3, 0.0), (0.0, 0.5),
+                               (0.3, 0.4), (0.8, 0.1)):
+                _sw_n += 1
+                _rr = C._ec3_member_check(_d, _fy, 210000.0, 80769.0,
+                        N=-_Nf * _Npl, My=0.0, Mz=_Mf * _Mpl,
+                        Lcr_maj=4000.0, Lcr_min=4000.0, Lltb=4000.0,
+                        C1=1.0, Cmy=1.0, Cmz=1.0, CmLT=1.0, gM0=1.0, gM1=1.0)
+                _t = (_nm, _fy, _Nf, _Mf)
+                for _k in ("U", "U_sec", "U61", "U62", "NcRd", "McyRd",
+                           "MbRd", "chiy", "chiz", "chiLT"):
+                    _v = _rr.get(_k)
+                    if isinstance(_v, float) and not _mt.isfinite(_v):
+                        _sw_bad.append(("non-finite " + _k, _t))
+                if _rr["NcRd"] <= 0 or _rr["McyRd"] <= 0:
+                    _sw_bad.append(("resistance <= 0", _t))
+                for _c in ("chiy", "chiz", "chiLT"):
+                    if not (0.0 < _rr[_c] <= 1.0 + 1e-9):
+                        _sw_bad.append((_c + " outside (0,1]", (_t, _rr[_c])))
+                if _rr["MbRd"] > _rr["McyRd"] * 1.0001:
+                    _sw_bad.append(("MbRd > McyRd", _t))
+                if _rr["U"] < -1e-12:
+                    _sw_bad.append(("negative U", _t))
+                if _rr["U"] + 1e-9 < max(_rr["U_sec"], _rr["U61"], _rr["U62"]):
+                    _sw_bad.append(("U is not the worst of its parts", _t))
+                if _rr["cls"] not in (1, 2, 3, 4):
+                    _sw_bad.append(("bad class", (_t, _rr["cls"])))
+# more load must never read as less utilisation
+for _fam, _lst in list(_PSW.families().items()):
+    for _nm, _bld in _lst[:4]:
+        _d = C._section_db(_nm)
+        if _d is None:
+            continue
+        _prev = -1.0
+        for _Nf in (0.05, 0.1, 0.2, 0.3, 0.4, 0.5):
+            _sw_n += 1
+            _rr = C._ec3_member_check(_d, 355.0, 210000.0, 80769.0,
+                    N=-_Nf * _d["A"] * 355.0, My=0.0, Mz=0.0,
+                    Lcr_maj=4000.0, Lcr_min=4000.0, Lltb=0.0, C1=1.0,
+                    Cmy=1.0, Cmz=1.0, CmLT=1.0, gM0=1.0, gM1=1.0)
+            if _rr["U"] < _prev - 1e-9:
+                _sw_bad.append(("U falls as N rises", (_nm, _Nf)))
+            _prev = _rr["U"]
+assert not _sw_bad, _sw_bad[:6]
+print("  %d section/load states: all finite, resistances positive, chi in "
+      "(0,1], MbRd <= McyRd, U the worst of its parts and monotonic in N"
+      % _sw_n)
+
+# the design engines, same idea: results that cannot be right, over ranges
+_dn = 0; _dbad = []
+for _fck in (20.0, 30.0, 50.0):
+    for _b, _dd in ((300.0, 450.0), (200.0, 300.0), (1000.0, 200.0)):
+        _prev = -1.0
+        for _M in (10e6, 50e6, 100e6, 200e6, 400e6):
+            _dn += 1
+            _rb2 = C._rc_beam_flexure(_M, _b, _dd, _fck, 500.0)
+            _As = _rb2.get("As", 0.0)
+            if not _mt.isfinite(_As) or _As < 0:
+                _dbad.append(("rc beam As", (_fck, _b, _dd, _M, _As)))
+            elif _As + 1e-6 < _prev and _rb2.get("ok", True):
+                _dbad.append(("rc beam As falls as M rises", (_fck, _b, _M)))
+            _prev = max(_prev, _As)
+for _N in (200e3, 500e3, 1000e3, 3000e3):
+    for _B in (1200.0, 2000.0, 3000.0):
+        _dn += 1
+        _rp = C._pad_footing(_N, 0.0, 1.35 * _N, _B, _B, 500.0, 400.0, 30.0,
+                             500.0, 50.0, 16.0, 0.2)
+        for _k, _v in _rp.items():
+            if isinstance(_v, float) and not _mt.isfinite(_v):
+                _dbad.append(("pad footing " + _k, (_N, _B)))
+for _lam in (0.1, 0.5, 1.0, 2.0, 5.0):
+    _dn += 1
+    _kc = C._timber_kc(_lam, 0.2)
+    if not (0.0 < _kc <= 1.0 + 1e-9):
+        _dbad.append(("timber kc outside (0,1]", (_lam, _kc)))
+for _fb in (5.0, 10.0, 20.0):
+    for _fm in (2.0, 5.0, 10.0):
+        _dn += 1
+        _fk2 = C._masonry_fk(_fb, _fm, 0.5)
+        if not (0.0 < _fk2 <= _fb):
+            _dbad.append(("masonry fk outside (0, fb]", (_fb, _fm, _fk2)))
+_pv = 0.0
+for _bs in ("M12", "M16", "M20", "M24", "M30"):
+    _dn += 1
+    _F = C._bolt_FtRd(_bs, "8.8")
+    if _F <= _pv:
+        _dbad.append(("bolt resistance not increasing with size", _bs))
+    _pv = _F
+_cdbs = C._section_db("IPE 400"); _pv = 0.0
+for _hc2 in (60.0, 80.0, 100.0, 120.0, 150.0, 200.0):
+    _dn += 1
+    _Mc2 = C._composite_Mpl(_cdbs, 355.0, 2000.0, _hc2, 30.0)["Mpl"]
+    if not _mt.isfinite(_Mc2) or _Mc2 <= 0 or _Mc2 + 1e-6 < _pv:
+        _dbad.append(("composite Mpl", (_hc2, _Mc2)))
+    if _Mc2 > _cdbs["A"] * 355.0 * (_cdbs["_h"] + _hc2):
+        _dbad.append(("composite Mpl above a hard bound", _hc2))
+    _pv = max(_pv, _Mc2)
+for _ag2 in (0.1, 0.25, 0.4):
+    for _soil in C.EC8_SOILS:
+        _S2, _TB2, _TC2, _TD2 = C.EC8_SOILS[_soil]
+        _plat = _ag2 * 9810.0 * _S2 * 2.5 / 1.5
+        for _T2 in (0.0, 0.05, _TB2, 0.3, _TC2, 1.0, _TD2, 3.0, 5.0):
+            _dn += 1
+            _Sd2 = C._ec8_sd(_T2, _ag2 * 9810.0, _S2, _TB2, _TC2, _TD2, 1.5)
+            if not (0.0 < _Sd2 <= _plat * 1.0001):
+                _dbad.append(("EC8 Sd outside (0, plateau]",
+                              (_ag2, _soil, _T2, _Sd2)))
+_pv = float("inf")
+for _ds2 in (30.0, 40.0, 60.0, 80.0, 120.0, 200.0):
+    _dn += 1
+    _NR2 = C._fatigue_NR(_ds2, 80.0)
+    if _NR2 > _pv + 1e-6:
+        _dbad.append(("fatigue endurance rises with stress", _ds2))
+    _pv = _NR2
+assert not _dbad, _dbad[:6]
+print("  %d design-engine states: EC2 beam/footing finite and monotonic, "
+      "k_c and f_k bounded, bolts/composite monotonic, EC8 Sd inside the "
+      "plateau, fatigue endurance falling with stress" % _dn)
+print("property sweep OK")
+
+# ---------- eigen-analysis memory guard ----------
+# Modal / buckling / spectrum / harmonic mesh each bar into NSUB pieces and
+# then solve a DENSE generalised eigenproblem: O(ndof^2) memory, O(ndof^3)
+# time. Measured here, 382 bars at NSUB = 4 took 99 s and 5.4 GB - enough to
+# take FreeCAD down with the user's model. _modal_nsub caps the subdivision
+# to a memory budget instead; the same case then runs in 4.1 s and 1.07 GB.
+print("\n== Eigen-analysis memory guard ==")
+# a small model keeps the full subdivision and says nothing
+_n4, _note4 = C._modal_nsub(20, 25)
+assert _n4 == 4 and _note4 == "", (_n4, _note4)
+# a large one is capped, and never silently
+_nb, _nnote = C._modal_nsub(382, 400)
+assert 1 <= _nb < 4, _nb
+assert "sub-element" in _nnote and "382 bars" in _nnote, _nnote
+# the chosen NSUB must actually fit the budget, and the next one up must not
+for (_nbar, _nnod) in ((50, 60), (200, 220), (382, 400)):
+    _k, _ = C._modal_nsub(_nbar, _nnod)
+    _mb = lambda kk: (8.0 * 8.0 * (6.0 * (_nnod + _nbar * (kk - 1))) ** 2
+                      / 1048576.0)
+    assert _k >= 1
+    assert _mb(_k) <= C._MODAL_BUDGET_MB + 1e-9, (_nbar, _k, _mb(_k))
+    if _k < 4:
+        assert _mb(_k + 1) > C._MODAL_BUDGET_MB, (_nbar, _k)
+# A model so big that even ONE element per bar busts the budget must WARN
+# rather than quietly return 1 and let the machine run out of memory.
+_kbig, _nbig = C._modal_nsub(2000, 2100)
+assert _kbig == 1, _kbig
+assert "WARNING" in _nbig and "SAVE YOUR MODEL" in _nbig, _nbig
+assert "GB" in _nbig, _nbig
+# ... and that warning must not fire for a model that does fit
+assert "WARNING" not in C._modal_nsub(382, 400)[1]
+# monotone: a bigger model never gets a FINER mesh
+_prev = 99
+for _nbar in (10, 50, 100, 200, 400, 1000, 4000):
+    _k, _ = C._modal_nsub(_nbar, _nbar + 20)
+    assert _k <= _prev, (_nbar, _k, _prev)
+    _prev = _k
+assert C._modal_nsub(100000, 100000)[0] >= 1       # never degenerate to 0
+# a bigger budget buys a finer mesh
+assert C._modal_nsub(382, 400, budget_mb=50000.0)[0] == 4
+# ACCURACY COST: coarsening is only acceptable because a coarser beam mesh is
+# barely wrong and wrong on the STIFF side. Cantilever f1 against the exact
+# (1.875^2/2pi) sqrt(EI/rho A L^4).
+_Ac, _Ic, _Lc2 = 2000.0, 1.0e6, 4000.0
+_f_ex = ((1.875104 ** 2) / (2 * _mt.pi)) * _mt.sqrt(
+    210000.0 * _Ic / (7.85e-9 * _Ac * _Lc2 ** 4))
+_saved_spn2 = C._section_props_from_name
+_saved_nsub = C._modal_nsub
+C._section_props_from_name = lambda n: (_Ac, _Ic, _Ic, 2.0e6, 100.0)
+_errs = {}
+for _k in (1, 2, 4):
+    _dM = Doc(); FreeCAD.ActiveDocument = _dM
+    _bM = _dM.addObject("Part::Feature", "B")
+    _bM.Shape = Shape(0, [Vec(0, 0, 0), Vec(_Lc2, 0, 0)])
+    _bM.IsBar = True; _bM.Section = "IPE 200"; _bM.Material = "Steel S235"
+    _bM.BarStart = Vec(0, 0, 0); _bM.BarEnd = Vec(_Lc2, 0, 0)
+    _sM = _dM.addObject("Part::Feature", "S")
+    _sM.Restrain = "111111"; _sM.AtNode = Vec(0, 0, 0)
+    C._modal_nsub = (lambda nb, nn, budget_mb=None, nsub_max=4, kk=_k:
+                     (kk, ""))
+    C.get_int = lambda t, l, d=6, lo=1, hi=50: (3, True)
+    C.info = lambda m: None
+    C.ModalAnalysis().Activated()
+    _f1 = float(_dM.getObject("ModalFrequencies")._cells.get("B3"))
+    _errs[_k] = 100.0 * (_f1 / _f_ex - 1.0)
+C._section_props_from_name = _saved_spn2
+C._modal_nsub = _saved_nsub
+assert 0.0 < _errs[1] < 1.0, _errs      # stiff side, under 1 % even at NSUB=1
+assert 0.0 < _errs[2] < 0.2, _errs
+assert _errs[1] > _errs[2] > _errs[4]   # finer mesh, closer to exact
+print("  guard: 20 bars -> NSUB 4 (silent); 382 bars -> NSUB %d with a note; "
+      "choice fits the budget and the next step up does not; monotone in "
+      "model size" % _nb)
+print("  accuracy cost of coarsening, cantilever f1 vs exact: NSUB1 %+.3f%%, "
+      "NSUB2 %+.3f%%, NSUB4 %+.3f%% - always stiff-side"
+      % (_errs[1], _errs[2], _errs[4]))
+print("eigen memory guard OK")
+
+
+
 
 
 # ---------- EC3-1-9 fatigue ----------

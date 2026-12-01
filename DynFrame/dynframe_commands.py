@@ -6802,6 +6802,62 @@ class ClearAnalysis:
         info("Cleared %s." % ("everything" if everything else "results"))
 
 
+_MODAL_BUDGET_MB = 1200.0      # dense eigen workspace we are willing to use
+
+
+def _modal_nsub(nbars, nnodes, budget_mb=None, nsub_max=4):
+    """Pick the per-bar subdivision for an eigen analysis so the DENSE
+    workspace stays inside a memory budget, and say what was given up.
+
+    Modal / buckling / spectrum / harmonic all mesh each bar into NSUB
+    sub-elements and then solve a dense generalised eigenproblem. That costs
+    O(ndof^2) memory and O(ndof^3) time, with ndof = 6 x nodes, so the cost
+    rises as NSUB^2 and NSUB^3. Measured on this code: 382 bars at NSUB = 4
+    needed 5.4 GB and 99 s, which is enough to take FreeCAD down on an
+    ordinary machine - losing the user's model, which is far worse than a
+    coarser mesh.
+
+    About 8 dense ndof x ndof doubles are live at the peak (K, M, the
+    Cholesky factor and its inverse, the standard-form matrix, the
+    eigenvectors, plus LAPACK workspace). Returns (nsub, note)."""
+    budget = float(budget_mb if budget_mb is not None else _MODAL_BUDGET_MB)
+    nb = max(int(nbars), 1); nn = max(int(nnodes), 2)
+    best = 1
+    for k in range(1, max(1, int(nsub_max)) + 1):
+        ndof = 6.0 * (nn + nb * (k - 1))
+        mb = 8.0 * 8.0 * ndof * ndof / 1048576.0
+        if mb <= budget:
+            best = k
+        else:
+            break
+    note = ""
+    ndof = 6.0 * (nn + nb * (best - 1))
+    need = 8.0 * 8.0 * ndof * ndof / 1048576.0
+    if need > budget:
+        # even one element per bar will not fit: say so plainly rather than
+        # letting the machine run out of memory with the model unsaved
+        note = ("\n\nWARNING: this model has %d bars (%d DOF even at one "
+                "element per member), and the dense eigen solve needs roughly "
+                "%.1f GB - well over the %.0f MB budget. It may run very "
+                "slowly or exhaust memory and take FreeCAD down with it. "
+                "SAVE YOUR MODEL FIRST. For a model this size, run the eigen "
+                "analysis on a reduced or sub-structured model; the static "
+                "solve has no such limit and handles it comfortably."
+                % (nb, int(ndof), need / 1024.0, budget))
+    elif best < nsub_max:
+        full = 6.0 * (nn + nb * (nsub_max - 1))
+        note = ("\n\nNOTE: this model has %d bars, so each one was meshed "
+                "into %d sub-element(s) instead of %d to keep the eigen "
+                "solve inside about %.0f MB (%d DOF rather than %d). The "
+                "mode shapes stay representative and the frequencies come "
+                "out slightly HIGHER than a finer mesh would give - a "
+                "coarser beam mesh is stiffer - by well under 1%% on the "
+                "fundamental. Raise _MODAL_BUDGET_MB if the machine has the "
+                "memory to spare."
+                % (nb, best, nsub_max, budget, int(ndof), int(full)))
+    return best, note
+
+
 class ModalAnalysis:
     def GetResources(self):
         return {"Pixmap": _icon("modal"), "MenuText": "Modal Analysis",
@@ -6863,8 +6919,10 @@ class ModalAnalysis:
             return
 
         # fine mesh: subdivide each bar into NSUB sub-elements (coarse nodes kept
-        # as the first entries, so support DOFs keep their indices)
-        NSUB = 4
+        # as the first entries, so support DOFs keep their indices). The
+        # subdivision is capped on a big model so the dense eigen solve cannot
+        # exhaust memory and take FreeCAD down with the user's work.
+        NSUB, _memnote = _modal_nsub(len(bars), len(nodes))
         fine = [FreeCAD.Vector(p) for p in nodes]
 
         def fid(p):
@@ -6955,7 +7013,7 @@ class ModalAnalysis:
              "(Consistent-mass eigenvalue analysis, each bar meshed into %d "
              "sub-elements.)" %
              (len(freqs), "   ".join("%d: %.3f" % (m + 1, f) for m, f in enumerate(freqs)),
-              NSUB))
+              NSUB) + _memnote)
 
 
 class BucklingAnalysis:
@@ -7021,7 +7079,7 @@ class BucklingAnalysis:
                  "in this load case. Apply axial/compression loads and Calculate.")
             return
 
-        NSUB = 4
+        NSUB, _memnote = _modal_nsub(len(bardata), len(nodes))
         fine = [FreeCAD.Vector(p) for p in nodes]
 
         def fid(p):
@@ -7102,7 +7160,7 @@ class BucklingAnalysis:
              "The structure buckles when the analysed loads are multiplied by "
              "%.3f. Mode 1 shape is shown.\n\n(Linear Euler buckling with the "
              "geometric stiffness from the analysed axial forces; each bar meshed "
-             "into %d sub-elements.)" % (lam_cr, verdict, lam_cr, NSUB))
+             "into %d sub-elements.)" % (lam_cr, verdict, lam_cr, NSUB) + _memnote)
 
 
 def _cqc_rho(fi, fj, zeta):
@@ -7221,7 +7279,7 @@ class ResponseSpectrum:
             err("No supports defined. Add supports first, then Seismic.")
             return
 
-        NSUB = 4
+        NSUB, _memnote = _modal_nsub(len(bardata), len(nodes))
         fine = [FreeCAD.Vector(p) for p in nodes]
 
         def fid(p):
@@ -7345,7 +7403,7 @@ class ResponseSpectrum:
              (vals["dir"], method, base_shear, base_shear / 1000.0, sum_mass,
               len(rows), method,
               "" if sum_mass >= 90.0 else "Note: < 90%% modal mass - include more "
-              "modes for a code-compliant run."))
+              "modes for a code-compliant run.") + _memnote)
 
 
 def _ec8_lateral_forces(zmass, base_z, Fb):
@@ -7684,8 +7742,9 @@ class HarmonicAnalysis:
                             fixed.add(6 * i + k)
         if not fixed:
             err("No supports defined - add supports first."); return
-        # subdivide for modal accuracy (as Modal / Response Spectrum do)
-        NSUB = 4
+        # subdivide for modal accuracy (as Modal / Response Spectrum do),
+        # capped by the memory budget on a large model
+        NSUB, _memnote = _modal_nsub(len(bardata), len(nodes))
         fine = [FreeCAD.Vector(p) for p in nodes]
 
         def fid(p):
@@ -7808,7 +7867,7 @@ class HarmonicAnalysis:
              "the resonances (the DAF peaks near 1/(2 zeta) = %.1f there)."
              % (vals["case"], fmin, fmax, nf, 100 * zeta, worst[1], worst[0],
                 worst[2], u0, ", ".join("%.2f" % f for f in fnat[:5]),
-                len(order), 1.0 / (2.0 * zeta)))
+                len(order), 1.0 / (2.0 * zeta)) + _memnote)
 
 
 def _defl_limits(span):

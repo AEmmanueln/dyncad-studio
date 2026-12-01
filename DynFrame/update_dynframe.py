@@ -100,9 +100,18 @@ def update():
               "only what is missing or short.")
         return False
     print("\nDynFrame updated: %d files -> %s" % (done, dst))
-    print("Restart FreeCAD, then select the DynFrame workbench.")
-    print("Check with: len([c for c in FreeCADGui.listCommands() "
-          "if c.startswith('DynFrame_')])  ->  should be 94")
+    print("")
+    print("NOTHING IS LOADED IN THIS SESSION YET. Finish in this order:")
+    print("  1. Close FreeCAD completely and reopen it.")
+    print("  2. Pick 'DynFrame' in the workbench dropdown. Commands register")
+    print("     when the workbench is ACTIVATED, not when the files land -")
+    print("     skip this and the check below still reports 0.")
+    print("  3. Only then, in the Python console:")
+    print("       import FreeCADGui")
+    print("       print(len([c for c in FreeCADGui.listCommands()")
+    print("                  if c.startswith('DynFrame_')]))")
+    print("     Expect 94. If it is 0, step 2 was missed; any other number")
+    print("     means a partial copy - just run this updater again.")
     return True
 
 

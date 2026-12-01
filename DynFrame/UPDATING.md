@@ -45,12 +45,26 @@ Your copy is incomplete — do not use it. Re-run the script; it refetches.
 
 ## Confirming it worked
 
+**Order matters.** FreeCAD registers a workbench's commands when the workbench
+is *activated*, not when its files appear on disk, so:
+
+1. Close FreeCAD completely and reopen it. A successful download changes
+   nothing in the session that ran it.
+2. Select **DynFrame** in the workbench dropdown.
+3. Only then:
+
 ```python
 import FreeCADGui
 print(len([c for c in FreeCADGui.listCommands() if c.startswith("DynFrame_")]))
 ```
 
-Expect **94**. A lower number means a partial copy — re-run the update.
+Expect **94**.
+
+- **0** — almost always step 2 was skipped (or FreeCAD was not restarted).
+  It does *not* mean the download failed. If you did both and still get 0,
+  open View -> Panels -> Report view, switch to DynFrame again, and read the
+  error there: that is the workbench failing to import, not a missing file.
+- **Any other number** — a partial copy. Re-run the updater.
 
 ## For maintainers
 

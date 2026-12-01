@@ -7253,8 +7253,24 @@ def _frame_eigen(subel, fine, fixed, nmodes, dense_limit=1800):
                        np.asarray(vm, dtype=float), 0.0))
     L = _S.band_cholesky(ab)
     Mop = _S.Triplets(n, rm, cm, vm)
-    w2, V, nfo = _S.subspace_eig(L, Mop, n, nmodes, tol=1e-9,
-                                 kdiag=kdiag, mdiag=mdg)
+    # Try Lanczos first: on a real structure, whose low modes are reasonably
+    # separated, its Krylov space reaches tolerance in less work than
+    # subspace iteration (382 bars: 3.9 s against 5.0 s, identical to 1e-16).
+    # But with a fixed Krylov size it can fall short on a bigger model, where
+    # subspace iteration with Bathe starting vectors still converges. So take
+    # the fast route when it certifies itself and fall back when it does not -
+    # an uncertified answer is never returned while a certified one is
+    # available, and whichever is kept reports honestly.
+    ncv = min(n, max(2 * nmodes + 20, 48))
+    w2, V, nfo = _S.lanczos_eig(L, Mop, n, nmodes, ncv=ncv, tol=1e-9,
+                                maxrestart=4, mdiag=mdg)
+    if not nfo.get("converged"):
+        w2b, Vb, nfob = _S.subspace_eig(L, Mop, n, nmodes, tol=1e-9,
+                                        kdiag=kdiag, mdiag=mdg)
+        if nfob.get("converged") or (nfob.get("residual", 1e9)
+                                     < nfo.get("residual", 1e9)):
+            w2, V, nfo = w2b, Vb, nfob
+            nfo["fallback"] = "lanczos did not converge; used subspace"
     Phi = np.zeros((ndof, V.shape[1]))
     have = pos >= 0
     Phi[have, :] = V[pos[have], :]

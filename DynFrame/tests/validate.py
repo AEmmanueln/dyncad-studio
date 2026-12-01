@@ -2932,6 +2932,75 @@ print("  %d bars meshed -> %d free DOF, half-bandwidth %d; dense vs banded "
       "zero in both" % (len(_bs_sub) // 4, _nfree, _ib["bandwidth"], _relf))
 print("banded solver equivalence OK")
 
+# ---------- Lanczos, and the hybrid that keeps it honest ----------
+# Subspace iteration converges linearly at (lambda_i/lambda_p+1)^2, which
+# crawls when the low modes are closely spaced. Lanczos builds a Krylov
+# space, so each new vector carries information the others did not, and on a
+# real structure it reaches tolerance in less work. It needs a big enough
+# Krylov space though, so _frame_eigen takes it only when it certifies
+# itself and falls back to subspace iteration otherwise.
+print("\n== Lanczos eigensolver + hybrid fallback ==")
+import dynframe_solver as _DS
+_lrng = _mt_np.random.default_rng(5)
+def _spd_band(nn, bb):
+    _r = []; _c = []; _v = []
+    for _j in range(nn):
+        for _k in range(0, min(bb, nn - 1 - _j) + 1):
+            _x = _lrng.standard_normal() * 0.3
+            if _k == 0:
+                _x = abs(_x) + bb + 2.0
+            _r.append(_j + _k); _c.append(_j); _v.append(_x)
+            if _k:
+                _r.append(_j); _c.append(_j + _k); _v.append(_x)
+    return _r, _c, _v
+_nL, _bL, _mL = 240, 8, 6
+_rL, _cL, _vL = _spd_band(_nL, _bL)
+_KL = _mt_np.zeros((_nL, _nL))
+_mt_np.add.at(_KL, (_mt_np.array(_rL), _mt_np.array(_cL)),
+              _mt_np.array(_vL))
+_mdL = _lrng.uniform(0.5, 2.0, _nL)
+_ML = _DS.Triplets(_nL, _mt_np.arange(_nL), _mt_np.arange(_nL), _mdL)
+_LL = _DS.band_cholesky(_DS.to_banded(_nL, _bL, _rL, _cL, _vL))
+_LiL = _mt_np.diag(1.0 / _mt_np.sqrt(_mdL))
+_wref = _mt_np.sort(_mt_np.linalg.eigvalsh(_LiL @ _KL @ _LiL.T))[:_mL]
+# with a large enough Krylov space it is exact
+_wz, _Vz, _nz = _DS.lanczos_eig(_LL, _ML, _nL, _mL, ncv=160, maxrestart=1,
+                                mdiag=_mdL)
+assert _nz["converged"], _nz
+assert _mt_np.max(_mt_np.abs(_wz - _wref) / _wref) < 1e-10, _wz
+# its vectors are M-orthonormal, which the modal maths downstream relies on
+_MdL = _mt_np.diag(_mdL)
+assert float(_mt_np.max(_mt_np.abs(_Vz.T @ (_MdL @ _Vz)
+                                   - _mt_np.eye(_mL)))) < 1e-8
+# accuracy improves monotonically with the Krylov size - the knob works
+_prev_e = 1.0
+for _ncv in (28, 60, 120):
+    _w2, _V2, _n2 = _DS.lanczos_eig(_LL, _ML, _nL, _mL, ncv=_ncv,
+                                    maxrestart=1, mdiag=_mdL)
+    _e = float(_mt_np.max(_mt_np.abs(_w2 - _wref) / _wref))
+    assert _e < _prev_e, (_ncv, _e, _prev_e)
+    _prev_e = _e
+# a cramped Krylov space must REPORT not-converged rather than look precise
+_w3, _V3, _n3 = _DS.lanczos_eig(_LL, _ML, _nL, _mL, ncv=20, maxrestart=1,
+                                mdiag=_mdL)
+assert not _n3["converged"], _n3
+# ... and the hybrid in _frame_eigen must then not be worse than subspace:
+# force the banded route on the small frame built above and check it is
+# certified and still matches the dense answer
+_wh, _Ph, _ih = C._frame_eigen(_bs_sub, _bs_fine, _bs_fixed, 6, dense_limit=1)
+assert _ih["method"] == "banded"
+assert _ih["converged"], _ih
+_wdh, _Pdh, _idh = C._frame_eigen(_bs_sub, _bs_fine, _bs_fixed, 6,
+                                  dense_limit=10 ** 9)
+_relh = max(abs(a - b) / a for a, b in zip(_wdh, _wh))
+assert _relh < 1e-8, (_relh, _ih)
+print("  Lanczos exact to %.0e with a large Krylov space, M-orthonormal, "
+      "accuracy monotone in ncv, and honestly not-converged when cramped; "
+      "the hybrid returns a CERTIFIED result matching dense to %.0e"
+      % (float(_mt_np.max(_mt_np.abs(_wz - _wref) / _wref)), _relh))
+print("Lanczos + hybrid OK")
+
+
 # ---------- curved (arched) members ----------
 # A real portal building often has an ARCHED roof; straight bars alone cannot
 # express it. _arc_points puts the nodes on the true circle: chord c bulged by

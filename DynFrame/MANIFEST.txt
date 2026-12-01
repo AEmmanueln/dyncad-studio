@@ -20,6 +20,7 @@ dynframe_solver.py
 icons/aisc.svg
 icons/alu.svg
 icons/analysis.svg
+icons/arc.svg
 icons/bar.svg
 icons/barload.svg
 icons/baseplate.svg
@@ -28,6 +29,7 @@ icons/bom.svg
 icons/bridge2d.svg
 icons/buckling.svg
 icons/buildtable.svg
+icons/bulk.svg
 icons/calcnote.svg
 icons/calculate.svg
 icons/case.svg

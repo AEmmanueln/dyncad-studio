@@ -292,3 +292,95 @@ def _apply_K(L, X):
         if m > 0:
             Z[j + 1:j + 1 + m] += L[1:m + 1, j][:, None] * Y[j]
     return Z.ravel() if one_d else Z
+
+def lanczos_eig(L, M, n, nmodes, ncv=None, tol=1e-10, maxrestart=40, seed=0,
+                kdiag=None, mdiag=None):
+    """Lowest `nmodes` eigenpairs of K phi = lambda M phi by shift-invert
+    Lanczos, given the banded Cholesky factor L of K and a mass operator M.
+
+    Subspace iteration converges linearly at (lambda_i/lambda_p+1)^2, which
+    crawls when the low modes are closely spaced - a long building has
+    exactly that, many near-identical bay modes, and it can run out of sweeps
+    without converging. Lanczos builds a KRYLOV space instead, so each new
+    vector carries information the previous ones did not, and it typically
+    reaches the same tolerance in a fraction of the work.
+
+    Operator: OP = K^-1 M, whose LARGEST eigenvalues 1/lambda are the lowest
+    lambda we want. The recurrence is run in the M inner product, which keeps
+    OP self-adjoint, with full reorthogonalisation - at these subspace sizes
+    that costs little and without it the basis loses orthogonality and
+    spurious repeated eigenvalues appear.
+
+    Returns (eigenvalues ascending, eigenvectors (n, nmodes), info) with the
+    same honest 'converged' contract as subspace_eig."""
+    nmodes = max(1, min(int(nmodes), n))
+    if ncv is None:
+        ncv = min(n, max(2 * nmodes + 12, 24))
+    ncv = max(nmodes + 2, min(int(ncv), n))
+    rng = np.random.default_rng(seed)
+
+    def Minner(a, b):
+        return float(a @ M.matmat(b))
+
+    if mdiag is not None:
+        v0 = np.asarray(mdiag, dtype=float).ravel().copy()
+        v0 += 1e-6 * rng.standard_normal(n) * (np.abs(v0).max() or 1.0)
+    else:
+        v0 = rng.standard_normal(n)
+    best = None
+    resid = float("inf")
+    sweeps = 0
+    for _restart in range(int(maxrestart)):
+        sweeps += 1
+        nv = np.sqrt(max(Minner(v0, v0), 1e-300))
+        Q = np.zeros((n, ncv))
+        Q[:, 0] = v0 / nv
+        alpha = np.zeros(ncv)
+        beta = np.zeros(ncv)
+        for j in range(ncv):
+            w = band_solve(L, M.matmat(Q[:, j]))        # w = K^-1 M q_j
+            if j > 0:
+                w -= beta[j - 1] * Q[:, j - 1]
+            alpha[j] = Minner(Q[:, j], w)
+            w -= alpha[j] * Q[:, j]
+            # full reorthogonalisation in the M inner product, twice: once is
+            # not always enough when the spectrum is clustered
+            for _ in range(2):
+                w -= Q[:, :j + 1] @ (Q[:, :j + 1].T @ M.matmat(w))
+            b = np.sqrt(max(Minner(w, w), 0.0))
+            if j + 1 < ncv:
+                beta[j] = b
+                if b < 1e-14:
+                    Q = Q[:, :j + 1]; alpha = alpha[:j + 1]
+                    beta = beta[:j + 1]
+                    break
+                Q[:, j + 1] = w / b
+        m = Q.shape[1]
+        T = np.diag(alpha[:m])
+        for j in range(m - 1):
+            T[j, j + 1] = T[j + 1, j] = beta[j]
+        th, Z = np.linalg.eigh(T)                       # theta ~ 1/lambda
+        idx = np.argsort(-th)[:nmodes]                  # largest theta first
+        th = th[idx]; Z = Z[:, idx]
+        V = Q @ Z
+        lam = np.array([1.0 / t if abs(t) > 1e-300 else np.inf for t in th])
+        order = np.argsort(lam)
+        lam = lam[order]; V = V[:, order]
+        KV = np.zeros_like(V); MV = M.matmat(V)
+        for i in range(V.shape[1]):
+            KV[:, i] = _apply_K(L, V[:, i])
+        R = KV - MV * lam
+        num = np.linalg.norm(R, axis=0)
+        den = np.maximum(np.linalg.norm(KV, axis=0), 1e-300)
+        resid = float(np.max(num / den))
+        best = (lam, V)
+        if resid < tol:
+            break
+        v0 = V[:, -1] + 1e-3 * rng.standard_normal(n)   # restart richer
+    lam, V = best
+    for i in range(V.shape[1]):
+        sv = Minner(V[:, i], V[:, i])
+        if sv > 0:
+            V[:, i] /= np.sqrt(sv)
+    return lam, V, {"converged": resid < tol, "residual": resid,
+                    "sweeps": sweeps, "ncv": ncv, "method": "lanczos"}

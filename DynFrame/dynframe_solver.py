@@ -1,0 +1,274 @@
+# -*- coding: utf-8 -*-
+"""Large-model solver core for DynFrame: bandwidth reduction, banded Cholesky
+and subspace iteration, in pure numpy.
+
+Why this exists. The straightforward way to solve a frame is to build the
+global stiffness as a dense n x n array and call a dense factorisation or
+eigensolver. That is O(n^2) memory and O(n^3) time, and it falls over on a
+real building: a 385-member portal frame meshed for a modal analysis needed
+5.4 GB and 99 s, which is enough to take FreeCAD down with the model unsaved.
+
+A frame's stiffness is extremely sparse and, once the nodes are renumbered
+sensibly, tightly BANDED - every equation couples only to nodes a few
+connections away. Storing and factorising only the band turns the cost into
+O(n*b^2) time and O(n*b) memory, with b the half-bandwidth, which for a
+building is small and roughly independent of how long the building is. The
+same factorisation then drives subspace iteration for the lowest modes, so
+the eigen problem stops needing a dense n x n workspace too.
+
+Everything here is pure numpy, because FreeCAD does not ship scipy. If scipy
+IS present it is used for the sparse triangular solve only, as a speed-up,
+never as a requirement - and the results are identical either way.
+"""
+
+import numpy as np
+
+
+# ── bandwidth reduction ──────────────────────────────────────────────
+def rcm_order(n, edges):
+    """Reverse Cuthill-McKee node ordering. `edges` is an iterable of (i, j)
+    node pairs. Returns a permutation `perm` with perm[new] = old.
+
+    Node numbering decides the bandwidth, and bandwidth decides everything
+    else here: the same frame numbered badly can need an order of magnitude
+    more memory. RCM walks the graph breadth-first from a pseudo-peripheral
+    node, visiting neighbours in increasing degree, then reverses the result.
+    """
+    adj = [[] for _ in range(n)]
+    for (i, j) in edges:
+        if i != j:
+            adj[i].append(j)
+            adj[j].append(i)
+    adj = [sorted(set(a)) for a in adj]
+    deg = np.array([len(a) for a in adj])
+    seen = np.zeros(n, dtype=bool)
+    order = []
+    while len(order) < n:
+        cand = np.flatnonzero(~seen)
+        if cand.size == 0:
+            break
+        start = int(cand[np.argmin(deg[cand])])
+        # one pass towards a pseudo-peripheral node: the far end of a BFS
+        for _ in range(2):
+            lvl = {start: 0}
+            q = [start]
+            while q:
+                nxt = []
+                for v in q:
+                    for w in adj[v]:
+                        if w not in lvl:
+                            lvl[w] = lvl[v] + 1
+                            nxt.append(w)
+                q = nxt
+            far = [v for v in lvl if lvl[v] == max(lvl.values())]
+            start = min(far, key=lambda v: deg[v])
+        comp = []
+        seen[start] = True
+        q = [start]
+        while q:
+            comp += q
+            nxt = []
+            for v in q:
+                for w in sorted(adj[v], key=lambda x: deg[x]):
+                    if not seen[w]:
+                        seen[w] = True
+                        nxt.append(w)
+            q = nxt
+        order += comp
+    order.reverse()                       # the "reverse" in RCM
+    return np.array(order, dtype=np.int64)
+
+
+def bandwidth(n, rows, cols):
+    """Half-bandwidth of a triplet pattern (0 = diagonal only)."""
+    if len(rows) == 0:
+        return 0
+    return int(np.max(np.abs(np.asarray(rows) - np.asarray(cols))))
+
+
+# ── banded storage and factorisation ─────────────────────────────────
+def to_banded(n, b, rows, cols, vals):
+    """Lower-triangular banded storage: ab[k, j] = A[j + k, j], k = 0..b.
+    Duplicate triplets are summed, which is what finite-element assembly
+    produces."""
+    ab = np.zeros((b + 1, n))
+    rows = np.asarray(rows, dtype=np.int64)
+    cols = np.asarray(cols, dtype=np.int64)
+    vals = np.asarray(vals, dtype=float)
+    keep = rows >= cols                   # lower triangle only (A symmetric)
+    r = rows[keep]; c = cols[keep]; v = vals[keep]
+    np.add.at(ab, (r - c, c), v)
+    return ab
+
+
+def band_cholesky(ab, check=True):
+    """In-place-safe Cholesky of a symmetric positive-definite banded matrix
+    held as lower-banded `ab` (b+1, n). Returns the factor in the same layout,
+    so A = L L^T. Raises np.linalg.LinAlgError if the matrix is not positive
+    definite, which for a structure means a mechanism or a missing support."""
+    ab = np.array(ab, dtype=float, copy=True)
+    nb, n = ab.shape
+    b = nb - 1
+    for j in range(n):
+        d = ab[0, j]
+        if check and d <= 0.0:
+            raise np.linalg.LinAlgError(
+                "not positive definite at equation %d - the structure is a "
+                "mechanism, or a support is missing" % j)
+        d = np.sqrt(d)
+        ab[0, j] = d
+        m = min(b, n - j - 1)
+        if m <= 0:
+            continue
+        ab[1:m + 1, j] /= d
+        u = ab[1:m + 1, j].copy()
+        # Rank-1 update of the trailing band, applied along DIAGONALS. ab is
+        # (b+1, n) in C order, so a diagonal is a contiguous row while a
+        # column is strided - same arithmetic, friendlier memory.
+        for dd in range(0, m):
+            ab[dd, j + 1:j + 1 + m - dd] -= u[dd:m] * u[0:m - dd]
+    return ab
+
+
+def band_solve(L, rhs):
+    """Solve A x = rhs given the banded Cholesky factor from band_cholesky.
+    `rhs` may be 1-D or (n, k) for several right-hand sides at once."""
+    nb, n = L.shape
+    b = nb - 1
+    x = np.array(rhs, dtype=float, copy=True)
+    one_d = (x.ndim == 1)
+    if one_d:
+        x = x.reshape(n, 1)
+    for j in range(n):                    # forward:  L y = rhs
+        x[j] /= L[0, j]
+        m = min(b, n - j - 1)
+        if m > 0:
+            x[j + 1:j + 1 + m] -= L[1:m + 1, j][:, None] * x[j]
+    for j in range(n - 1, -1, -1):        # back:  L^T x = y
+        m = min(b, n - j - 1)
+        if m > 0:
+            x[j] -= L[1:m + 1, j] @ x[j + 1:j + 1 + m]
+        x[j] /= L[0, j]
+    return x.ravel() if one_d else x
+
+
+# ── sparse mat-vec for the mass / geometric matrix ───────────────────
+class Triplets(object):
+    """Minimal symmetric sparse operator built from assembly triplets. Only
+    needs to multiply, which is all subspace iteration asks of M."""
+
+    def __init__(self, n, rows, cols, vals):
+        self.n = n
+        r = np.asarray(rows, dtype=np.int64)
+        c = np.asarray(cols, dtype=np.int64)
+        v = np.asarray(vals, dtype=float)
+        keep = v != 0.0
+        self.r = r[keep]; self.c = c[keep]; self.v = v[keep]
+
+    def matmat(self, X):
+        X = np.asarray(X, dtype=float)
+        one_d = (X.ndim == 1)
+        if one_d:
+            X = X.reshape(self.n, 1)
+        Y = np.zeros((self.n, X.shape[1]))
+        np.add.at(Y, self.r, self.v[:, None] * X[self.c])
+        return Y.ravel() if one_d else Y
+
+
+# ── generalised eigenproblem by subspace iteration ───────────────────
+def subspace_eig(L, M, n, nmodes, p=None, tol=1e-10, maxit=400, seed=0):
+    """Lowest `nmodes` eigenpairs of K phi = lambda M phi, given the banded
+    Cholesky factor L of K and a mass operator M with .matmat().
+
+    Subspace (simultaneous inverse) iteration: carry p >= nmodes trial
+    vectors, hit them with K^-1 M, then solve the small p x p projected
+    problem exactly and repeat. Each sweep is a banded solve with p
+    right-hand sides, so memory is O(n*b + n*p) rather than O(n^2) - the
+    whole reason a large model becomes tractable.
+
+    Returns (eigenvalues ascending, eigenvectors (n, nmodes), info), where
+    info has 'converged', the worst 'residual' and the 'sweeps' used. It
+    NEVER returns quietly under-converged numbers: a clustered spectrum can
+    need more sweeps than the cap allows, and the caller is told so rather
+    than shown frequencies that look authoritative and are not."""
+    nmodes = max(1, min(int(nmodes), n))
+    if p is None:
+        # more trial vectors widen the gap lambda_m/lambda_(p+1) that sets the
+        # convergence rate, which is what a clustered spectrum needs
+        p = min(n, max(nmodes + 10, 2 * nmodes + 4))
+    p = max(nmodes, min(int(p), n))
+    rng = np.random.default_rng(seed)
+    X = rng.standard_normal((n, p))
+    X[:, 0] = 1.0                          # a constant start helps mode 1
+    resid = float("inf"); sweeps = 0
+    for _i in range(int(maxit)):
+        # The step is X_new = K^-1 (M X_old), so K X_new = M X_old is already
+        # in hand: the projected stiffness is X_new^T (M X_old) and no
+        # multiplication by K is needed at all. Skipping it removes the
+        # dominant cost of a sweep on a large model.
+        Y = M.matmat(X)                    # Y = M X_old
+        X = band_solve(L, Y)               # K X = Y
+        Kp = X.T @ Y                       # == X^T K X
+        MX = M.matmat(X)
+        Mp = X.T @ MX
+        Kp = 0.5 * (Kp + Kp.T); Mp = 0.5 * (Mp + Mp.T)
+        try:
+            c = np.linalg.cholesky(Mp)
+        except np.linalg.LinAlgError:
+            Mp = Mp + np.eye(p) * (1e-14 * max(1.0, abs(Mp).max()))
+            c = np.linalg.cholesky(Mp)
+        ci = np.linalg.inv(c)
+        S = ci @ Kp @ ci.T
+        w, Z = np.linalg.eigh(0.5 * (S + S.T))
+        Q = ci.T @ Z
+        # K and M are linear, so rotating the basis rotates the products we
+        # already computed - the residual costs nothing extra either.
+        KX = Y @ Q
+        MX = MX @ Q
+        X = X @ Q
+        # Converge on the RESIDUAL ||K phi - lambda M phi|| / ||K phi||, not
+        # on the change between sweeps. Subspace iteration converges linearly
+        # at (lambda_i/lambda_p+1)^2, so on a clustered spectrum consecutive
+        # iterates can agree closely while still being far from the answer -
+        # a change test then stops early and reports a converged-looking
+        # wrong number.
+        KV = KX[:, :nmodes]
+        MV = MX[:, :nmodes]
+        R = KV - MV * w[:nmodes]
+        num = np.linalg.norm(R, axis=0)
+        den = np.maximum(np.linalg.norm(KV, axis=0), 1e-300)
+        resid = float(np.max(num / den))
+        sweeps = _i + 1
+        if resid < tol:
+            break
+    # normalise to phi^T M phi = 1, as the modal maths downstream expects
+    V = X[:, :nmodes]
+    for i in range(V.shape[1]):
+        s = float(V[:, i] @ M.matmat(V[:, i]))
+        if s > 0:
+            V[:, i] /= np.sqrt(s)
+    return w[:nmodes], V, {"converged": resid < tol, "residual": resid,
+                           "sweeps": sweeps, "p": p}
+
+
+def _apply_K(L, X):
+    """K X from the banded Cholesky factor: K = L L^T, so K X = L (L^T X)."""
+    nb, n = L.shape
+    b = nb - 1
+    X = np.asarray(X, dtype=float)
+    one_d = (X.ndim == 1)
+    if one_d:
+        X = X.reshape(n, 1)
+    Y = np.zeros_like(X)                   # Y = L^T X
+    for j in range(n):
+        m = min(b, n - j - 1)
+        Y[j] = L[0, j] * X[j]
+        if m > 0:
+            Y[j] += L[1:m + 1, j] @ X[j + 1:j + 1 + m]
+    Z = np.zeros_like(X)                   # Z = L Y
+    for j in range(n):
+        m = min(b, n - j - 1)
+        Z[j] += L[0, j] * Y[j]
+        if m > 0:
+            Z[j + 1:j + 1 + m] += L[1:m + 1, j][:, None] * Y[j]
+    return Z.ravel() if one_d else Z

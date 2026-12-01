@@ -1300,6 +1300,7 @@ assert "Wood-Armer" in C._result_summary(dP), C._result_summary(dP)
 print("  extra contours: M1/M2 + Wood-Armer(4) present & listed; PlateReinforcement table OK")
 # principal-moment trajectories: angle helper + the two wire objects
 import math as _mt
+import numpy as _mt_np
 assert abs(C._principal_angle(100.,0.,0.))<1e-9                      # uniaxial Mx -> 0
 assert abs(C._principal_angle(0.,0.,50.)-_mt.pi/4)<1e-9              # pure twist -> 45
 assert abs(abs(C._principal_angle(0.,100.,0.))-_mt.pi/2)<1e-9       # My>Mx -> 90
@@ -2859,6 +2860,78 @@ print("  accuracy cost of coarsening, cantilever f1 vs exact: NSUB1 %+.3f%%, "
       "NSUB2 %+.3f%%, NSUB4 %+.3f%% - always stiff-side"
       % (_errs[1], _errs[2], _errs[4]))
 print("eigen memory guard OK")
+
+# ---------- banded solver: same answers, far less memory ----------
+# A dense eigen solve is O(n^2) memory, which is what put a 382-bar building
+# out of reach (1.4 GB). _frame_eigen renumbers by reverse Cuthill-McKee and
+# factorises only the BAND, then drives subspace iteration from it. The point
+# of this test is that the two routes agree: the saving must cost nothing in
+# the answer.
+print("\n== Banded solver equivalence (dense vs banded) ==")
+_bs_fine = []; _bs_idx = {}
+def _bsn(t):
+    if t not in _bs_idx:
+        _bs_idx[t] = len(_bs_fine); _bs_fine.append(FreeCAD.Vector(*t))
+    return _bs_idx[t]
+_bsb = {"E": 210000.0, "G": 80769.0, "A": 7260.0, "Iy": 11.08e6,
+        "Iz": 160.4e6, "J": 334000.0, "rho": 7.85e-6}
+_bs_sub = []
+# a two-bay portal frame, each member meshed into 4
+for _i in range(3):
+    _x = _i * 6000.0
+    for (_p, _q) in (((_x, 0.0, 0.0), (_x, 0.0, 6000.0)),
+                     ((_x, 12000.0, 0.0), (_x, 12000.0, 6000.0)),
+                     ((_x, 0.0, 6000.0), (_x, 6000.0, 7500.0)),
+                     ((_x, 6000.0, 7500.0), (_x, 12000.0, 6000.0))):
+        _P = _mt_np.array(_p, dtype=float); _Q = _mt_np.array(_q, dtype=float)
+        _prev = _bsn(_p)
+        for _k in range(1, 5):
+            _t = tuple(_mt_np.round(_P + (_Q - _P) * _k / 4.0, 6))
+            _cur = _bsn(_q) if _k == 4 else _bsn(_t)
+            _bs_sub.append((_prev, _cur, _bsb)); _prev = _cur
+    if _i:
+        for _lev in ((0.0, 6000.0), (12000.0, 6000.0), (6000.0, 7500.0)):
+            _p = ((_i - 1) * 6000.0, _lev[0], _lev[1])
+            _q = (_x, _lev[0], _lev[1])
+            _P = _mt_np.array(_p, dtype=float); _Q = _mt_np.array(_q, dtype=float)
+            _prev = _bsn(_p)
+            for _k in range(1, 5):
+                _t = tuple(_mt_np.round(_P + (_Q - _P) * _k / 4.0, 6))
+                _cur = _bsn(_q) if _k == 4 else _bsn(_t)
+                _bs_sub.append((_prev, _cur, _bsb)); _prev = _cur
+_bs_fixed = set()
+for _i, _v in enumerate(_bs_fine):
+    if abs(_v.z) < 1e-9:
+        for _k in range(6):
+            _bs_fixed.add(6 * _i + _k)
+_nfree = 6 * len(_bs_fine) - len(_bs_fixed)
+# force each route by moving the dense/banded threshold either side of n
+_wd, _Pd, _id = C._frame_eigen(_bs_sub, _bs_fine, _bs_fixed, 8,
+                               dense_limit=10 ** 9)
+_wb, _Pb, _ib = C._frame_eigen(_bs_sub, _bs_fine, _bs_fixed, 8,
+                               dense_limit=1)
+assert _id["method"] == "dense" and _ib["method"] == "banded", (_id, _ib)
+assert _ib["converged"], _ib
+_fd = [(_v ** 0.5) / (2 * _mt.pi) for _v in _wd]
+_fb = [(_v ** 0.5) / (2 * _mt.pi) for _v in _wb]
+_relf = max(abs(a - b) / a for a, b in zip(_fd, _fb))
+assert _relf < 1e-7, (_relf, _fd[:3], _fb[:3])
+# mode shapes must match too, up to sign (an eigenvector has no fixed sign)
+for _c in range(3):
+    _a = _Pd[:, _c]; _b2 = _Pb[:, _c]
+    _sg = 1.0 if float(_a @ _b2) >= 0 else -1.0
+    _den = max(float(abs(_a).max()), 1e-30)
+    assert float(abs(_a - _sg * _b2).max()) / _den < 1e-5, _c
+# the supported DOFs must be exactly zero in every mode, both routes
+assert float(abs(_Pd[sorted(_bs_fixed), :]).max()) == 0.0
+assert float(abs(_Pb[sorted(_bs_fixed), :]).max()) == 0.0
+# the band really is much narrower than the problem
+assert _ib["bandwidth"] < 0.25 * _ib["n"], _ib
+print("  %d bars meshed -> %d free DOF, half-bandwidth %d; dense vs banded "
+      "frequencies agree to %.1e and mode shapes to 1e-5; supports exactly "
+      "zero in both" % (len(_bs_sub) // 4, _nfree, _ib["bandwidth"], _relf))
+print("banded solver equivalence OK")
+
 
 
 

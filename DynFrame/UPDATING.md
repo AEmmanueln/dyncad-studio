@@ -1,54 +1,67 @@
 # Updating DynFrame inside FreeCAD
 
-Two ways. Use the **zip** one unless you have a reason not to — it needs a
-single HTTPS connection, so it works on networks that block GitHub's API.
-
-## 1. Zip (recommended, one connection)
-
-Paste into FreeCAD's **Python console** (View → Panels → Python console):
+Run `update_dynframe.py`. Paste the whole file into FreeCAD's **Python
+console** (View -> Panels -> Python console), or:
 
 ```python
-exec(open(r"<path to>\update_dynframe.py").read())
+exec(open(r"C:\path\to\update_dynframe.py").read())
 ```
 
-…or paste the body of `update_dynframe.py` directly. It downloads
-`codeload.github.com/.../zip/refs/heads/<branch>` once, then extracts the
-`DynFrame/` folder over your `Mod/DynFrame`. Restart FreeCAD afterwards and
-select the DynFrame workbench.
+Then restart FreeCAD and select the DynFrame workbench.
 
-## 2. Per-file via the GitHub API
+It fetches 115 plain files from `raw.githubusercontent.com`, each **retried
+and resumable**. Re-running is safe — just run it again if anything failed.
 
-The older one-liner walks `api.github.com/repos/.../contents/...`, one request
-per directory. It is fine on an open network, but **`api.github.com` is a
-different host from `github.com`**, and plenty of corporate networks allow the
-second while silently dropping the first. The symptom is:
+## If it fails
 
-```
-TimeoutError: [WinError 10060] A connection attempt failed because the
-connected party did not properly respond ...
-```
+The three failure modes, and what each one means:
 
-That is the network, not the script — switch to method 1.
+**`TimeoutError: [WinError 10060] A connection attempt failed...`**
+A *connect* timeout. The host never answered. The old updater used
+`api.github.com`, which is a **different host from `github.com`** — plenty of
+corporate networks allow the second while silently dropping the first. The
+current updater does not use the API at all.
 
-## 3. Fully manual (no network from FreeCAD at all)
+**`TimeoutError: The read operation timed out`** part-way through
+A *transfer* stall: the connection was fine, then data stopped arriving.
+Scanning / DLP proxies routinely hold or drop **.zip** downloads this way,
+which is why this updater fetches plain `.py` and `.svg` files instead of an
+archive. Each file also resumes with HTTP Range, so a stall costs seconds
+rather than the file. If a file still fails after 8 attempts the script names
+it and you can simply re-run.
 
-1. In a browser, download
-   `https://github.com/AEmmanueln/dyncad-studio/archive/refs/heads/<branch>.zip`
+**Some files listed as FAILED at the end**
+Your copy is incomplete — do not use it. Re-run the script; it refetches.
+
+## Fully manual (no network from FreeCAD)
+
+1. Download
+   `https://github.com/AEmmanueln/dyncad-studio/archive/refs/heads/claude/sleepy-ramanujan-96b3y6.zip`
+   in a browser.
 2. Unzip it.
-3. Copy the `DynFrame` folder over
-   `%APPDATA%\FreeCAD\Mod\DynFrame`
-   (the exact target is whatever `FreeCAD.getUserAppDataDir()` prints in the
-   Python console, plus `Mod\DynFrame`).
+3. Copy the inner `DynFrame` folder over `Mod\DynFrame` inside the directory
+   that `FreeCAD.getUserAppDataDir()` prints in the Python console.
 4. Restart FreeCAD.
 
-## Checking it worked
-
-In the Python console:
+## Confirming it worked
 
 ```python
-import dynframe_commands, FreeCADGui
+import FreeCADGui
 print(len([c for c in FreeCADGui.listCommands() if c.startswith("DynFrame_")]))
 ```
 
-You should see **94**. If a command is missing, you have a partial copy —
-re-run the update.
+Expect **94**. A lower number means a partial copy — re-run the update.
+
+## For maintainers
+
+`MANIFEST.txt` is the file list the updater reads, so **regenerate it whenever
+files are added or removed**:
+
+```sh
+git ls-files DynFrame | sed 's|^DynFrame/||' \
+  | grep -vE '^(tests/|MANIFEST\.txt$|\.gitignore$)' | sort > DynFrame/MANIFEST.txt
+```
+
+`tests/test_updater.py` injects two mid-transfer stalls into the largest
+module and asserts the resumed bytes match the repository copy exactly, so a
+resume cannot quietly assemble a corrupt file. It needs network access.

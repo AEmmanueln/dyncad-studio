@@ -52,6 +52,7 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
         report = ["DynFrame_CutList", "DynFrame_BOM"]
         panel = ["DynFrame_Manager", "DynFrame_ResultsViewer"]
         structure = ["DynFrame_GridGen", "DynFrame_AddBars",
+                     "DynFrame_ArcMembers", "DynFrame_BulkEdit",
                      "DynFrame_BarsFromMembers", "DynFrame_EditTables",
                      "DynFrame_BuildFromTables", "DynFrame_AddPlate"]
         loads = ["DynFrame_NewLoadCase", "DynFrame_DefineSupport",

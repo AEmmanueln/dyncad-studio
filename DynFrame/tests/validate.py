@@ -2932,6 +2932,135 @@ print("  %d bars meshed -> %d free DOF, half-bandwidth %d; dense vs banded "
       "zero in both" % (len(_bs_sub) // 4, _nfree, _ib["bandwidth"], _relf))
 print("banded solver equivalence OK")
 
+# ---------- curved (arched) members ----------
+# A real portal building often has an ARCHED roof; straight bars alone cannot
+# express it. _arc_points puts the nodes on the true circle: chord c bulged by
+# rise h lies on R = (c^2/4 + h^2)/(2h).
+print("\n== Curved (arched) members ==")
+assert abs(C._arc_radius(12000.0, 1500.0) - 12750.0) < 1e-9
+assert C._arc_radius(1000.0, 0.0) == float("inf")
+for (_p1, _p2, _rise, _lab) in (
+        ((0, 0, 0), (12000, 0, 0), 1500.0, "flat arch"),
+        ((0, 0, 0), (12000, 0, 0), 6000.0, "semicircle"),
+        ((0, 0, 0), (8000, 6000, 0), 1200.0, "skew chord"),
+        ((0, 0, 0), (5000, 5000, 5000), 800.0, "fully 3D chord"),
+        ((0, 0, 0), (0, 0, 9000), 900.0, "vertical chord")):
+    _n = 10
+    _pts = C._arc_points(Vec(*_p1), Vec(*_p2), _rise, _n)
+    _P = _mt_np.array([[q.x, q.y, q.z] for q in _pts])
+    _A = _mt_np.array(_p1, dtype=float); _B = _mt_np.array(_p2, dtype=float)
+    _c = float(_mt_np.linalg.norm(_B - _A))
+    _R = C._arc_radius(_c, _rise)
+    # endpoints land exactly on the given nodes
+    assert _mt_np.linalg.norm(_P[0] - _A) < 1e-9, _lab
+    assert _mt_np.linalg.norm(_P[-1] - _B) < 1e-9, _lab
+    # the centre recovered from three points - independent of how the engine
+    # picked its bulge direction - must be equidistant from every node
+    _n3 = _mt_np.cross(_P[5] - _P[0], _P[-1] - _P[0])
+    _n3 = _n3 / _mt_np.linalg.norm(_n3)
+    _m1 = 0.5 * (_P[0] + _P[5]); _d1 = _mt_np.cross(_n3, _P[5] - _P[0])
+    _m2 = 0.5 * (_P[5] + _P[-1]); _d2 = _mt_np.cross(_n3, _P[-1] - _P[5])
+    _t = _mt_np.linalg.solve(_mt_np.array([_d1, -_d2, _n3]).T, _m2 - _m1)
+    _ctr = _m1 + _d1 * _t[0]
+    _rad = _mt_np.linalg.norm(_P - _ctr, axis=1)
+    assert _mt_np.max(_mt_np.abs(_rad - _R)) / _R < 1e-9, (_lab, _R)
+    # mid-span rise exactly as asked, and equal sweep -> equal chords
+    assert abs(float(_mt_np.linalg.norm(_P[5] - 0.5 * (_A + _B)))
+               - abs(_rise)) / abs(_rise) < 1e-6, _lab
+    _sg = _mt_np.linalg.norm(_mt_np.diff(_P, axis=0), axis=1)
+    assert (_sg.max() - _sg.min()) / _sg.mean() < 1e-9, _lab
+# rise = 0 degenerates to the straight chord, no special case needed
+_st = C._arc_points(Vec(0, 0, 0), Vec(6000, 0, 0), 0.0, 6)
+assert abs(_st[3].x - 3000.0) < 1e-9 and abs(_st[3].z) < 1e-12
+# arc length must exceed the chord and equal R*theta
+_pl = C._arc_points(Vec(0, 0, 0), Vec(12000, 0, 0), 1500.0, 2000)
+_PL = _mt_np.array([[q.x, q.y, q.z] for q in _pl])
+_L = float(_mt_np.sum(_mt_np.linalg.norm(_mt_np.diff(_PL, axis=0), axis=1)))
+_Rr = C._arc_radius(12000.0, 1500.0)
+_th = 2.0 * _mt.asin((12000.0 / 2.0) / _Rr)
+assert abs(_L - _Rr * _th) / _L < 1e-6 and _L > 12000.0
+print("  nodes on the true circle to 1e-9 in 5 orientations (incl. vertical "
+      "and fully 3D); rise exact, segments uniform; arc length %.1f = R.theta "
+      "(chord 12000); rise 0 -> straight" % _L)
+# the command: single arc, arched truss, and a Vierendeel web
+_dA = Doc(); FreeCAD.ActiveDocument = _dA
+C._sel_vertices = lambda: [Vec(0, 0, 6000), Vec(12000, 0, 6000)]
+C.form_dialog = lambda t, f: {"rise": 1500.0, "nseg": 10,
+    "sec": "UB 356x171x57", "mat": "Steel S355",
+    "truss": "Single curved member", "depth": 1200.0,
+    "web": "Warren (alternating diagonals)", "wsec": "UB 203x133x30"}
+C.info = lambda m: None
+C.ArcMembers().Activated()
+_ab = [o for o in _dA.Objects if getattr(o, "IsBar", False)]
+assert len(_ab) == 10, len(_ab)
+_dB = Doc(); FreeCAD.ActiveDocument = _dB
+C.form_dialog = lambda t, f: {"rise": 1500.0, "nseg": 8,
+    "sec": "UB 356x171x57", "mat": "Steel S355",
+    "truss": "Arched truss (two chords)", "depth": 1200.0,
+    "web": "Warren (alternating diagonals)", "wsec": "UB 203x133x30"}
+C.ArcMembers().Activated()
+_tb = [o for o in _dB.Objects if getattr(o, "IsBar", False)]
+assert len(_tb) > 16
+# the two chords stay concentric, so the truss depth is constant
+_sep = [(Vec(_tb[i].BarStart) - Vec(_tb[i + 8].BarStart)).Length
+        for i in range(8)]
+assert abs(min(_sep) - 1200.0) < 1e-6 and abs(max(_sep) - 1200.0) < 1e-6
+_dC = Doc(); FreeCAD.ActiveDocument = _dC
+C.form_dialog = lambda t, f: {"rise": 1000.0, "nseg": 6,
+    "sec": "UB 356x171x57", "mat": "Steel S355",
+    "truss": "Arched truss (two chords)", "depth": 900.0,
+    "web": "Vierendeel (verticals only)", "wsec": "UB 203x133x30"}
+C.ArcMembers().Activated()
+assert len([o for o in _dC.Objects if getattr(o, "IsBar", False)]) == 19
+print("  command: 10-bar arc; arched truss with constant 1200 mm depth; "
+      "Vierendeel 6+6 chords + 7 verticals = 19 bars")
+print("arched members OK")
+
+# ---------- bulk find / edit ----------
+# A 385-member model cannot be edited by clicking. _member_filter is the
+# Object-Inspector half: pick members by property, then change them together.
+print("\n== Bulk find / edit members ==")
+_dF = Doc(); FreeCAD.ActiveDocument = _dF
+_mk = []
+for (_i, (_a, _b, _sec, _u)) in enumerate([
+        ((0, 0, 0), (0, 0, 6000), "UB 356x171x57", 0.9),      # column
+        ((6000, 0, 0), (6000, 0, 6000), "UB 356x171x57", 0.4),  # column
+        ((0, 0, 6000), (6000, 0, 6000), "UB 203x133x30", 1.2),  # beam high
+        ((0, 0, 0), (6000, 0, 0), "UB 203x133x30", 0.2),        # beam low
+        ((0, 0, 6000), (3000, 0, 9000), "UB 203x133x30", 0.7)]):  # rafter
+    _o = _dF.addObject("Part::Feature", "B%d" % _i)
+    _o.Shape = Shape(0, [Vec(*_a), Vec(*_b)])
+    _o.IsBar = True; _o.Section = _sec; _o.Material = "Steel S355"
+    _o.BarStart = Vec(*_a); _o.BarEnd = Vec(*_b); _o.ResUtil = _u
+    _mk.append(_o)
+assert len(C._member_filter(_mk)) == 5                      # no filter = all
+assert len(C._member_filter(_mk, orient="vertical")) == 2
+assert len(C._member_filter(_mk, orient="horizontal")) == 2
+assert len(C._member_filter(_mk, orient="inclined")) == 1
+assert len(C._member_filter(_mk, sec="UB 203")) == 3
+assert len(C._member_filter(_mk, sec="ub 203")) == 3        # case-insensitive
+assert len(C._member_filter(_mk, util_min=0.8)) == 2        # over-stressed
+assert len(C._member_filter(_mk, zmin=5000.0)) == 2         # high up
+assert len(C._member_filter(_mk, lmin=6500.0)) == 0
+# criteria combine with AND
+assert len(C._member_filter(_mk, sec="UB 203", orient="horizontal")) == 2
+assert len(C._member_filter(_mk, sec="UB 203", util_min=1.0)) == 1
+# the command upsizes just the over-stressed ones, leaving the rest alone
+C.form_dialog = lambda t, f: {"fsec": "", "fmat": "", "lmin": 0.0,
+    "lmax": 0.0, "zmin": 0.0, "zmax": 0.0, "ori": "Any", "umin": 1.0,
+    "act": "Change section", "nsec": "UB 610x229x101", "nmat": "Steel S355"}
+_gB = {}; C.info = lambda m, gg=_gB: gg.setdefault("msg", m)
+C.BulkEdit().Activated()
+assert _mk[2].Section == "UB 610x229x101", _mk[2].Section
+assert _mk[0].Section == "UB 356x171x57"       # untouched
+assert "1 of 5" in _gB["msg"], _gB["msg"][:120]
+assert "re-run Calculate" in _gB["msg"]        # stiffness changed - says so
+print("  filters by section/material/length/height/orientation/utilisation, "
+      "combining with AND; upsized only the 1 over-stressed member of 5 and "
+      "warned that Calculate must be re-run")
+print("bulk edit OK")
+
+
 
 
 

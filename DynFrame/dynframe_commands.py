@@ -4287,6 +4287,82 @@ def _pick_section(title):
     return size if ok else None
 
 
+def _arc_points(p1, p2, rise, nseg, up=None):
+    """Points along a CIRCULAR arc from p1 to p2 with the given mid-span rise
+    (sagitta), as nseg+1 points. A straight chord of length c bulged by h sits
+    on a circle of radius
+
+        R = (c^2/4 + h^2) / (2h)
+
+    whose centre lies on the perpendicular bisector, a distance R - h from the
+    chord's midpoint on the far side of the bulge. `up` is the direction the
+    arc bulges towards (default global +Z, or +Y for a vertical chord).
+    rise = 0 gives the straight chord, so a caller need not special-case it."""
+    import math
+    import numpy as np
+    A = np.array([p1.x, p1.y, p1.z], float)
+    B = np.array([p2.x, p2.y, p2.z], float)
+    ch = B - A
+    c = float(np.linalg.norm(ch))
+    nseg = max(int(nseg), 1)
+    if c < 1e-9:
+        return [FreeCAD.Vector(*A) for _ in range(nseg + 1)]
+    h = float(rise)
+    if abs(h) < 1e-9:
+        return [FreeCAD.Vector(*(A + ch * (i / float(nseg))))
+                for i in range(nseg + 1)]
+    u = ch / c
+    if up is None:
+        up = np.array([0.0, 0.0, 1.0])
+        if abs(float(u @ up)) > 0.99:          # vertical chord: bulge sideways
+            up = np.array([0.0, 1.0, 0.0])
+    else:
+        up = np.array([up.x, up.y, up.z], float)
+    # component of `up` perpendicular to the chord
+    v = up - u * float(u @ up)
+    nv = float(np.linalg.norm(v))
+    if nv < 1e-12:
+        v = np.array([0.0, 0.0, 1.0]) - u * float(u @ np.array([0.0, 0.0, 1.0]))
+        nv = float(np.linalg.norm(v))
+        if nv < 1e-12:
+            return [FreeCAD.Vector(*(A + ch * (i / float(nseg))))
+                    for i in range(nseg + 1)]
+    v = v / nv
+    sgn = 1.0 if h >= 0 else -1.0
+    h = abs(h)
+    R = (c * c / 4.0 + h * h) / (2.0 * h)
+    mid = 0.5 * (A + B)
+    centre = mid - v * (sgn * (R - h))
+    # sweep from the start point to the end point about the centre
+    a0 = A - centre
+    half = math.asin(min(1.0, (c / 2.0) / R))
+    total = 2.0 * half if h <= R else 2.0 * (math.pi - half)
+    e1 = a0 / float(np.linalg.norm(a0))
+    # rotation axis: chord x bulge, oriented so the sweep goes A -> B
+    ax = np.cross(u, v) * sgn
+    nax = float(np.linalg.norm(ax))
+    ax = ax / nax if nax > 1e-12 else np.array([0.0, 0.0, 1.0])
+    pts = []
+    for i in range(nseg + 1):
+        t = total * (i / float(nseg))
+        ct, st = math.cos(t), math.sin(t)
+        # Rodrigues rotation of e1 about ax by -t (sweep towards B)
+        e = (e1 * ct + np.cross(ax, e1) * (-st)
+             + ax * float(ax @ e1) * (1.0 - ct))
+        pts.append(FreeCAD.Vector(*(centre + e * R)))
+    pts[0] = FreeCAD.Vector(*A)
+    pts[-1] = FreeCAD.Vector(*B)
+    return pts
+
+
+def _arc_radius(chord, rise):
+    """Radius of a circular arc from its chord and mid-span rise."""
+    rise = abs(float(rise))
+    if rise < 1e-12:
+        return float("inf")
+    return (float(chord) ** 2 / 4.0 + rise * rise) / (2.0 * rise)
+
+
 def _make_bar(doc, p1, p2, section, material, grp):
     o = doc.addObject("Part::Feature", "Bar")
     o.Shape = Part.makeLine(FreeCAD.Vector(p1), FreeCAD.Vector(p2))
@@ -4313,6 +4389,285 @@ def _cell(sh, addr):
         return sh.get(addr)
     except Exception:
         return None
+
+
+def _member_filter(bars, sec=None, mat=None, lmin=None, lmax=None,
+                   zmin=None, zmax=None, orient=None, util_min=None):
+    """Select members by property - Robot's Object Inspector in one call.
+
+    sec / mat match the section or material name (case-insensitive substring,
+    so 'UB 356' catches every UB 356 size). lmin/lmax bound the member length,
+    zmin/zmax the member's mid-height, orient is 'vertical', 'horizontal' or
+    'inclined', and util_min keeps members at or above a utilisation from the
+    last code check. Every criterion given must hold."""
+    out = []
+    for o in bars:
+        try:
+            a, b = _elem_ends(o)
+        except Exception:
+            continue
+        L = (b - a).Length
+        zmid = 0.5 * (a.z + b.z)
+        if sec and str(sec).lower() not in str(_elem_section(o)).lower():
+            continue
+        if mat and str(mat).lower() not in str(_elem_material(o)).lower():
+            continue
+        if lmin is not None and L < lmin - 1e-9:
+            continue
+        if lmax is not None and L > lmax + 1e-9:
+            continue
+        if zmin is not None and zmid < zmin - 1e-9:
+            continue
+        if zmax is not None and zmid > zmax + 1e-9:
+            continue
+        if orient:
+            d = b - a
+            horiz = (d.x ** 2 + d.y ** 2) ** 0.5
+            vert = abs(d.z)
+            if L > 1e-9:
+                if orient == "vertical" and vert / L < 0.9:
+                    continue
+                if orient == "horizontal" and horiz / L < 0.9:
+                    continue
+                if orient == "inclined" and (vert / L >= 0.9
+                                             or horiz / L >= 0.9):
+                    continue
+        if util_min is not None:
+            if float(getattr(o, "ResUtil", 0.0) or 0.0) < util_min - 1e-12:
+                continue
+        out.append(o)
+    return out
+
+
+class BulkEdit:
+    """Select members by property and change them all at once - the editing
+    half of Robot's Object Inspector."""
+
+    _ORI = {"Any": None, "Vertical (columns)": "vertical",
+            "Horizontal (beams)": "horizontal", "Inclined (rafters/braces)":
+            "inclined"}
+    _ACT = ["Select only (no change)", "Change section", "Change material",
+            "Set pinned both ends", "Set rigid (clear releases)"]
+
+    def GetResources(self):
+        return {"Pixmap": _icon("bulk"), "MenuText": "Find / Edit Members",
+                "ToolTip": "Find members by section, material, length, "
+                           "height, orientation or utilisation, then change "
+                           "them ALL at once - section, material or end "
+                           "releases. The editing half of Robot's Object "
+                           "Inspector, for models too big to click through.",
+                "Accel": "A, B"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        bars = [o for o in doc.Objects if is_analysis_elem(o)]
+        if not bars:
+            info("No analysis members in the document."); return
+        secs = sorted({str(_elem_section(o)) for o in bars})
+        vals = form_dialog("Find / Edit Members (%d in the model)" % len(bars), [
+            {"key": "_i", "kind": "info", "default":
+             "Leave a filter blank to ignore it; every filter you do give "
+             "must hold. Sections and materials match on a substring, so "
+             "'UB 356' catches every UB 356 size. Utilisation comes from the "
+             "last Steel Code Check, so you can pick out, say, every "
+             "over-stressed rafter and upsize it in one go.\n\nSections "
+             "present: %s" % (", ".join(secs[:8])
+                              + (" ..." if len(secs) > 8 else ""))},
+            {"key": "fsec", "label": "Section contains", "kind": "text",
+             "default": ""},
+            {"key": "fmat", "label": "Material contains", "kind": "text",
+             "default": ""},
+            {"key": "lmin", "label": "Min length (mm, 0 = any)",
+             "kind": "float", "default": 0.0},
+            {"key": "lmax", "label": "Max length (mm, 0 = any)",
+             "kind": "float", "default": 0.0},
+            {"key": "zmin", "label": "Min mid-height z (mm, 0 = any)",
+             "kind": "float", "default": 0.0},
+            {"key": "zmax", "label": "Max mid-height z (mm, 0 = any)",
+             "kind": "float", "default": 0.0},
+            {"key": "ori", "label": "Orientation", "kind": "combo",
+             "options": list(self._ORI.keys()), "default": "Any"},
+            {"key": "umin", "label": "Min utilisation (0 = any)",
+             "kind": "float", "default": 0.0},
+            {"key": "act", "label": "Then", "kind": "combo",
+             "options": self._ACT, "default": "Select only (no change)"},
+            {"key": "nsec", "label": "New section", "kind": "section",
+             "default": secs[0] if secs else "UB 356x171x57"},
+            {"key": "nmat", "label": "New material", "kind": "combo",
+             "options": list(MATERIALS.keys()), "default": DEFAULT_MAT},
+        ])
+        if not vals:
+            return
+        def _n(k):
+            v = float(vals.get(k, 0.0) or 0.0)
+            return None if abs(v) < 1e-12 else v
+        hits = _member_filter(
+            bars, sec=(vals.get("fsec") or None), mat=(vals.get("fmat") or None),
+            lmin=_n("lmin"), lmax=_n("lmax"), zmin=_n("zmin"), zmax=_n("zmax"),
+            orient=self._ORI.get(vals.get("ori"), None), util_min=_n("umin"))
+        if not hits:
+            info("No members matched those filters (of %d in the model). "
+                 "Loosen a filter and try again." % len(bars))
+            return
+        act = str(vals.get("act", ""))
+        changed = 0
+        if act != self._ACT[0]:
+            doc.openTransaction("DynFrame: bulk edit")
+            for o in hits:
+                try:
+                    if act == "Change section":
+                        o.Section = vals["nsec"]
+                    elif act == "Change material":
+                        o.Material = vals["nmat"]
+                    elif act.startswith("Set pinned"):
+                        _set(o, "App::PropertyString", "RelI", "000011")
+                        _set(o, "App::PropertyString", "RelJ", "000011")
+                    elif act.startswith("Set rigid"):
+                        _set(o, "App::PropertyString", "RelI", "000000")
+                        _set(o, "App::PropertyString", "RelJ", "000000")
+                    changed += 1
+                except Exception:
+                    pass
+            doc.commitTransaction(); doc.recompute()
+        try:
+            import FreeCADGui
+            FreeCADGui.Selection.clearSelection()
+            for o in hits:
+                FreeCADGui.Selection.addSelection(o)
+        except Exception:
+            pass
+        tot = sum((_elem_ends(o)[1] - _elem_ends(o)[0]).Length for o in hits)
+        info("%d of %d member(s) matched%s.\n\n"
+             "Total length %.2f m. They are now selected in the 3D view, so "
+             "the next command acts on just these.%s"
+             % (len(hits), len(bars),
+                (" and were changed (%s)" % act.lower()) if changed else "",
+                tot / 1000.0,
+                "\n\nSection or material changes alter the stiffness - "
+                "re-run Calculate before trusting any result."
+                if changed else ""))
+
+
+class ArcMembers:
+    """Curved (arched) members: a circular arc of bars between two points,
+    optionally as a full arched truss with two chords and a web."""
+
+    _WEB = ["Warren (alternating diagonals)", "Pratt (verticals + diagonals)",
+            "Vierendeel (verticals only)", "No web (chords only)"]
+
+    def GetResources(self):
+        return {"Pixmap": _icon("arc"), "MenuText": "Arc / Curved Members",
+                "ToolTip": "Build a CIRCULAR ARC of bars between two node "
+                           "vertices - an arched rafter, a curved chord, a "
+                           "bowstring. Give the mid-span rise and the number "
+                           "of segments and DynFrame places the nodes exactly "
+                           "on the arc. Optionally generates the whole arched "
+                           "TRUSS: an offset second chord plus a Warren, "
+                           "Pratt or Vierendeel web.", "Accel": "A, R"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        pts = _sel_vertices()
+        if len(pts) != 2:
+            info("Select exactly TWO node vertices in the 3D view - the two "
+                 "ends of the arc (its springing points) - then run this "
+                 "again.")
+            return
+        p1, p2 = pts[0], pts[1]
+        chord = (p2 - p1).Length
+        fams = sorted(profiles.families().keys())
+        vals = form_dialog("Arc / Curved Members", [
+            {"key": "_i", "kind": "info", "default":
+             "A circular arc between the two selected nodes. The rise is "
+             "measured at mid-span, perpendicular to the chord (%.0f mm "
+             "long); the radius follows from it. More segments follow the "
+             "curve more closely - the bars are straight between nodes, so "
+             "the arc is approximated by a polygon, and 8 to 16 segments is "
+             "usually plenty for analysis." % chord},
+            {"key": "rise", "label": "Mid-span rise (mm, - to bulge the "
+             "other way)", "kind": "float", "default": round(chord / 8.0, 1)},
+            {"key": "nseg", "label": "Segments along the arc", "kind": "int",
+             "default": 10},
+            {"key": "sec", "label": "Chord section", "kind": "section",
+             "default": "UB 356x171x57"},
+            {"key": "mat", "label": "Material", "kind": "combo",
+             "options": list(MATERIALS.keys()), "default": "Steel S355"},
+            {"key": "truss", "label": "Build", "kind": "combo",
+             "options": ["Single curved member", "Arched truss (two chords)"],
+             "default": "Single curved member"},
+            {"key": "depth", "label": "Truss depth (mm, inner chord offset)",
+             "kind": "float", "default": 1200.0},
+            {"key": "web", "label": "Web pattern", "kind": "combo",
+             "options": self._WEB, "default": self._WEB[0]},
+            {"key": "wsec", "label": "Web / inner chord section",
+             "kind": "section", "default": "UB 203x133x30"},
+        ])
+        if not vals:
+            return
+        nseg = max(int(vals["nseg"]), 1)
+        rise = float(vals["rise"])
+        outer = _arc_points(p1, p2, rise, nseg)
+        R = _arc_radius(chord, rise)
+        grp = _grp(doc, STR_GROUP)
+        doc.openTransaction("DynFrame: arc members")
+        made = []
+        for i in range(nseg):
+            made.append(_make_bar(doc, outer[i], outer[i + 1], vals["sec"],
+                                  vals["mat"], grp))
+        nweb = 0
+        if str(vals["truss"]).startswith("Arched"):
+            d = abs(float(vals["depth"]))
+            # the inner chord is the same arc pulled towards the centre, so
+            # the two chords stay concentric and the depth is constant
+            inner_rise = rise - (d if rise >= 0 else -d)
+            p1i = p1 + vscale(unit(outer[1] - outer[0]), 0.0)
+            # offset the springing points perpendicular to the chord too
+            nrm = outer[nseg // 2] - (p1 + vscale(p2 - p1, 0.5))
+            nrm = unit(nrm) if nrm.Length > 1e-9 else FreeCAD.Vector(0, 0, 1)
+            a1 = p1 - vscale(nrm, d); a2 = p2 - vscale(nrm, d)
+            inner = _arc_points(a1, a2, rise, nseg)
+            for i in range(nseg):
+                made.append(_make_bar(doc, inner[i], inner[i + 1],
+                                      vals["wsec"], vals["mat"], grp))
+            wk = str(vals["web"])
+            for i in range(nseg + 1):
+                vert = (wk.startswith("Pratt") or wk.startswith("Vierendeel")
+                        or i in (0, nseg))
+                if vert:
+                    made.append(_make_bar(doc, outer[i], inner[i],
+                                          vals["wsec"], vals["mat"], grp))
+                    nweb += 1
+            if wk.startswith("Warren"):
+                for i in range(nseg):
+                    a = outer[i] if i % 2 == 0 else inner[i]
+                    b = inner[i + 1] if i % 2 == 0 else outer[i + 1]
+                    made.append(_make_bar(doc, a, b, vals["wsec"],
+                                          vals["mat"], grp))
+                    nweb += 1
+            elif wk.startswith("Pratt"):
+                for i in range(nseg):
+                    made.append(_make_bar(doc, outer[i], inner[i + 1],
+                                          vals["wsec"], vals["mat"], grp))
+                    nweb += 1
+        doc.commitTransaction(); doc.recompute()
+        info("Arc built: %d bar(s).\n\n"
+             "Chord %.0f mm, rise %.0f mm -> radius %.0f mm (%.2f m), %d "
+             "segment(s).%s\n\n"
+             "The bars are straight between nodes, so the arc is a polygon "
+             "through exact arc points - the nodes lie on the true circle. "
+             "Add supports at the springings and loads as usual, then "
+             "Calculate."
+             % (len(made), chord, rise, R, R / 1000.0, nseg,
+                ("\n\nArched truss: two concentric chords %.0f mm apart "
+                 "with a %s web (%d web member(s))."
+                 % (abs(float(vals["depth"])), str(vals["web"]).split(" ")[0],
+                    nweb)) if nweb else ""))
 
 
 class AddBars:
@@ -17944,6 +18299,8 @@ _add("DynFrame_BOM", BOM)
 _add("DynFrame_Manager", Manager)
 _add("DynFrame_GridGen", GridGen)
 _add("DynFrame_AddBars", AddBars)
+_add("DynFrame_ArcMembers", ArcMembers)
+_add("DynFrame_BulkEdit", BulkEdit)
 _add("DynFrame_BarsFromMembers", BarsFromMembers)
 _add("DynFrame_EditTables", EditTables)
 _add("DynFrame_BuildFromTables", BuildFromTables)

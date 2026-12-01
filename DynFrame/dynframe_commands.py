@@ -15164,6 +15164,35 @@ class Envelope:
              % (len(combos), worst, wn))
 
 
+def _condense_fef(el, fef):
+    """Condense a member's fixed-end force vector the same way its stiffness
+    was condensed, so that a released end applies NO action at the released
+    DOF. Condensing the stiffness but not the load is a silent error: the
+    element is correctly soft, yet a spurious moment is still injected at the
+    pin. With A = (k_cc + S)^-1 the condensed load is
+
+        F_r = fef_r - k_rc A fef_c        F_c = S A fef_c
+
+    which is zero at a full release (S = 0) and the raw value when rigid.
+    Condensation is linear in fef, so several loads on one member may be
+    summed before or after. k_rc = k_cr^T because the local stiffness is
+    symmetric."""
+    ri = el.get("rel_info")
+    if ri is None:
+        return fef
+    import numpy as np
+    r_, c_, A_, kcr_, _fc0, Svec_ = ri
+    out = np.zeros(12)
+    Afc = A_ @ fef[c_]
+    fr = fef[r_] - kcr_.T @ Afc
+    fc = Svec_ * Afc
+    for i, d in enumerate(r_):
+        out[d] = fr[i]
+    for i, d in enumerate(c_):
+        out[d] = fc[i]
+    return out
+
+
 def _frame_stiffness(doc):
     """Assemble the bare frame (bars only - no loads) into its global stiffness
     K plus the element data and fixed-DOF set, for repeated solves at many load
@@ -15536,8 +15565,8 @@ class MovingLoad:
                 el, a = station_arc(arc)
                 Pl = el["T"][0:3, 0:3] @ Pvec
                 plt = (float(Pl[0]), float(Pl[1]), float(Pl[2]), a)
-                F[el["dofs"]] += el["T"].T @ _fef_point_local(plt[0], plt[1], plt[2],
-                                                              el["L"], a)
+                F[el["dofs"]] += el["T"].T @ _condense_fef(
+                    el, _fef_point_local(plt[0], plt[1], plt[2], el["L"], a))
                 member_pts.setdefault(id(el), []).append(plt)
             if not member_pts:                     # no axle on the lane yet
                 continue

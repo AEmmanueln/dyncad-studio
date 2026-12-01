@@ -92,6 +92,14 @@ separate check, not yet folded into the member utilisation.
   15 557 kN·m/rad, every coefficient to 1 part in 10⁵, with the 5.2.2.5
   classification and its braced/unbraced limits); EN 1990 combinations exact;
   SLS deflection.
+- **Moving load with releases / springs** — a two-span girder gives the
+  classic continuous envelope (0.203 PL); releasing the internal connection
+  takes the released span to exactly PL/4 with **zero moment at both its
+  ends**, and softening the centre support on a spring walks the girder
+  monotonically to a single 2L simply supported span, reaching 99.2 % of its
+  PL/4 at k = 0.05 N/mm against the beam's own 46.7 N/mm centre stiffness.
+  (Before this, the live-load model ignored releases and springs entirely, so
+  all of these gave the identical continuous answer.)
 - **Plastic N–M interaction (6.2.9.1)** — a = 0.38402 and the web resistance
   to the hand calc; no reduction below the 6.2.9.1(4) thresholds; past them
   M_N,y/M_pl = 0.51733 and M_N,z/M_pl = 0.89670 at n = 0.582, both the code

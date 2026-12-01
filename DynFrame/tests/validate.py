@@ -1638,32 +1638,43 @@ _stm = _dr.getObject("AnalysisState")
 _smp = _jsm.loads(_stm.StSamp)
 _sp2 = [x for x in _smp if len(x.get("Mz", [])) > 0][-1]["Mz"]
 assert abs(_sp2[0]) < 0.02 * _ss, _sp2[0]
-# a spring support also reaches the model now: a very soft vertical spring
-# under the centre support must behave close to a single 2L simply supported
-# span, i.e. far softer than the continuous case
-_ds = Doc(); FreeCAD.ActiveDocument = _ds
-_bs = []
-for (k, x0) in ((0, 0.0), (1, _Lsp)):
-    b = _ds.addObject("Part::Feature", "Ss%d" % k)
-    b.Shape = Shape(0, [Vec(x0, 0, 0), Vec(x0 + _Lsp, 0, 0)])
-    b.IsBar = True; b.Section = "IPE 200"; b.Material = "Steel S235"
-    b.BarStart = Vec(x0, 0, 0); b.BarEnd = Vec(x0 + _Lsp, 0, 0)
-    _bs.append(b)
-for (x, m) in ((0.0, "111101"), (2 * _Lsp, "011101")):
-    sp = _ds.addObject("Part::Feature", "Sg%d" % int(x))
-    sp.Restrain = m; sp.AtNode = Vec(x, 0, 0)
-_sg = _ds.addObject("Part::Feature", "Spr")
-_sg.Springs = _jsm.dumps([1e9, 1e9, 50.0, 0.0, 0.0, 0.0])   # soft in Z
-_sg.AtNode = Vec(_Lsp, 0, 0)
-C.selected_elems = lambda bb=_bs: bb
-C.form_dialog = lambda title, fields: {"P": _Pm2, "dir": "-Z (gravity)",
-    "naxle": 1, "spacing": 1500.0, "nsta": 25}
-C.info = lambda m: None
-C.MovingLoad().Activated()
-_msp = max(getattr(b, "ResMz", 0.0) for b in _bs)
-print("  soft spring under the centre support -> max|Mz| = %.0f "
-      "(continuous %.0f, so the spring is felt)" % (_msp, _mc))
-assert _msp > 1.5 * _mc, (_msp, _mc)
+# Elastic spring supports reach the model too. Softening the centre support
+# must walk the girder from 2-span continuous towards a SINGLE 2L simply
+# supported span (PL/4 over 2L), which is a real closed-form limit rather
+# than an arbitrary threshold. The beam's own centre stiffness is
+# 48EI/L^3 = 46.7 N/mm, so k must be well below that to be felt.
+_ss2L = _Pm2 * 2.0 * _Lsp / 4.0
+def _spring_case(kz, nsta=49):
+    d = Doc(); FreeCAD.ActiveDocument = d
+    bb = []
+    for (k, x0) in ((0, 0.0), (1, _Lsp)):
+        b = d.addObject("Part::Feature", "Ss%d" % k)
+        b.Shape = Shape(0, [Vec(x0, 0, 0), Vec(x0 + _Lsp, 0, 0)])
+        b.IsBar = True; b.Section = "IPE 200"; b.Material = "Steel S235"
+        b.BarStart = Vec(x0, 0, 0); b.BarEnd = Vec(x0 + _Lsp, 0, 0)
+        bb.append(b)
+    for (x, m) in ((0.0, "111101"), (2 * _Lsp, "011101")):
+        sp = d.addObject("Part::Feature", "Sg%d" % int(x))
+        sp.Restrain = m; sp.AtNode = Vec(x, 0, 0)
+    sg = d.addObject("Part::Feature", "Spr")
+    sg.Springs = _jsm.dumps([1e9, 1e9, kz, 0.0, 0.0, 0.0])
+    sg.AtNode = Vec(_Lsp, 0, 0)
+    C.selected_elems = lambda q=bb: q
+    C.form_dialog = lambda title, fields: {"P": _Pm2, "dir": "-Z (gravity)",
+        "naxle": 1, "spacing": 1500.0, "nsta": nsta}
+    C.info = lambda m: None
+    C.MovingLoad().Activated()
+    return max(getattr(b, "ResMz", 0.0) for b in bb)
+_mk = [_spring_case(k) for k in (50.0, 5.0, 0.5, 0.05)]
+# monotonically softer, and converging on the single-span limit
+for _x, _y in zip(_mk, _mk[1:]):
+    assert _y > _x, (_mk,)
+assert _mk[-1] / _ss2L > 0.98, _mk[-1] / _ss2L
+assert _mk[0] > 1.05 * _mc, (_mk[0], _mc)       # already felt at k = 50
+print("  centre support on a spring: max|Mz| walks %s -> 2L single span "
+      "(%.0f), reaching %.1f%% of it at k=0.05 N/mm"
+      % (" -> ".join("%.0f" % v for v in _mk), _ss2L,
+         100.0 * _mk[-1] / _ss2L))
 print("moving load with releases / springs OK")
 
 

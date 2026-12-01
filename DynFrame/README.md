@@ -603,6 +603,12 @@ spreadsheets at the root.
   end-to-end chord**, so a rigid-body translation or rotation correctly reads
   as zero; results and a pass/fail per member go to the `Deflections` table
   (run it on an SLS combination).
+- **Moving loads honour releases and springs** — the live-load carrier model
+  shares the main solver's condensation, so a pinned truss is not analysed as
+  a rigid frame and elastic spring supports are felt. (Validated against
+  closed forms: a released span reaches exactly PL/4 with zero end moments,
+  and a softening centre support walks a two-span girder onto a single 2L
+  simply supported span.)
 - **Semi-rigid (elastic) member end releases** — a real bolted joint is
   neither pinned nor fixed, and **Member Releases** now lets you give a member
   end a **rotational spring stiffness S** instead of a plain release

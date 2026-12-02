@@ -6341,6 +6341,145 @@ class MemberType:
         info("Set '%s' on %d bar(s). Re-run Calculate to apply." % (beh, len(elems)))
 
 
+class _Stiff(object):
+    """Global stiffness held as assembly TRIPLETS, solved dense or banded.
+
+    The static solve used to build a dense ndof x ndof array. That is
+    O(n^2) memory - 1.7 GB of stiffness alone at 15000 DOF, and about 3 GB
+    peak - so a model of a few thousand members was the practical ceiling.
+    A frame's stiffness is tightly banded once the nodes are renumbered, so
+    keeping the triplets and banding them instead makes the memory linear.
+
+    Small models still go dense: identical arithmetic, and below the
+    crossover the dense path is simpler and no slower. The object behaves
+    the same either way, so the caller does not branch.
+
+    Entries are only ever APPENDED, including the negative ones that remove
+    a member during the tension-only active-set iteration. Nothing is
+    mutated in place, so a solve can always rebuild exactly the matrix the
+    caller has described."""
+
+    def __init__(self, ndof, dense_limit=1500):
+        import numpy as np
+        self.ndof = int(ndof)
+        self.dense_limit = int(dense_limit)
+        self._r = []; self._c = []; self._v = []
+        self._np = np
+
+    def add_block(self, dofs, mat, sign=1.0):
+        """Accumulate a dense element block over the given global DOFs."""
+        nd = len(dofs)
+        for i in range(nd):
+            di = dofs[i]
+            row = mat[i]
+            for j in range(nd):
+                x = row[j]
+                if x:
+                    self._r.append(di); self._c.append(dofs[j])
+                    self._v.append(sign * x)
+
+    def add_diag(self, dof, val):
+        if val:
+            self._r.append(int(dof)); self._c.append(int(dof))
+            self._v.append(float(val))
+
+    def add_entry(self, i, j, val):
+        if val:
+            self._r.append(int(i)); self._c.append(int(j))
+            self._v.append(float(val))
+
+    def matvec(self, x):
+        """K @ x from the triplets - reactions, without forming K."""
+        np = self._np
+        out = np.zeros(self.ndof)
+        if self._r:
+            np.add.at(out, np.asarray(self._r, dtype=np.int64),
+                      np.asarray(self._v, dtype=float)
+                      * np.asarray(x, dtype=float)[
+                          np.asarray(self._c, dtype=np.int64)])
+        return out
+
+    def clone(self):
+        out = _Stiff(self.ndof, self.dense_limit)
+        out._r = list(self._r); out._c = list(self._c); out._v = list(self._v)
+        return out
+
+    def dense(self):
+        """The full dense matrix - for small models and for anything that
+        genuinely needs random access."""
+        np = self._np
+        K = np.zeros((self.ndof, self.ndof))
+        if self._r:
+            np.add.at(K, (np.asarray(self._r, dtype=np.int64),
+                          np.asarray(self._c, dtype=np.int64)),
+                      np.asarray(self._v, dtype=float))
+        return K
+
+    def cols_times(self, rows, cols, vec):
+        """K[rows, cols] @ vec, straight from the triplets - used to shift
+        the right-hand side for prescribed settlement without ever forming
+        that off-diagonal block."""
+        np = self._np
+        out = np.zeros(len(rows))
+        if not self._r:
+            return out
+        ri = {d: i for i, d in enumerate(rows)}
+        ci = {d: i for i, d in enumerate(cols)}
+        R = np.asarray(self._r, dtype=np.int64)
+        Cc = np.asarray(self._c, dtype=np.int64)
+        V = np.asarray(self._v, dtype=float)
+        for k in range(len(V)):
+            a = ri.get(int(R[k]))
+            if a is None:
+                continue
+            b = ci.get(int(Cc[k]))
+            if b is None:
+                continue
+            out[a] += V[k] * vec[b]
+        return out
+
+    def solve_free(self, rhs, free):
+        """Solve K[free, free] x = rhs. Banded above the crossover."""
+        np = self._np
+        n = len(free)
+        if n <= self.dense_limit:
+            K = self.dense()
+            return np.linalg.solve(K[np.ix_(free, free)], rhs)
+        import dynframe_solver as _S
+        pos = -np.ones(self.ndof, dtype=np.int64)
+        pos[np.asarray(free, dtype=np.int64)] = np.arange(n)
+        R = np.asarray(self._r, dtype=np.int64)
+        Cc = np.asarray(self._c, dtype=np.int64)
+        V = np.asarray(self._v, dtype=float)
+        keep = (pos[R] >= 0) & (pos[Cc] >= 0)
+        rr = pos[R[keep]]; cc = pos[Cc[keep]]; vv = V[keep]
+        # renumber for a narrow band: the node graph comes from the pattern
+        nn = (self.ndof + 5) // 6
+        edges = set()
+        for a, b in zip(R[keep], Cc[keep]):
+            na = int(a) // 6; nb = int(b) // 6
+            if na != nb:
+                edges.add((na, nb) if na < nb else (nb, na))
+        perm = _S.rcm_order(nn, list(edges))
+        newpos = -np.ones(self.ndof, dtype=np.int64)
+        k = 0
+        for ni in range(nn):
+            old = int(perm[ni])
+            for d in range(6 * old, min(6 * old + 6, self.ndof)):
+                if pos[d] >= 0:
+                    newpos[d] = k; k += 1
+        rr2 = newpos[R[keep]]; cc2 = newpos[Cc[keep]]
+        bw = _S.bandwidth(n, rr2, cc2)
+        L = _S.band_cholesky(_S.to_banded(n, bw, rr2, cc2, vv))
+        b2 = np.zeros(n)
+        fa = np.asarray(free, dtype=np.int64)
+        b2[newpos[fa]] = rhs
+        x2 = _S.band_solve(L, b2)
+        out = np.zeros(n)
+        out[:] = x2[newpos[fa]]
+        return out
+
+
 class RunAnalysis:
     def GetResources(self):
         return {"Pixmap": _icon("calculate"), "MenuText": "Calculate",
@@ -6495,7 +6634,7 @@ class RunAnalysis:
                     0, 0, -el["A"] * el["rho"] * GRAV * sw_factor)
 
         ndof = 6 * len(nodes)
-        K = np.zeros((ndof, ndof)); F = np.zeros(ndof)
+        K = _Stiff(ndof); F = np.zeros(ndof)
         for el in elems:
             T, L = _beam_T(nodes[el["n1"]], nodes[el["n2"]])
             el["T"] = T; el["L"] = L
@@ -6533,7 +6672,7 @@ class RunAnalysis:
                                                _bar_springs(el["o"]))
             Kctr = T.T @ kc @ T; Fctr = T.T @ fc
             el["Kctr"] = Kctr; el["Fctr"] = Fctr   # for the tension-only active set
-            K[np.ix_(dofs, dofs)] += Kctr
+            K.add_block(dofs, Kctr)
             F[dofs] += Fctr
         # plate/shell stiffness (flat CST + DKT shell, 6 dof/node)
         for sh in shells:
@@ -6542,7 +6681,7 @@ class RunAnalysis:
                 dofs = []
                 for n in ni:
                     dofs += [6 * n + i for i in range(6)]
-                K[np.ix_(dofs, dofs)] += Ke
+                K.add_block(dofs, Ke)
         # plates on an elastic (Winkler) foundation: the modulus of subgrade
         # reaction k (N/mm^3) acts along the plate normal; each triangle adds
         # k*Area/3 * (n x n^T) to its nodes' translational stiffness - soil
@@ -6558,11 +6697,12 @@ class RunAnalysis:
                 for n in ni:
                     for a in range(3):
                         for b2 in range(3):
-                            K[6 * n + a, 6 * n + b2] += ks * nv[a] * nv[b2]
+                            K.add_entry(6 * n + a, 6 * n + b2,
+                                        ks * nv[a] * nv[b2])
         # elastic (spring) supports: add stiffness to the node DOFs
         for (i, sp) in springs:
             for k in range(min(6, len(sp))):
-                K[6 * i + k, 6 * i + k] += float(sp[k])
+                K.add_diag(6 * i + k, float(sp[k]))
         for o in doc.Objects:
             if getattr(o, "LoadType", None) == "Nodal":
                 f = factors.get(getattr(o, "LoadCase", ""), 0.0)
@@ -6630,8 +6770,8 @@ class RunAnalysis:
                 uu[fx] = upf
             rhs = Fvec[free].copy()
             if fx and np.any(upf):      # settlement: move the RHS by K_fp u_p
-                rhs = rhs - Kmat[np.ix_(free, fx)] @ upf
-            uu[free] = np.linalg.solve(Kmat[np.ix_(free, free)], rhs)
+                rhs = rhs - Kmat.cols_times(free, fx, upf)
+            uu[free] = Kmat.solve_free(rhs, free)
             return uu
 
         try:
@@ -6666,7 +6806,7 @@ class RunAnalysis:
                         el["active"] = want; changed = True
                         sgn = -1.0 if want else 1.0    # re-add (+) or remove (-)
                         dofs = el["dofs"]
-                        K[np.ix_(dofs, dofs)] -= sgn * el["Kctr"]
+                        K.add_block(dofs, el["Kctr"], sign=-sgn)
                         F[dofs] -= sgn * el["Fctr"]
                 if not changed:
                     break
@@ -6678,7 +6818,7 @@ class RunAnalysis:
                     for el in cond:
                         if not el["active"]:
                             dofs = el["dofs"]
-                            K[np.ix_(dofs, dofs)] += el["Kctr"]
+                            K.add_block(dofs, el["Kctr"])
                             F[dofs] += el["Fctr"]; el["active"] = True
                     u = _solve(K)
                     break
@@ -6693,16 +6833,16 @@ class RunAnalysis:
             # amplification matches 1/(1-P/Pcr)).
             conv = False
             for _it in range(12):
-                Kg = np.zeros((ndof, ndof))
+                Ktot = K.clone()
                 for el in elems:
                     if not el.get("active", True):   # dropped tension/compr member
                         continue
                     dl = el["T"] @ u[el["dofs"]]
                     fe = el["kl"] @ dl - el["fef"]
                     N = -fe[0]
-                    Kg[np.ix_(el["dofs"], el["dofs"])] += \
-                        el["T"].T @ _beam_kg_local(N, el["L"]) @ el["T"]
-                Ktot = K + Kg
+                    Ktot.add_block(el["dofs"],
+                                   el["T"].T @ _beam_kg_local(N, el["L"])
+                                   @ el["T"])
                 try:
                     un = _solve(Ktot)
                 except Exception:
@@ -6719,7 +6859,7 @@ class RunAnalysis:
             po_note = ("  [2nd order, %s]"
                        % ("converged" if conv else "max iterations"))
         run_name = run_name + po_note + nl_note
-        Rreac = Ktot @ u - F
+        Rreac = Ktot.matvec(u) - F
         msize = _model_size(list(objs) + shell_objs)
         maxd = max((u[6 * i] ** 2 + u[6 * i + 1] ** 2 + u[6 * i + 2] ** 2) ** 0.5
                    for i in range(len(nodes)))

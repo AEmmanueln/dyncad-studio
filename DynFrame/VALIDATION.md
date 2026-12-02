@@ -183,6 +183,13 @@ the length and the cost becomes near-linear:
 | 697 | 4.7 GB | 28 s, 131 MB |
 | 1397 | 18.9 GB | 153 s, 212 MB |
 
+- The **static** solve keeps assembly triplets rather than a dense n×n
+  array and bands them above a crossover, taking a 3497-bar frame from
+  3071 MB to **166 MB** (and 15.9 s to 5.3 s). Dense and banded agree to
+  1e-8 on the solve, 1e-9 on the settlement block and on K·x; a negative
+  append (how the tension-only iteration removes a member) subtracts
+  exactly; a clone (the P-Δ geometric stiffness) leaves its parent alone;
+  and a full RunAnalysis cantilever gives 42.85700 mm either way.
 - **Equivalence is tested, not assumed**: the same model through both routes
   agrees to 9.4e-12 on frequencies and 1e-5 on mode shapes, with supported
   DOFs exactly zero in both. Banded buckling matches dense to 1.1e-12.

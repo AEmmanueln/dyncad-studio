@@ -3081,6 +3081,94 @@ print("  _frame_buckling: dense %.4f vs banded %.4f (%.1e apart), supports "
       % (_lbd[0], _lbb[0], abs(_lbb[0] - _lbd[0]) / _lbd[0]))
 print("banded buckling OK")
 
+# ---------- static solve: triplet accumulator, dense == banded ----------
+# The static solve used to build a dense ndof x ndof stiffness: 1.7 GB of
+# matrix alone at 15000 DOF and about 3 GB peak, so a few thousand members
+# was the ceiling. _Stiff keeps assembly TRIPLETS and bands them above a
+# crossover, which took a 3497-bar frame from 3071 MB to 166 MB. The saving
+# is only worth having if the answer is identical.
+print("\n== Static solve: _Stiff accumulator (dense vs banded) ==")
+_arng = _mt_np.random.default_rng(11)
+def _mkacc(nnode, limit):
+    _nd = 6 * nnode
+    _A = C._Stiff(_nd, dense_limit=limit)
+    _Kr = _mt_np.zeros((_nd, _nd))
+    for _e in range(nnode - 1):
+        _df = [6 * _e + i for i in range(6)] + [6 * (_e + 1) + i
+                                                for i in range(6)]
+        _m = _arng.standard_normal((12, 12))
+        _m = _m @ _m.T + _mt_np.eye(12) * 20.0
+        _A.add_block(_df, _m)
+        _Kr[_mt_np.ix_(_df, _df)] += _m
+    for _d in range(_nd):
+        _v = _arng.uniform(1.0, 5.0)
+        _A.add_diag(_d, _v); _Kr[_d, _d] += _v
+    return _A, _Kr, _nd
+for (_nn, _lim, _lab) in ((12, 10 ** 9, "dense"), (12, 1, "banded"),
+                          (60, 10 ** 9, "dense"), (60, 1, "banded"),
+                          (250, 1, "banded")):
+    _A, _Kr, _nd = _mkacc(_nn, _lim)
+    _fixed = set(range(6))
+    _free = [d for d in range(_nd) if d not in _fixed]
+    _rhs = _arng.standard_normal(len(_free))
+    _x = _A.solve_free(_rhs, _free)
+    _xd = _mt_np.linalg.solve(_Kr[_mt_np.ix_(_free, _free)], _rhs)
+    assert (_mt_np.max(_mt_np.abs(_x - _xd))
+            / max(float(_mt_np.max(_mt_np.abs(_xd))), 1e-30)) < 1e-8, _lab
+    # the settlement term must come out of the triplets, never a dense block
+    _fx = sorted(_fixed); _up = _arng.standard_normal(len(_fx))
+    assert _mt_np.max(_mt_np.abs(
+        _A.cols_times(_free, _fx, _up)
+        - _Kr[_mt_np.ix_(_free, _fx)] @ _up)) < 1e-9, _lab
+    # and K @ x, used for the reactions
+    _xx = _arng.standard_normal(_nd)
+    assert _mt_np.max(_mt_np.abs(_A.matvec(_xx) - _Kr @ _xx)) < 1e-9, _lab
+# a NEGATIVE append is how the tension-only iteration removes a member - it
+# must behave exactly like subtracting the block
+_A, _Kr, _nd = _mkacc(20, 1)
+_df = list(range(6, 18)); _m = _mt_np.eye(12) * 3.0
+_A.add_block(_df, _m, sign=-1.0); _Kr[_mt_np.ix_(_df, _df)] -= _m
+_free = [d for d in range(_nd) if d >= 6]
+_rhs = _arng.standard_normal(len(_free))
+assert _mt_np.max(_mt_np.abs(
+    _A.solve_free(_rhs, _free)
+    - _mt_np.linalg.solve(_Kr[_mt_np.ix_(_free, _free)], _rhs))) < 1e-8
+# a clone (used for the P-Delta geometric stiffness) must not touch its parent
+_B = _A.clone(); _B.add_diag(10, 1e6)
+assert abs(_A.dense()[10, 10] - _Kr[10, 10]) < 1e-9
+print("  dense and banded agree to 1e-8 on the solve, 1e-9 on the "
+      "settlement block and on K@x; negative appends subtract exactly; a "
+      "clone leaves its parent alone")
+# end to end: the same cantilever through both paths must give one answer
+_sd = {}
+for (_lim, _lab) in ((10 ** 9, "dense"), (1, "banded")):
+    _d9 = Doc(); FreeCAD.ActiveDocument = _d9
+    _b9 = _d9.addObject("Part::Feature", "B")
+    _b9.Shape = Shape(0, [Vec(0, 0, 0), Vec(3000, 0, 0)])
+    _b9.IsBar = True; _b9.Section = "IPE 200"; _b9.Material = "Steel S235"
+    _b9.BarStart = Vec(0, 0, 0); _b9.BarEnd = Vec(3000, 0, 0)
+    _s9 = _d9.addObject("Part::Feature", "S")
+    _s9.Restrain = "111111"; _s9.AtNode = Vec(0, 0, 0)
+    C._apply_point(_d9, "DL1", Vec(0, 0, -1000.0), 1.0, [_b9])
+    _orig = C._Stiff
+    C._Stiff = (lambda nd, dense_limit=None, _o=_orig, _L=_lim:
+                _o(nd, dense_limit=_L))
+    _g9 = {}; C.info = lambda m, gg=_g9: gg.setdefault("msg", m)
+    C.get_item = lambda t, l, items, cur=0: ("All loads", True)
+    C.RunAnalysis().Activated(run_pick="All loads", include_sw=False,
+                              second_order=False)
+    C._Stiff = _orig
+    _sd[_lab] = (float(re.search(r"Max displacement:\s*([\d.]+)",
+                                 _g9["msg"]).group(1)),
+                 getattr(_b9, "ResMz", 0.0))
+assert abs(_sd["dense"][0] - _sd["banded"][0]) < 1e-9, _sd
+assert abs(_sd["dense"][1] - _sd["banded"][1]) < 1e-3, _sd
+print("  full RunAnalysis cantilever: dense %.5f mm / %.0f N.mm, banded "
+      "%.5f mm / %.0f N.mm - identical"
+      % (_sd["dense"][0], _sd["dense"][1], _sd["banded"][0], _sd["banded"][1]))
+print("static accumulator OK")
+
+
 
 
 # ---------- curved (arched) members ----------

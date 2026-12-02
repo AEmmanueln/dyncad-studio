@@ -8,6 +8,13 @@ times out; it fetches plain files and resumes each one with HTTP Range. This
 injects two stalls into the largest module and checks the recovered bytes are
 identical to the file in the repository, so a resume can never silently
 assemble a corrupt module.
+
+NOTE: raw.githubusercontent.com caches for 5 minutes (max-age=300). Run this
+straight after a push and it compares the PREVIOUS commit's bytes against
+your working copy and reports a mismatch that is not one. The byte counts it
+prints tell the two apart: a cache miss is short by exactly the size of your
+last commit's changes, while a genuine resume bug gives the right length
+with the wrong contents. Wait out the five minutes and run it again.
 """
 import sys, types, os, hashlib
 fake = types.ModuleType("FreeCAD")

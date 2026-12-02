@@ -5337,18 +5337,92 @@ print("  the same radius reaches Table 5.2 and EN 1993-1-5: IPE 600's web is "
          C._plate_rho(C._plate_lambda(_d6["_h"] - 2 * _d6["_tf"], _d6["_tw"],
                                       235.0, 4.0), True, 1.0)))
 
-# St-Venant torsion is the one property the fillets are NOT in: the
-# thin-walled sum runs low for a rolled open section, and says so.
-_dI = C._section_db("IPE 300")
-print("  NOT fixed, and stated rather than buried: It for IPE 300 is %.2f "
-      "cm4 from the thin-walled sum against the catalogue's 20.1 - %.0f %% "
-      "low, because the fillet material at the web/flange junction carries "
-      "torsion the sum of three rectangles does not see. It is conservative "
-      "for LTB (a lower It lowers Mcr) and the warping constant Iw is right "
-      "to %.1f %%." % (_dI["It"] / 1e4, 100 * (1 - _dI["It"] / 201000.0),
-                       100 * abs(_dI["Iw"] / 1.259e11 - 1)))
-assert _dI["It"] < 201000.0           # conservative, as claimed
-assert abs(_dI["Iw"] / 1.259e11 - 1.0) < 0.01
 print("rolled section accuracy OK")
+
+# =====================================================================
+# St-Venant torsion: solved, not summed
+# =====================================================================
+print("\n== Torsion constant by the Prandtl stress function ==")
+# The thin-walled sum (1/3) sum(b t^3) is 17-29 % low for a rolled open
+# section: the fillet material at the web/flange junction carries torsion
+# three separate rectangles cannot see. A corrective formula exists in the
+# literature with a fitted junction polynomial - this solves the problem
+# instead, because a polynomial recalled wrongly is worse than none.
+#
+#     grad^2 phi = -2 inside, phi = 0 on the boundary, It = 2 Int phi dA
+#
+# First, where the answer is KNOWN IN CLOSED FORM. These are the checks that
+# say the solver is a solver, and they are exact, not published.
+import math as _mt2
+
+
+def _circ(d, n=256):
+    return [[(d / 2 * _mt2.cos(2 * _mt2.pi * i / n),
+              d / 2 * _mt2.sin(2 * _mt2.pi * i / n)) for i in range(n)]]
+
+
+def _ell(a, b, n=256):
+    return [[(a * _mt2.cos(2 * _mt2.pi * i / n),
+              b * _mt2.sin(2 * _mt2.pi * i / n)) for i in range(n)]]
+
+
+def _rct(b, t):
+    return [[(-b / 2, -t / 2), (b / 2, -t / 2), (b / 2, t / 2), (-b / 2, t / 2)]]
+
+
+_exact = [("circle d=100", _circ(100.0), _mt2.pi * 100.0 ** 4 / 32.0, 0.002,
+           "pi d^4 / 32"),
+          ("ellipse 40x25", _ell(40.0, 25.0),
+           _mt2.pi * 40.0 ** 3 * 25.0 ** 3 / (40.0 ** 2 + 25.0 ** 2), 0.002,
+           "pi a^3 b^3 / (a^2 + b^2)"),
+          ("square 100", _rct(100.0, 100.0), 0.140577 * 100.0 ** 4, 0.012,
+           "0.140577 a^4"),
+          ("rect 200x20", _rct(200.0, 20.0), 0.3123 * 200.0 * 20.0 ** 3, 0.012,
+           "0.3123 b t^3 at b/t = 10")]
+for (_nm, _c, _ex, _tolr, _src) in _exact:
+    _got = C._torsion_prandtl(_c, nthin=24, cap=400)
+    assert _got is not None, _nm
+    assert abs(_got / _ex - 1.0) < _tolr, (_nm, _got, _ex)
+    print("  %-14s %12.6g against %s = %12.6g   (%+.3f %%)"
+          % (_nm, _got, _src, _ex, 100.0 * (_got / _ex - 1.0)))
+assert C._torsion_prandtl([]) is None
+assert C._torsion_prandtl([[(0, 0), (1, 0), (2, 0)]]) is None   # zero height
+
+# Then the rolled sections, against published It - and against what the sum
+# of three rectangles used to say.
+_TOR = [("IPE 200", 6.98), ("IPE 300", 20.1), ("IPE 400", 51.08),
+        ("IPE 600", 165.4), ("HEA 200", 20.98), ("HEB 200", 59.28),
+        ("HEB 300", 185.0)]
+_wt = _wo = 0.0
+for (_nm, _pub) in _TOR:
+    _d = C._section_db(_nm)
+    _now = _d["It"] / 1e4
+    _was = _d.get("It_thin", _d["It"]) / 1e4
+    _wt = max(_wt, abs(_now / _pub - 1.0))
+    _wo = max(_wo, abs(_was / _pub - 1.0))
+    assert abs(_now / _pub - 1.0) < 0.03, (_nm, _now, _pub)
+    assert _was < _now, (_nm, _was, _now)      # the sum really was low
+    print("  %-8s It = %8.2f cm4 vs published %8.2f (%+5.2f %%) - the "
+          "thin-walled sum said %8.2f (%+6.1f %%)"
+          % (_nm, _now, _pub, 100 * (_now / _pub - 1), _was,
+             100 * (_was / _pub - 1)))
+print("  worst error %.1f %% against the catalogue, where summing rectangles "
+      "was out by %.0f %%" % (100 * _wt, 100 * _wo))
+# a CLOSED section keeps Bredt's formula, which is already exact for it, and
+# must not have been touched
+_box = C._section_db("SHS 100x100x6")
+assert "It_thin" not in _box
+_b, _h2, _t2 = 100.0, 100.0, 6.0
+_Am = (_b - _t2) * (_h2 - _t2); _per = 2.0 * ((_b - _t2) + (_h2 - _t2))
+assert abs(_box["It"] - 4.0 * _Am * _Am * _t2 / _per) / _box["It"] < 1e-9
+print("  a closed SHS keeps Bredt's 4 A^2 t / U, which is exact for it, "
+      "untouched")
+# and the warping constant was always right
+_dI = C._section_db("IPE 300")
+assert abs(_dI["Iw"] / 1.259e11 - 1.0) < 0.01
+print("  the warping constant Iw was already exact (IPE 300 within %.1f %% "
+      "of the published 125.9e3 cm6)"
+      % (100 * abs(_dI["Iw"] / 1.259e11 - 1)))
+print("torsion constant OK")
 
 print("\nALL RUNTIME CHECKS PASSED")

@@ -105,17 +105,23 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
         # buttons; everything else sits behind the group it belongs to. The
         # MENUS below keep every command listed flat, so nothing is less
         # reachable than it was and the accelerators are untouched.
-        tb_model = ["DynFrame_InsertFrame", "DynFrame_GrpSection",
-                    "DynFrame_GrpModify", "DynFrame_GrpPattern",
-                    "DynFrame_GrpSketch", "DynFrame_GrpFeature",
-                    "DynFrame_GrpReport"]
-        tb_analysis = ["DynFrame_Manager", "DynFrame_RunAnalysis",
+        # Each bar is one STAGE of the work and is named for it, so a bar you
+        # are not using switches off whole. Within a bar the command the stage
+        # starts from is its own button; the rest sit behind the dropdown they
+        # belong to, which is what keeps this to 21 buttons instead of 99.
+        tb_frame = ["DynFrame_InsertFrame",         # draw the frame
+                    "DynFrame_GrpSection", "DynFrame_GrpModify",
+                    "DynFrame_GrpPattern", "DynFrame_GrpSketch",
+                    "DynFrame_GrpFeature", "DynFrame_GrpReport"]
+        tb_analysis = ["DynFrame_Manager",          # build it, load it, solve
                        "DynFrame_GrpStructure", "DynFrame_GrpLoads",
-                       "DynFrame_GrpDynamics", "DynFrame_GrpResults"]
-        tb_design = ["DynFrame_GrpSteel", "DynFrame_GrpConcrete",
-                     "DynFrame_GrpThermal"]
+                       "DynFrame_RunAnalysis", "DynFrame_GrpDynamics",
+                       "DynFrame_GrpResults"]
+        tb_design = ["DynFrame_GrpSteel",           # check it to a code
+                     "DynFrame_GrpConnections", "DynFrame_GrpConcrete",
+                     "DynFrame_GrpOther", "DynFrame_GrpThermal"]
         tb_cfd = ["DynFrame_CfdStudy", "DynFrame_GrpCfd"]
-        self.appendToolbar("DynFrame · Model", tb_model)
+        self.appendToolbar("DynFrame · Frame", tb_frame)
         self.appendToolbar("DynFrame · Analysis", tb_analysis)
         self.appendToolbar("DynFrame · Design", tb_design)
         self.appendToolbar("DynFrame · CFD", tb_cfd)

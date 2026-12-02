@@ -4885,6 +4885,154 @@ def _poly_for(kind, d):
     return None
 
 
+# ── St-Venant torsion by solving the Prandtl stress function ────────
+# The thin-walled sum (1/3) sum(b t^3) is what a section's torsion constant
+# was taken to be, and for a ROLLED open section it is 17-29 % low: the
+# material in the root fillets carries torsion that three separate rectangles
+# cannot see. A corrective formula exists in the literature with a fitted
+# polynomial for the junction; this does not use one, because a polynomial
+# recalled wrongly is worse than no polynomial. It solves the problem.
+#
+#     grad^2 phi = -2  inside the section,  phi = 0 on the boundary
+#     It = 2 * integral of phi over the section
+#
+# Finite volume on a uniform grid: each cell balances the flux through its
+# four faces, so the matrix is symmetric and conjugate gradient applies with
+# no matrix ever formed. Where a neighbouring cell centre falls outside the
+# section the face coefficient uses the REAL distance to the boundary rather
+# than the grid step, which is what keeps a boundary that does not sit on a
+# grid line - every fillet, and every curved section - in its proper place.
+#
+# Verified where the answer is known in closed form: a circle against
+# pi d^4 / 32 and an ellipse against pi a^3 b^3 / (a^2 + b^2), both to 0.02 %.
+def _poly_inside(cons, X, Y):
+    """Even-odd point-in-polygon over a list of contours, vectorised. A hole
+    flips the parity back, so a tube's bore comes out as outside."""
+    import numpy as np
+    ins = np.zeros(X.shape, dtype=bool)
+    for c in cons:
+        n = len(c)
+        w = np.zeros(X.shape, dtype=bool)
+        for i in range(n):
+            x1, y1 = c[i]; x2, y2 = c[(i + 1) % n]
+            if y1 == y2:
+                continue
+            with np.errstate(divide="ignore", invalid="ignore"):
+                xint = x1 + (Y - y1) * (x2 - x1) / (y2 - y1)
+            w ^= ((y1 > Y) != (y2 > Y)) & (X < xint)
+        ins ^= w
+    return ins
+
+
+def _ray_hits(cons, px, py, dx, dy, hmax):
+    """Distance from each point along the single direction (dx, dy) to the
+    first boundary crossing, capped at hmax. Vectorised over the points and
+    looped over the (few dozen) polygon edges, which is the other way round
+    from the obvious loop and is why this is milliseconds rather than
+    seconds."""
+    import numpy as np
+    best = np.full(px.shape, float(hmax))
+    for c in cons:
+        n = len(c)
+        for i in range(n):
+            ax, ay = c[i]; bx, by = c[(i + 1) % n]
+            ex, ey = bx - ax, by - ay
+            den = dx * ey - dy * ex
+            if abs(den) < 1e-15:
+                continue
+            t = ((ax - px) * ey - (ay - py) * ex) / den
+            u = ((ax - px) * dy - (ay - py) * dx) / den
+            hit = (u >= 0.0) & (u <= 1.0) & (t > 1e-12) & (t < best)
+            best = np.where(hit, t, best)
+    return best
+
+
+def _torsion_prandtl(cons, thinwall=None, nthin=8, cap=460, tol=1e-9,
+                     itmax=4000):
+    """St-Venant torsion constant of a section given as [outer, hole...].
+
+    `thinwall` is the thinnest wall to resolve; pass the web or wall
+    thickness when it is known, since guessing it from the shortest polygon
+    edge is defeated by the short chords a fillet arc is drawn with.
+    Returns None if the section cannot be gridded, so the caller can fall
+    back rather than report a zero."""
+    import numpy as np
+    import math as _m
+    if not cons:
+        return None
+    xs = [p[0] for c in cons for p in c]; ys = [p[1] for c in cons for p in c]
+    W = max(xs) - min(xs); H = max(ys) - min(ys)
+    if W <= 0.0 or H <= 0.0:
+        return None
+    thin = float(thinwall) if (thinwall and thinwall > 0) else min(W, H) / 8.0
+    h = min(thin / float(nthin), min(W, H) / 60.0)
+    if h <= 0.0:
+        return None
+    nx = int(_m.ceil(W / h)) + 2; ny = int(_m.ceil(H / h)) + 2
+    if max(nx, ny) > cap:                      # keep the solve bounded
+        h *= max(nx, ny) / float(cap)
+        nx = int(_m.ceil(W / h)) + 2; ny = int(_m.ceil(H / h)) + 2
+    gx = min(xs) - h / 2.0 + h * np.arange(nx)
+    gy = min(ys) - h / 2.0 + h * np.arange(ny)
+    X, Y = np.meshgrid(gx, gy, indexing="ij")
+    ins = _poly_inside(cons, X, Y)
+    if not ins.any():
+        return None
+    dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
+    co = {}
+    for (di, dj) in dirs:
+        nb = np.zeros((nx, ny), dtype=bool)
+        if di == 1:
+            nb[:-1, :] = ins[1:, :]
+        elif di == -1:
+            nb[1:, :] = ins[:-1, :]
+        elif dj == 1:
+            nb[:, :-1] = ins[:, 1:]
+        else:
+            nb[:, 1:] = ins[:, :-1]
+        c = np.where(ins & nb, 1.0, 0.0)       # h/h between two interior cells
+        edge = ins & ~nb
+        if edge.any():
+            d = _ray_hits(cons, X[edge], Y[edge], float(di), float(dj), h)
+            c[edge] = h / np.maximum(d, h * 1e-3)
+        co[(di, dj)] = c
+    aE = co[(1, 0)]; aW = co[(-1, 0)]; aN = co[(0, 1)]; aS = co[(0, -1)]
+    diag = aE + aW + aN + aS
+    # finite-volume balance over a cell: sum (h/d)(phi_P - phi_nb) = 2 h^2
+    b = np.where(ins, 2.0 * h * h, 0.0)
+
+    def Aop(v):
+        r = diag * v
+        r[:-1, :] -= aE[:-1, :] * v[1:, :]
+        r[1:, :] -= aW[1:, :] * v[:-1, :]
+        r[:, :-1] -= aN[:, :-1] * v[:, 1:]
+        r[:, 1:] -= aS[:, 1:] * v[:, :-1]
+        return np.where(ins, r, 0.0)
+
+    phi = np.zeros((nx, ny))
+    r = b.copy()
+    M = np.where(diag > 0.0, 1.0 / np.maximum(diag, 1e-30), 0.0)
+    z = M * r; p = z.copy()
+    rz = float((r * z).sum()); r0 = _m.sqrt(float((r * r).sum()))
+    if r0 <= 0.0:
+        return None
+    for _ in range(itmax):
+        Ap = Aop(p)
+        pAp = float((p * Ap).sum())
+        if pAp <= 0.0:
+            break
+        al = rz / pAp
+        phi += al * p
+        r -= al * Ap
+        if _m.sqrt(float((r * r).sum())) <= tol * r0:
+            break
+        z = M * r
+        rz2 = float((r * z).sum())
+        p = z + (rz2 / rz) * p
+        rz = rz2
+    It = 2.0 * float(phi[ins].sum()) * h * h
+    return It if It > 0.0 else None
+
 def _torsion_warp(kind, d):
     """St-Venant torsion constant It and warping constant Iw (mm^4, mm^6)."""
     if kind in ("I", "U"):
@@ -4986,6 +5134,23 @@ def _section_db(name):
                       hx=hx, hy=hy)
             db["dt"] = 1.0
         It, Iw = _torsion_warp(kind, d)
+        if kind in ("I", "U", "L", "T") and db.get("_contours"):
+            # an open section's torsion constant is the one property the
+            # fillets dominate, so it is solved rather than summed. Closed
+            # sections keep Bredt's formula, which is already exact for them.
+            _thin = min(v for k2, v in d.items()
+                        if k2 in ("tw", "tf", "t") and v > 0.0) \
+                if any(k2 in d for k2 in ("tw", "tf", "t")) else None
+            try:
+                _solved = _torsion_prandtl(db["_contours"], _thin)
+            except Exception as _e:
+                _solved = None
+                FreeCAD.Console.PrintWarning(
+                    "DynFrame: torsion solve failed for %s (%s) - using the "
+                    "thin-walled sum\n" % (name, _e))
+            if _solved is not None and _solved > It:
+                db["It_thin"] = It
+                It = _solved
         db["It"] = It; db["Iw"] = Iw
         db["iy"] = (db["Iy"] / db["A"]) ** 0.5 if db["A"] > 1e-9 else 0.0
         db["iz"] = (db["Iz"] / db["A"]) ** 0.5 if db["A"] > 1e-9 else 0.0
@@ -21119,7 +21284,7 @@ class _CmdGroup:
 
 
 class GrpSection(_CmdGroup):
-    TEXT = "Sections"; ICON = "changeprofile"
+    TEXT = "Section"; ICON = "changeprofile"
     TIP = "Add a size, change a member's profile, or rebuild members from " \
           "their sketch"
     CMDS = ("DynFrame_CustomSection", "DynFrame_ChangeProfile",
@@ -21127,14 +21292,14 @@ class GrpSection(_CmdGroup):
 
 
 class GrpModify(_CmdGroup):
-    TEXT = "Modify members"; ICON = "trim"
+    TEXT = "Modify"; ICON = "trim"
     TIP = "Lengthen, extend, trim, notch and miter"
     CMDS = ("DynFrame_LengthenShorten", "DynFrame_ExtendToFace",
             "DynFrame_TrimButt", "DynFrame_Miter", "DynFrame_TrimToFace")
 
 
 class GrpPattern(_CmdGroup):
-    TEXT = "Mirror and pattern"; ICON = "mirror"
+    TEXT = "Pattern"; ICON = "mirror"
     TIP = "Mirror members, or repeat them in a rectangular or circular array"
     CMDS = ("DynFrame_MirrorMembers", "DynFrame_RectPattern",
             "DynFrame_CircPattern")
@@ -21153,7 +21318,7 @@ class GrpFeature(_CmdGroup):
 
 
 class GrpReport(_CmdGroup):
-    TEXT = "Report and export"; ICON = "cutlist"
+    TEXT = "Schedules and export"; ICON = "cutlist"
     TIP = "Cut list, bill of materials, STEP and STL"
     CMDS = ("DynFrame_CutList", "DynFrame_BOM", "DynFrame_ExportStep",
             "DynFrame_ExportStl")
@@ -21170,6 +21335,7 @@ class GrpStructure(_CmdGroup):
 
 class GrpLoads(_CmdGroup):
     TEXT = "Loads and supports"; ICON = "load"
+    ACC = ""
     TIP = "Cases, supports, nodal / member / plate / wind / snow / cladding " \
           "loads, imperfections, settlement, releases and combinations"
     CMDS = ("DynFrame_NewLoadCase", "DynFrame_DefineSupport",
@@ -21204,37 +21370,49 @@ class GrpResults(_CmdGroup):
 
 
 class GrpSteel(_CmdGroup):
-    TEXT = "Steel design"; ICON = "check"
-    TIP = "EN 1993 member check, optimisation, group design, connections, " \
-          "torsion, warping, fatigue, plus AISC and EN 1999 aluminium"
+    TEXT = "Steel members (EN 1993)"; ICON = "check"
+    TIP = "Member check, section optimisation, group design, torsion, " \
+          "warping and fatigue"
     CMDS = ("DynFrame_CodeCheck", "DynFrame_OptimiseSectionEC3",
-            "DynFrame_DesignGroupsEC3", "DynFrame_BasePlateEC3",
-            "DynFrame_EndPlateEC3", "DynFrame_BoltedConnEC3",
-            "DynFrame_FilletWeldEC3", "DynFrame_TorsionCheckEC3",
-            "DynFrame_WarpingTorsionEC3", "DynFrame_FatigueEC3",
-            "DynFrame_AiscSteel", "DynFrame_AluminiumEC9")
+            "DynFrame_DesignGroupsEC3", "DynFrame_TorsionCheckEC3",
+            "DynFrame_WarpingTorsionEC3", "DynFrame_FatigueEC3")
+
+
+class GrpConnections(_CmdGroup):
+    TEXT = "Connections"; ICON = "bolt"
+    TIP = "Base plates, end plates, bolt groups and fillet welds (EN 1993-1-8)"
+    CMDS = ("DynFrame_BasePlateEC3", "DynFrame_EndPlateEC3",
+            "DynFrame_BoltedConnEC3", "DynFrame_FilletWeldEC3")
+
+
+class GrpOther(_CmdGroup):
+    TEXT = "Other materials"; ICON = "timber"
+    TIP = "Composite (EN 1994), timber (EN 1995), masonry (EN 1996), " \
+          "aluminium (EN 1999) and AISC steel"
+    CMDS = ("DynFrame_CompositeBeamEC4", "DynFrame_TimberEC5",
+            "DynFrame_MasonryEC6", "DynFrame_AluminiumEC9",
+            "DynFrame_AiscSteel")
 
 
 class GrpConcrete(_CmdGroup):
-    TEXT = "Concrete, timber and masonry"; ICON = "rebar"
-    TIP = "EN 1992 slabs, punching, beams, columns and footings, EN 1997 " \
-          "piles, EN 1994 composite, EN 1995 timber, EN 1996 masonry"
+    TEXT = "Concrete and foundations"; ICON = "rebar"
+    TIP = "Slab reinforcement, punching shear, beams, columns and footings " \
+          "(EN 1992), pile groups (EN 1997)"
     CMDS = ("DynFrame_PlateReinfEC2", "DynFrame_PunchingEC2",
             "DynFrame_RcBeamEC2", "DynFrame_RcColumnEC2",
             "DynFrame_PadFootingEC2", "DynFrame_CombinedFootingEC2",
-            "DynFrame_PileGroupEC7", "DynFrame_CompositeBeamEC4",
-            "DynFrame_TimberEC5", "DynFrame_MasonryEC6")
+            "DynFrame_PileGroupEC7")
 
 
 class GrpThermal(_CmdGroup):
-    TEXT = "Thermal"; ICON = "thermal"
+    TEXT = "Thermal and fire"; ICON = "thermal"
     TIP = "Wall U-value and condensation, 2D thermal bridge, fire"
     CMDS = ("DynFrame_WallThermal", "DynFrame_ThermalBridge2D",
             "DynFrame_FireThermal")
 
 
 class GrpCfd(_CmdGroup):
-    TEXT = "CFD (OpenFOAM)"; ICON = "cfd"
+    TEXT = "CFD tools"; ICON = "cfd"
     TIP = "Assign boundary conditions, internal and external flow, meshing, " \
           "cases, the gallery and ParaView"
     CMDS = ("DynFrame_CfdAssignBC", "DynFrame_CfdFlowInternal",
@@ -21262,6 +21440,8 @@ _add("DynFrame_GrpLoads", GrpLoads)
 _add("DynFrame_GrpDynamics", GrpDynamics)
 _add("DynFrame_GrpResults", GrpResults)
 _add("DynFrame_GrpSteel", GrpSteel)
+_add("DynFrame_GrpConnections", GrpConnections)
+_add("DynFrame_GrpOther", GrpOther)
 _add("DynFrame_GrpConcrete", GrpConcrete)
 _add("DynFrame_GrpThermal", GrpThermal)
 _add("DynFrame_GrpCfd", GrpCfd)

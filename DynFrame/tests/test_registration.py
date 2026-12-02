@@ -112,9 +112,27 @@ _in_group = set(x for v in _groups.values() for x in v)
 _dupe = [x for x in _in_group
          if sum(1 for v in _groups.values() if x in v) > 1]
 assert not _dupe, "command(s) in more than one group: %s" % sorted(set(_dupe))
+# a dropdown's NAME is all the user sees of it until they open it, so it has
+# to say what is behind it: present, short enough to read in a toolbar, not a
+# repeat of another group's, and the group has to be worth collapsing at all
+_texts = {}
+for _c in _groups:
+    _k = dict(_regs)[_c]
+    _obj = getattr(_DC, _k)()
+    _tx = getattr(_obj, "TEXT", "")
+    _tp = getattr(_obj, "TIP", "")
+    assert _tx and len(_tx) <= 28, "%s: %r is no name for a dropdown" % (_c, _tx)
+    assert _tx[0].isupper(), "%s: %r should start with a capital" % (_c, _tx)
+    assert len(_tp) >= 20, "%s has no tooltip worth the name" % _c
+    assert _tx not in _texts, "%s and %s are both called %r" % (_c, _texts.get(_tx), _tx)
+    _texts[_tx] = _c
+    assert len(_groups[_c]) >= 2, \
+        "%s holds %d command(s) - not worth a dropdown" % (_c, len(_groups[_c]))
 print("groups: %d dropdowns covering %d commands, none missing, none "
-      "duplicated, every group icon present"
-      % (len(_groups), len(_in_group)))
+      "duplicated, every group icon present, every name distinct and "
+      "readable (%s)"
+      % (len(_groups), len(_in_group),
+         ", ".join(sorted(_texts.keys())[:4]) + ", ..."))
 
 # ---- the toolbar really is compact, and nothing fell off the menus ----
 import re as _re
@@ -150,9 +168,15 @@ for _call in _re.findall(r"appendMenu\((.*?)\)\n", _gui, _re.S):
 _plain = [c for c in _names if c not in _groups]
 _lost = [c for c in _plain if c not in _menu_names and c not in _in_group]
 assert not _lost, "command(s) in no menu and no group: %s" % sorted(_lost)
-print("toolbar: %d buttons across %d bars (was %d flat icons); every one of "
-      "the %d commands is still reachable from a menu or a group"
-      % (_btn, len(_tb), len(_plain), len(_plain)))
+# and the bars are named for the stage of work they belong to, not "Toolbar 3"
+_barnames = _re.findall(r'appendToolbar\("([^"]+)"', _gui)
+assert all(b.startswith("DynFrame") for b in _barnames), _barnames
+assert len(set(_barnames)) == len(_barnames), _barnames
+print("toolbar: %d buttons across %d bars (was %d flat icons): %s"
+      % (_btn, len(_tb), len(_plain),
+         ", ".join(b.split(" ")[-1] for b in _barnames)))
+print("         every one of the %d commands is still reachable from a menu "
+      "or a group" % len(_plain))
 # ---- the updater ships exactly what the repository tracks ----
 # MANIFEST.txt is the list update_dynframe.py downloads. Regenerating it
 # before staging new files silently omits them, so a fresh install is

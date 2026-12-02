@@ -2066,6 +2066,118 @@ class InsertFrame:
                 "lines first and use 'Insert Frame Members' instead." % e)
 
 
+def _user_section_report():
+    """A line about the user section file: what it added and what it could
+    not use. Empty when there is nothing to say."""
+    try:
+        rows = profiles.user_section_rows()
+        _n, probs = profiles.load_user_sections()
+    except Exception as e:
+        return "The user section file could not be read (%s)." % e
+    out = []
+    if rows:
+        out.append("%d section(s) loaded from sections_user.csv." % len(rows))
+    if probs:
+        out.append("%d row(s) could not be used: %s"
+                   % (len(probs), "; ".join("line %d - %s" % p
+                                            for p in probs[:4])))
+    return "\n".join(out)
+
+
+class CustomSection:
+    _KINDS = {"I / H section (I)": ("I", "h, b, tw, tf"),
+              "Channel (U)": ("U", "h, b, tw, tf"),
+              "Angle (L)": ("L", "a, b, t"),
+              "Square / rectangular hollow (box)": ("box", "b, h, t"),
+              "Circular hollow (CHS)": ("CHS", "d, t"),
+              "Tee (T)": ("T", "h, b, t"),
+              "Flat bar (flat)": ("flat", "b, t"),
+              "Round bar (round)": ("round", "d")}
+
+    def GetResources(self):
+        return {"Pixmap": _icon("customsection"),
+                "MenuText": "Custom Section",
+                "ToolTip": "Add a section by its dimensions - any size from "
+                           "any table. It joins the library for good: the "
+                           "Insert Frame picker, the analysis and the EN 1993 "
+                           "check all use it like a built-in one.",
+                "Accel": "F, C"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        rep = _user_section_report()
+        vals = form_dialog("Custom Section", [
+            {"key": "_i", "kind": "info", "default":
+             "Give the shape and its dimensions in millimetres and the "
+             "section joins the library permanently - it is written to "
+             "sections_user.csv beside the workbench, so it survives a "
+             "restart and an update. Only the dimensions the chosen shape "
+             "uses are read; the rest are ignored.%s"
+             % (("\n\n" + rep) if rep else "")},
+            {"key": "kind", "label": "Shape", "kind": "combo",
+             "options": list(self._KINDS.keys()),
+             "default": "Square / rectangular hollow (box)"},
+            {"key": "name", "label": "Size name (must be unique)",
+             "kind": "text", "default": ""},
+            {"key": "cat", "label": "Category", "kind": "combo",
+             "options": list(profiles.catalogue().keys()) + ["Custom"],
+             "default": "Square / Rectangular tube"},
+            {"key": "std", "label": "Standard", "kind": "text",
+             "default": "DIN"},
+            {"key": "fam", "label": "Family", "kind": "text", "default": ""},
+            {"key": "h", "label": "h  - depth (I, U, T)", "kind": "float",
+             "default": 0.0, "decimals": 2},
+            {"key": "b", "label": "b  - width (I, U, L, box, T, flat)",
+             "kind": "float", "default": 0.0, "decimals": 2},
+            {"key": "a", "label": "a  - first leg (L)", "kind": "float",
+             "default": 0.0, "decimals": 2},
+            {"key": "tw", "label": "tw - web thickness (I, U)",
+             "kind": "float", "default": 0.0, "decimals": 2},
+            {"key": "tf", "label": "tf - flange thickness (I, U)",
+             "kind": "float", "default": 0.0, "decimals": 2},
+            {"key": "t", "label": "t  - thickness (L, box, CHS, T, flat)",
+             "kind": "float", "default": 0.0, "decimals": 2},
+            {"key": "d", "label": "d  - diameter (CHS, round)",
+             "kind": "float", "default": 0.0, "decimals": 2},
+        ])
+        if not vals:
+            return
+        kind, needtxt = self._KINDS.get(vals["kind"],
+                                        ("box", "b, h, t"))
+        name = str(vals.get("name", "")).strip()
+        if not name:
+            err("The section needs a name - that is what the picker, the cut "
+                "list and the analysis refer to it by.")
+            return
+        dims = {k: float(vals.get(k, 0.0)) for k in ("h", "b", "a", "tw",
+                                                     "tf", "t", "d")}
+        fam = str(vals.get("fam", "")).strip() or ("%s - custom"
+                                                   % vals.get("std", "Custom"))
+        try:
+            row = profiles.add_user_section(
+                str(vals.get("cat", "Custom")).strip() or "Custom",
+                str(vals.get("std", "Custom")).strip() or "Custom",
+                fam, name, kind, dims)
+        except ValueError as e:
+            err("That section could not be added:\n\n%s\n\nShape %s needs: %s."
+                % (e, kind, needtxt))
+            return
+        except Exception as e:
+            err("Could not write the section file (%s)." % e)
+            return
+        db = _section_db(name)
+        extra = ""
+        if db is not None:
+            extra = ("\n\nProperties: A = %.0f mm2, Iz = %.3g mm4, "
+                     "Iy = %.3g mm4, It = %.3g mm4, %.1f kg/m in steel."
+                     % (db["A"], db["Iz"], db["Iy"], db["It"],
+                        db["A"] * 7.85e-6 * 1e3))
+        info("Added '%s'.%s\n\nIt is in the library now - pick it in Insert "
+             "Frame under %s / %s / %s. The row written was:\n\n%s"
+             % (name, extra, vals.get("cat"), vals.get("std"), fam, row))
+
 class ChangeProfile:
     def GetResources(self):
         return {"Pixmap": _icon("changeprofile"), "MenuText": "Change Profile / Align",
@@ -20543,6 +20655,7 @@ def _add(name, cls):
 
 
 _add("DynFrame_InsertFrame", InsertFrame)
+_add("DynFrame_CustomSection", CustomSection)
 _add("DynFrame_InsertMembers", InsertMembers)
 _add("DynFrame_RebuildFromSketch", RebuildFromSketch)
 _add("DynFrame_ChangeProfile", ChangeProfile)

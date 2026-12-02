@@ -55,6 +55,7 @@ icons/combo.svg
 icons/composite.svg
 icons/convert.svg
 icons/csketch.svg
+icons/customsection.svg
 icons/cutlist.svg
 icons/deflection.svg
 icons/diagram.svg
@@ -117,6 +118,7 @@ icons/trimface.svg
 icons/warping.svg
 icons/weld.svg
 icons/wind.svg
+sections_user.csv
 tools/cfdof_setup.py
 tools/install_portable.py
 tools/pack_portable.py

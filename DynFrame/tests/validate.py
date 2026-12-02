@@ -4687,15 +4687,15 @@ print("\n== Insert Frame: the catalogue the picker walks ==")
 import dynframe_profiles as _IFP
 _tree = _IFP.catalogue()
 _ncat = len(_tree)
-_nfam = sum(len(v) for std in _tree.values() for v in std.values())
-_nsize = sum(len(_IFP.families()[k])
-             for std in _tree.values() for fams in std.values()
-             for (_l, k) in fams)
-print("  %d categories -> %d families -> %d sizes, and catalogue() refuses a "
-      "tree that leaves any family unreachable"
-      % (_ncat, _nfam, _nsize))
+_entries = [(c, s, l, k) for c in _tree for s in _tree[c]
+            for (l, k) in _tree[c][s]]
+_nfam = len(set(k for (_c, _s, _l, k) in _entries))
+_nsize = sum(len(v) for v in _IFP.families().values())
+print("  %d categories -> %d families (%d entries, since a family may be "
+      "published under several standards) -> %d sizes, and catalogue() "
+      "refuses a tree that leaves any family unreachable"
+      % (_ncat, _nfam, len(_entries), _nsize))
 assert _nfam == len(_IFP.families()), (_nfam, len(_IFP.families()))
-assert _nsize == sum(len(v) for v in _IFP.families().values())
 # every size must find its way back to exactly the family that holds it,
 # or the panel cannot open on the section a member already carries
 for _k, _lst in _IFP.families().items():
@@ -4703,6 +4703,7 @@ for _k, _lst in _IFP.families().items():
         _p = _IFP.catalogue_path(_nm)
         assert _p is not None, _nm
         assert _IFP.family_key(_p[2]) == _k, (_nm, _p, _k)
+del _entries
 print("  all %d sizes round-trip back to their own family through "
       "catalogue_path" % _nsize)
 assert _IFP.catalogue_path("not a section") is None
@@ -5033,5 +5034,88 @@ print("  air and the other fluids stay in the CFD fluid library, with the "
       "viscosity they are actually needed for - a fluid has no shear modulus "
       "or yield and would make nonsense of a frame")
 print("materials OK")
+
+# =====================================================================
+# Catalogue standards and the user section table
+# =====================================================================
+print("\n== Section catalogue: standards and user tables ==")
+_tree2 = _IFP.catalogue()
+_stds = sorted(set(s for c in _tree2.values() for s in c))
+print("  standards: %s" % ", ".join(_stds))
+assert "DIN" in _stds and "EN" in _stds and "BS" in _stds
+# a family may sit under several standards, because many of these sections
+# are published in more than one: IPE is DIN 1025-5 and EN 10365 alike
+_ipe_paths = [(c, s, l) for c in _tree2 for s in _tree2[c]
+              for (l, k) in _tree2[c][s] if k == "I-beam (IPE)"]
+assert len(_ipe_paths) == 2, _ipe_paths
+assert {p[1] for p in _ipe_paths} == {"EN", "DIN"}
+print("  IPE is reachable as %s"
+      % " and ".join("%s / %s" % (s, l) for (_c, s, l) in _ipe_paths))
+# but never twice under the SAME standard, and never unreachable
+for _c in _tree2:
+    for _s in _tree2[_c]:
+        _keys = [k for (_l, k) in _tree2[_c][_s]]
+        assert len(set(_keys)) == len(_keys), (_c, _s, _keys)
+_reach = set(k for c in _tree2.values() for fams in c.values()
+             for (_l, k) in fams)
+assert _reach == set(_IFP.families().keys()), \
+    set(_IFP.families().keys()) - _reach
+print("  every family is reachable, and none is listed twice under one "
+      "standard")
+
+# ---- the user section table ----
+# A row here becomes a real section, registered through the same _reg() as
+# the built-in tables - which is what makes adding a table a DATA job and not
+# a code one. Bad rows are REFUSED with a reason, because a size that was
+# silently dropped is a size somebody hunts for.
+_ok = _IFP.parse_user_row(
+    "Square / Rectangular tube,DIN,DIN 59410 - square,T 80x80x5.6,box,"
+    "b=80;h=80;t=5.6")
+assert _ok == ("Square / Rectangular tube", "DIN", "DIN 59410 - square",
+               "T 80x80x5.6", "box", {"b": 80.0, "h": 80.0, "t": 5.6}), _ok
+assert _IFP.parse_user_row("") is None
+assert _IFP.parse_user_row("  # a comment") is None
+assert _IFP.parse_user_row("category,standard,family,name,kind,dims") is None
+for _bad, _why in (("a,b,c", "too few columns"),
+                   ("C,D,F,N,blob,b=1", "unknown shape"),
+                   ("C,D,F,N,box,b=80;h=80", "a missing dimension"),
+                   ("C,D,F,N,box,b=80;h=80;t=0", "a zero dimension"),
+                   ("C,D,F,N,box,b=80;h=eighty;t=5", "a non-numeric one"),
+                   ("C,D,F,,box,b=1;h=1;t=1", "no name")):
+    try:
+        _IFP.parse_user_row(_bad)
+        raise AssertionError("accepted %r (%s)" % (_bad, _why))
+    except ValueError:
+        pass
+print("  rows are validated: too few columns, an unknown shape, a missing, "
+      "zero or non-numeric dimension and a missing name are each refused "
+      "with a reason")
+
+_n_add, _probs = _IFP.load_user_sections(
+    text="# test\nBar,DIN,DIN 1013 (test),Round D777,round,d=777\n"
+         "rubbish\nBar,DIN,DIN 1013 (test),Round D12,round,d=12\n")
+assert _n_add == 1, (_n_add, _probs)
+assert len(_probs) == 2, _probs          # the rubbish, and a name clash
+assert any("already in the library" in p[1] for p in _probs), _probs
+assert _IFP.builder_for("Round D777") is not None
+assert _IFP.dims_for("Round D777") == ("round", {"d": 777.0})
+assert _IFP.catalogue_path("Round D777") == ("Bar", "DIN", "DIN 1013 (test)")
+_dbU = C._section_db("Round D777")
+assert _dbU is not None and abs(_dbU["A"] - _mtb.pi * 777.0 ** 2 / 4.0) < 1.0
+print("  a user row lands in the library for real: Round D777 has A = %.0f "
+      "mm2 (pi d^2/4 = %.0f) and sits at %s"
+      % (_dbU["A"], _mtb.pi * 777.0 ** 2 / 4.0,
+         " / ".join(_IFP.catalogue_path("Round D777"))))
+print("  ...and a clashing name is refused rather than shadowing a built-in "
+      "size")
+# the shipped template carries no data rows - only the header and the note
+_tmpl = open("DynFrame/sections_user.csv", encoding="utf-8").read()
+_rows = [l for l in _tmpl.split("\n")
+         if l.strip() and not l.strip().startswith("#")
+         and not l.lower().startswith("category")]
+assert _rows == [], _rows
+print("  the shipped sections_user.csv is a documented template with no "
+      "invented rows in it")
+print("catalogue + user sections OK")
 
 print("\nALL RUNTIME CHECKS PASSED")

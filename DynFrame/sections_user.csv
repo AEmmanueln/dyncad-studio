@@ -1,0 +1,33 @@
+# DynFrame user sections
+#
+# Put a size table here and every row becomes a real section: it shows up in
+# the Insert Frame picker under the category / standard / family you give it,
+# the analysis uses it, and the EN 1993 check reads its properties. Nothing
+# about it is second class - it is registered exactly as the built-in tables
+# are. 'Custom Section' on the DynFrame toolbar writes rows here for you, so
+# you never have to edit this file by hand unless you want to paste a whole
+# table in at once.
+#
+# Columns: category, standard, family, name, kind, dims
+#   kind  one of  I  U  L  box  CHS  T  flat  round
+#   dims  semicolon-separated name=value pairs, in millimetres:
+#           I      h, b, tw, tf     I and H sections
+#           U      h, b, tw, tf     channels
+#           L      a, b, t          angles (a = b for an equal leg)
+#           box    b, h, t          square and rectangular hollow
+#           CHS    d, t             circular hollow
+#           T      h, b, t
+#           flat   b, t
+#           round  d
+#
+# Example - delete the # to use it:
+# Square / Rectangular tube,DIN,DIN 59410 - square,SQ 80x80x5.6,box,b=80;h=80;t=5.6
+#
+# Shipped DIN families (DIN 1025-2/-3/-5, 1026-1, 1028, 1029, 1024, 1017,
+# 1013) are the same physical sections as their EN tables, so they are
+# already in the picker under DIN. The DIN tables that are NOT shipped -
+# 59410 hollow sections, 2448 tubes, 1025-1 INP, 1025-4 HEM, 1026-2 UPE -
+# are absent on purpose: a section dimension that is guessed at is worse
+# than one that is missing, because somebody sizes steel from it. Paste the
+# real table in here and it is first class immediately.
+category,standard,family,name,kind,dims

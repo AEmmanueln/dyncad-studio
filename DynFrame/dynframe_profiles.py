@@ -14,6 +14,8 @@ common European/metric sections — good for modelling and cut lists, but
 not a certified standards table. Edit the tables below to add your own.
 """
 
+import os
+
 import Part
 from FreeCAD import Vector
 
@@ -204,6 +206,16 @@ def _build_all():
     for d in _ROUND:
         _reg("Round bar", "Round D%d" % d, (lambda d=d: round_bar(d)),
              "round", {"d": d})
+    # user tables last, so a built-in name always wins a clash
+    try:
+        load_user_sections()
+    except Exception as e:                                # pragma: no cover
+        try:
+            import FreeCAD
+            FreeCAD.Console.PrintError(
+                "DynFrame: user section file could not be read (%s)\n" % e)
+        except Exception:
+            pass
 
 
 def families():
@@ -236,23 +248,38 @@ def dims_for(name):
 # The standard named is the one each dimension table follows. It is a
 # reference for the section geometry, not a claim that this workbench is
 # certified against the document.
+# A family may appear under MORE THAN ONE standard, because many of these
+# sections are published in several. IPE is DIN 1025-5 and EN 10365 alike -
+# the same steel, two documents - so listing it only under EN would make the
+# DIN branch look empty when it is not. What catalogue() forbids is a family
+# that appears NOWHERE (its sizes would be unreachable) or twice under the
+# same standard (a duplicate entry in one list).
 _CATALOGUE = [
     # (category, standard, family label, FAMILIES key)
     ("I / H section", "EN", "EN 10365 - IPE", "I-beam (IPE)"),
     ("I / H section", "EN", "EN 10365 - HE A", "H-beam (HEA)"),
     ("I / H section", "EN", "EN 10365 - HE B", "H-beam (HEB)"),
+    ("I / H section", "DIN", "DIN 1025-5 - IPE", "I-beam (IPE)"),
+    ("I / H section", "DIN", "DIN 1025-3 - IPBl (HE A)", "H-beam (HEA)"),
+    ("I / H section", "DIN", "DIN 1025-2 - IPB (HE B)", "H-beam (HEB)"),
     ("I / H section", "BS", "BS 4-1 - UB universal beam", "I-beam (UB)"),
     ("Channel", "DIN", "DIN 1026-1 - UPN", "Channel (UPN)"),
+    ("Channel", "EN", "EN 10365 - UPN", "Channel (UPN)"),
     ("Angle", "EN", "EN 10056-1 - L equal leg", "Angle (equal)"),
     ("Angle", "EN", "EN 10056-1 - L unequal leg", "Angle (unequal)"),
+    ("Angle", "DIN", "DIN 1028 - L equal leg", "Angle (equal)"),
+    ("Angle", "DIN", "DIN 1029 - L unequal leg", "Angle (unequal)"),
     ("Square / Rectangular tube", "EN", "EN 10219 - SHS square",
      "Square tube (SHS)"),
     ("Square / Rectangular tube", "EN", "EN 10219 - RHS rectangular",
      "Rectangular tube (RHS)"),
     ("Round tube", "EN", "EN 10219 - CHS circular", "Round tube (CHS)"),
     ("T section", "EN", "EN 10055 - equal flange tee", "T section"),
+    ("T section", "DIN", "DIN 1024 - equal flange tee", "T section"),
     ("Bar", "EN", "EN 10058 - flat bar", "Flat bar"),
     ("Bar", "EN", "EN 10060 - round bar", "Round bar"),
+    ("Bar", "DIN", "DIN 1017 - flat bar", "Flat bar"),
+    ("Bar", "DIN", "DIN 1013 - round bar", "Round bar"),
 ]
 
 
@@ -260,21 +287,24 @@ def catalogue():
     """{category: {standard: [(family label, FAMILIES key), ...]}}, in the
     order the panel should show them.
 
-    Raises if a family in FAMILIES is missing from the tree or listed twice,
-    or if the tree names a family that does not exist: a size library the
-    picker cannot reach is invisible to the user, and that is a bug worth
-    failing on rather than quietly shipping."""
+    Raises if the tree names a family that does not exist, if a family is
+    listed twice under the same standard, or if a family in FAMILIES is
+    reachable from nowhere: a size library the picker cannot reach is
+    invisible to the user, and that is a bug worth failing on rather than
+    quietly shipping. A family under several standards is fine and expected -
+    see the note on _CATALOGUE."""
     _build_all()
-    seen = {}
+    seen = set()
     tree = {}
-    for cat, std, label, key in _CATALOGUE:
+    for cat, std, label, key in _CATALOGUE + _user_catalogue():
         if key not in FAMILIES:
             raise KeyError("catalogue names unknown family %r" % key)
-        if key in seen:
-            raise KeyError("family %r is catalogued twice (%s, %s)"
-                           % (key, seen[key], label))
-        seen[key] = label
-        tree.setdefault(cat, {}).setdefault(std, []).append((label, key))
+        here = tree.setdefault(cat, {}).setdefault(std, [])
+        if any(k == key for (_l, k) in here):
+            raise KeyError("family %r is listed twice under %s / %s"
+                           % (key, cat, std))
+        seen.add(key)
+        here.append((label, key))
     missing = [k for k in FAMILIES if k not in seen]
     if missing:
         raise KeyError("families missing from the catalogue: %s"
@@ -284,7 +314,7 @@ def catalogue():
 
 def family_key(label):
     """The FAMILIES key behind a catalogue family label, or None."""
-    for _c, _s, lab, key in _CATALOGUE:
+    for _c, _s, lab, key in _CATALOGUE + _user_catalogue():
         if lab == label:
             return key
     return None
@@ -295,7 +325,186 @@ def catalogue_path(size_name):
     open on the section a member already carries instead of resetting to the
     top of the tree. None if the size is not in the library."""
     _build_all()
-    for cat, std, label, key in _CATALOGUE:
+    for cat, std, label, key in _CATALOGUE + _user_catalogue():
         if any(nm == size_name for (nm, _b) in FAMILIES.get(key, [])):
             return cat, std, label
     return None
+
+
+# ── user section tables ──────────────────────────────────────────────
+# A plain CSV beside this module, so a size table can be added as DATA and
+# not as code. Every row it carries becomes a real section: it appears in the
+# Insert Frame picker, the analysis uses it, and the EN 1993 check reads its
+# properties, because it is registered through exactly the same _reg() as the
+# built-in tables.
+#
+# Why this exists rather than more hard-coded tables: a section dimension
+# that is guessed at is worse than one that is absent. Someone sizes steel
+# from these numbers. DIN 59410 hollow sections, DIN 2448 tubes, DIN 1025-1
+# INP and DIN 1025-4 HEM are not shipped for exactly that reason - the
+# families that ARE shipped under DIN (1025-2/-3/-5, 1026-1, 1028, 1029,
+# 1024, 1017, 1013) are the same physical sections as their EN tables, which
+# is a fact, not a recollection. Put a table in this file and it is first
+# class; make one up and it is still made up.
+#
+# Columns: category, standard, family, name, kind, dims
+#   kind   one of: I, U, L, box, CHS, T, flat, round
+#   dims   semicolon-separated dim=value pairs, in mm:
+#            I     h, b, tw, tf      (I and H sections)
+#            U     h, b, tw, tf      (channels)
+#            L     a, b, t           (angles; a = b for equal leg)
+#            box   b, h, t           (square and rectangular hollow)
+#            CHS   d, t              (circular hollow)
+#            T     h, b, t
+#            flat  b, t
+#            round d
+# Lines starting with # are ignored, as is a header row beginning "category".
+USER_SECTION_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "sections_user.csv")
+
+_KIND_BUILDERS = {
+    "I":     (("h", "b", "tw", "tf"), lambda d: ibeam(d["h"], d["b"], d["tw"],
+                                                      d["tf"])),
+    "U":     (("h", "b", "tw", "tf"), lambda d: channel(d["h"], d["b"],
+                                                        d["tw"], d["tf"])),
+    "L":     (("a", "b", "t"), lambda d: angle(d["a"], d["b"], d["t"])),
+    "box":   (("b", "h", "t"), lambda d: hollow_rect(d["b"], d["h"], d["t"])),
+    "CHS":   (("d", "t"), lambda d: tube(d["d"], d["t"])),
+    "T":     (("h", "b", "t"), lambda d: tee(d["h"], d["b"], d["t"])),
+    "flat":  (("b", "t"), lambda d: solid_rect(d["b"], d["t"])),
+    "round": (("d",), lambda d: round_bar(d["d"])),
+}
+
+_USER_ROWS = []          # (category, standard, family, name, kind, dims)
+_USER_LOADED = False
+
+
+def parse_user_row(line):
+    """One CSV line -> (category, standard, family, name, kind, dims), or
+    None for a blank, a comment or the header.
+
+    Raises ValueError with a readable reason for a row that is meant to be a
+    section but is not usable - an unknown kind, a missing dimension, a
+    dimension that is not a positive number. A silent skip would leave
+    someone hunting for a size that never arrived."""
+    s = (line or "").strip()
+    if not s or s.startswith("#"):
+        return None
+    parts = [p.strip() for p in s.split(",")]
+    if parts and parts[0].lower() == "category":
+        return None
+    if len(parts) < 6:
+        raise ValueError("needs 6 columns (category, standard, family, name, "
+                         "kind, dims), got %d" % len(parts))
+    cat, std, fam, name, kind = parts[:5]
+    dimtext = ",".join(parts[5:])          # tolerate a comma inside dims
+    if kind not in _KIND_BUILDERS:
+        raise ValueError("unknown kind %r - use one of %s"
+                         % (kind, ", ".join(sorted(_KIND_BUILDERS))))
+    if not name:
+        raise ValueError("the size needs a name")
+    dims = {}
+    for piece in dimtext.replace(";", " ").split():
+        if "=" not in piece:
+            raise ValueError("dimension %r is not name=value" % piece)
+        k, v = piece.split("=", 1)
+        try:
+            dims[k.strip()] = float(v)
+        except ValueError:
+            raise ValueError("dimension %s=%s is not a number" % (k, v))
+    need, _b = _KIND_BUILDERS[kind]
+    miss = [k for k in need if k not in dims]
+    if miss:
+        raise ValueError("kind %s needs %s; missing %s"
+                         % (kind, ", ".join(need), ", ".join(miss)))
+    bad = [k for k in need if dims[k] <= 0.0]
+    if bad:
+        raise ValueError("dimension(s) %s must be greater than zero"
+                         % ", ".join(bad))
+    return (cat or "Custom", std or "Custom", fam or "Custom sections",
+            name, kind, {k: dims[k] for k in need})
+
+
+def load_user_sections(path=None, text=None):
+    """Read the user section file and register every row.
+
+    Returns (added, problems) - problems being (line number, reason) pairs,
+    so the workbench can SAY which rows it could not use instead of leaving
+    a size quietly missing."""
+    global _USER_LOADED
+    if text is None:
+        p = path or USER_SECTION_FILE
+        if not os.path.isfile(p):
+            _USER_LOADED = True
+            return 0, []
+        try:
+            with open(p, encoding="utf-8") as fh:
+                text = fh.read()
+        except Exception as e:
+            _USER_LOADED = True
+            return 0, [(0, "could not read %s (%s)" % (p, e))]
+    added = 0; problems = []
+    known = set(nm for (_c, _s, _f, nm, _k, _d) in _USER_ROWS)
+    for ln, line in enumerate(text.split("\n"), start=1):
+        try:
+            row = parse_user_row(line)
+        except ValueError as e:
+            problems.append((ln, str(e)))
+            continue
+        if row is None:
+            continue
+        cat, std, fam, name, kind, dims = row
+        if name in _NAME2BUILDER or name in known:
+            problems.append((ln, "the name %r is already in the library" % name))
+            continue
+        need, build = _KIND_BUILDERS[kind]
+        _reg(fam, name, (lambda d=dict(dims), b=build: b(d)), kind, dict(dims))
+        _USER_ROWS.append((cat, std, fam, name, kind, dict(dims)))
+        known.add(name)
+        added += 1
+    _USER_LOADED = True
+    return added, problems
+
+
+def add_user_section(cat, std, fam, name, kind, dims, path=None):
+    """Register one section and append it to the user file so it is still
+    there next time. Returns the line written."""
+    row = "%s,%s,%s,%s,%s,%s" % (
+        cat, std, fam, name, kind,
+        ";".join("%s=%g" % (k, dims[k]) for k in _KIND_BUILDERS[kind][0]))
+    parsed = parse_user_row(row)          # validate before touching the file
+    if parsed is None:
+        raise ValueError("that row would be ignored")
+    if name in _NAME2BUILDER:
+        raise ValueError("the name %r is already in the library" % name)
+    p = path or USER_SECTION_FILE
+    new = not os.path.isfile(p)
+    with open(p, "a", encoding="utf-8") as fh:
+        if new:
+            fh.write("# DynFrame user sections - see dynframe_profiles.py for "
+                     "the column meanings\n")
+            fh.write("category,standard,family,name,kind,dims\n")
+        fh.write(row + "\n")
+    need, build = _KIND_BUILDERS[kind]
+    _reg(fam, name, (lambda d=dict(dims), b=build: b(d)), kind, dict(dims))
+    _USER_ROWS.append((cat, std, fam, name, kind, dict(dims)))
+    return row
+
+
+def _user_catalogue():
+    """The catalogue rows contributed by the user file, de-duplicated."""
+    if not _USER_LOADED:
+        load_user_sections()
+    out = []
+    for (cat, std, fam, _nm, _k, _d) in _USER_ROWS:
+        key = (cat, std, fam, fam)
+        if key not in out:
+            out.append(key)
+    return out
+
+
+def user_section_rows():
+    """What the user file contributed, for reporting."""
+    if not _USER_LOADED:
+        load_user_sections()
+    return list(_USER_ROWS)

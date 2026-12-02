@@ -228,6 +228,15 @@ the length and the cost becomes near-linear:
   straight-edge filter is checked on a 90° arc of radius 1000 (length 1570.8,
   chord 1414.2), which is refused rather than placed as a 1414 mm straight
   member.
+- **Section catalogue** — every family is reachable and none is listed twice
+  under one standard; a family published under several (IPE is DIN 1025-5 and
+  EN 10365 alike) is reachable under each. Every user-table row is validated
+  with a reason — too few columns, an unknown shape, a missing, zero or
+  non-numeric dimension, a missing name, a name that clashes with a built-in
+  size — and a good row is checked to land in the library for real: Round D777
+  comes out with A = 474168 mm² against πd²/4 = 474168 and sits at its own
+  category/standard/family. The shipped `sections_user.csv` is asserted to
+  contain no data rows, i.e. no invented section dimensions.
 - **Materials** — every one of the 87 densities is converted back to kg/m³
   and required to be physical (370–11340 across the table), every E, G and
   strength positive, every ν below 0.5, and G checked against E/2(1+ν) —

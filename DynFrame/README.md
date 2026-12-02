@@ -58,8 +58,10 @@ macOS/Linux).
     pictograms** on the category list.
   - **Frame Member** — **Category → Standard → Family → Size**, so you
     narrow by shape, then by the standard the section is rolled to, then by
-    family: 7 categories, 13 families, 209 sizes, with every size reachable
-    (the catalogue refuses to build a tree that strands one). The size list
+    family: 7 categories, 13 families (22 entries, since a family published
+    under more than one standard appears under each), 209 sizes, with every
+    size reachable — the catalogue refuses to build a tree that strands one,
+    or that lists a family twice under one standard. The size list
     drops the family prefix the combo above already shows — *80x80x5*, not
     *SHS 80x80x5* — while the full name is what gets stored. Plus
     **Material** and **Appearance** ("As Material" colours by what it is
@@ -87,6 +89,24 @@ macOS/Linux).
   edge. Members use a **stable orientation frame**, so I-beams / angles /
   channels no longer roll or flip randomly. Each member stores its
   *skeleton* (centre-line), profile and twist, so later edits stay robust.
+- **Custom Section** — add a size by its dimensions: shape (I, channel,
+  angle, box, CHS, tee, flat, round), name, category/standard/family, and the
+  dimensions in mm. It joins the library **permanently** — written to
+  `sections_user.csv` beside the workbench, so it survives a restart and an
+  update — and is first class: the Insert Frame picker, the analysis and the
+  EN 1993 check all treat it like a built-in size. The command reports the
+  computed A, I_z, I_y, I_t and kg/m so you can check it against the table you
+  typed from.
+  - **DIN** is a real standard in the picker, not a label: DIN 1025-2/-3/-5
+    (IPB/IPBl/IPE), 1026-1 (UPN), 1028 and 1029 (angles), 1024 (tees), 1017
+    (flat) and 1013 (round) are the same physical sections as their EN tables,
+    so they are listed under both.
+  - The DIN tables that are **not** shipped — 59410 hollow sections, 2448
+    tubes, 1025-1 INP, 1025-4 HEM, 1026-2 UPE — are absent on purpose. A
+    section dimension that is guessed at is worse than one that is missing,
+    because somebody sizes steel from it. Paste the real table into
+    `sections_user.csv` (or add sizes one at a time with Custom Section) and
+    it is immediately as good as a built-in one.
 - **Materials** — 87 materials in 10 groups: structural steels (S235…S690QL,
   weathering, galvanised, rebar, strand), stainless (1.4301/1.4401/1.4404,
   lean and standard duplex, ferritic), cast and wrought iron, aluminium

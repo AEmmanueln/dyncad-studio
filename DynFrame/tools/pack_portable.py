@@ -18,6 +18,20 @@ def pack(out=None):
     src = os.path.join(FreeCAD.getUserAppDataDir(), "Mod", "DynFrame")
     if not os.path.isdir(src):
         raise IOError("DynFrame is not installed at %s" % src)
+    # If this script itself predates part of the release, the copy being
+    # packaged is incomplete - better to say so than to hand someone a zip
+    # that is quietly missing files.
+    man = os.path.join(src, "MANIFEST.txt")
+    if os.path.isfile(man):
+        want = [l.strip() for l in open(man, encoding="utf-8") if l.strip()]
+        missing = [f for f in want
+                   if not os.path.isfile(os.path.join(src, *f.split("/")))]
+        if missing:
+            print("WARNING: this install is missing %d file(s) the manifest "
+                  "lists, e.g. %s" % (len(missing), ", ".join(missing[:4])))
+            print("         Run the updater again first, then re-run this - "
+                  "otherwise the zip carries the same gaps to the other PC.")
+            print("")
     if out is None:
         out = OUT or os.path.join(os.path.expanduser("~"),
                                   "DynFrame_portable.zip")

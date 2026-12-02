@@ -4904,6 +4904,31 @@ print("  all %d categories have a section pictogram and every part of it "
 
 # the widget tree itself is built and walked in tests/test_panel.py, which
 # needs a Qt stand-in far too permissive to let loose in this file
+# a curved edge has end vertices like any other, and taking those as a
+# member's ends turns it into the CHORD: a 90-degree arc of radius 1000 is
+# 1570.8 long but its chord is 1414.2, so the member would come out 10 %
+# short and straight, with nothing saying so.
+class _E:
+    def __init__(s, L): s.Length = L
+
+
+_a0, _b0 = Vec(0, 0, 0), Vec(1000, 0, 0)
+assert C._edge_is_straight(_E(1000.0), _a0, _b0)
+assert C._edge_is_straight(_E(1000.0000001), _a0, _b0)      # rounding only
+assert not C._edge_is_straight(_E(1001.0), _a0, _b0)
+_R, _th = 1000.0, _mtb.pi / 2.0
+_arcL = _R * _th
+_chord = 2.0 * _R * _mtb.sin(_th / 2.0)
+assert not C._edge_is_straight(_E(_arcL), Vec(0, 0, 0), Vec(_chord, 0, 0))
+# an edge that cannot report a length is taken as straight - that is the
+# case under these mocks, and refusing to place anything would cost more
+# than a wrong guess there does
+assert C._edge_is_straight(W(), _a0, _b0) if False else \
+    C._edge_is_straight(type("N", (), {})(), _a0, _b0)
+assert not C._edge_is_straight(_E(5.0), _a0, _a0)            # zero chord
+print("  a 90-degree arc of R=1000 (length %.1f, chord %.1f) is refused as a "
+      "straight member, and an edge with no length to report is accepted"
+      % (_arcL, _chord))
 print("insert frame OK")
 
 # =====================================================================

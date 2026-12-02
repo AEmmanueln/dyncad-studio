@@ -438,11 +438,41 @@ def _edges_of(shp, out):
         pass
 
 
-def collect_edges():
-    """Return (p1, p2, source_name, edge_index) for each selected straight
-    edge, so each member can remember the sketch edge it came from and be
-    rebuilt if the sketch moves."""
-    out = []
+def _edge_is_straight(edge, a, b, rel=1e-6):
+    """Is this edge actually a straight line between its end vertices?
+
+    An arc, a spline or any other curve has end vertices too, and taking
+    those as a member's ends turns it into the CHORD - a curved rafter drawn
+    in a sketch quietly becomes a straight one, with the wrong length and
+    the wrong geometry, and nothing says so. Comparing the edge's own length
+    against the distance between its ends settles it for any curve type,
+    including ones with no Curve attribute to interrogate.
+
+    An edge that cannot report a length is taken as straight: that is the
+    case under the test mocks, and a wrong guess there costs nothing, while
+    refusing to place anything would."""
+    L = getattr(edge, "Length", None)
+    if L is None:
+        return True
+    try:
+        chord = a.distanceToPoint(b)
+    except Exception:
+        return True
+    if chord <= TOL:
+        return False
+    return float(L) <= chord * (1.0 + rel)
+
+
+def collect_edges_ex():
+    """(straight, curved): the selected edges split by whether they really
+    are straight lines.
+
+    `straight` holds (p1, p2, source name, edge index) so each member can
+    remember the sketch edge it came from and be rebuilt if the sketch moves.
+    `curved` holds (source name, edge index) for the arcs and splines that
+    were left out, so the caller can SAY so - silently chording them is how a
+    curved rafter becomes a straight one."""
+    out = []; curved = []
     for so in FreeCADGui.Selection.getSelectionEx():
         obj = so.Object
         names = list(getattr(so, "SubElementNames", []) or [])
@@ -458,7 +488,10 @@ def collect_edges():
                             idx = int(nm[4:])
                         except Exception:
                             idx = 0
-                        out.append((a, b, obj.Name, idx))
+                        if _edge_is_straight(sub, a, b):
+                            out.append((a, b, obj.Name, idx))
+                        else:
+                            curved.append((obj.Name, idx))
         elif getattr(obj, "Shape", None) is not None:
             try:
                 g = global_shape(obj)
@@ -469,12 +502,24 @@ def collect_edges():
                     a = FreeCAD.Vector(e.Vertexes[0].Point)
                     b = FreeCAD.Vector(e.Vertexes[-1].Point)
                     if a.distanceToPoint(b) > TOL:
-                        out.append((a, b, obj.Name, i))
+                        if _edge_is_straight(e, a, b):
+                            out.append((a, b, obj.Name, i))
+                        else:
+                            curved.append((obj.Name, i))
     uniq = []
     for a, b, src, idx in out:
         if not any(s == src and ix == idx for _, _, s, ix in uniq):
             uniq.append((a, b, src, idx))
-    return uniq
+    cu = []
+    for src, idx in curved:
+        if (src, idx) not in cu:
+            cu.append((src, idx))
+    return uniq, cu
+
+
+def collect_edges():
+    """The straight selected edges, as (p1, p2, source name, edge index)."""
+    return collect_edges_ex()[0]
 
 
 def group(doc):
@@ -991,6 +1036,21 @@ def _if_icon(cat, px=18):
         return None
 
 
+def _placement_key(p1, p2, src, idx):
+    """A stable identity for one placement.
+
+    An edge is identified by the object and edge number it came from, so the
+    same line clicked twice is the same placement and not a second member on
+    top of the first. A pair of picked POINTS has no edge behind it, so it is
+    identified by its rounded endpoints instead - to a micron, which is finer
+    than any frame is drawn and coarse enough that the same vertex picked
+    again hashes the same."""
+    if src:
+        return ("e", str(src), int(idx))
+    return ("p",) + tuple(round(float(v), 3) for v in
+                          (p1.x, p1.y, p1.z, p2.x, p2.y, p2.z))
+
+
 def _insert_frame_classes():
     """(ui, task, dialog) for Insert Frame, built on demand.
 
@@ -1014,6 +1074,10 @@ def _insert_frame_classes():
             self._on_close = on_close
             self._mode = "edges"
             self._picked = []        # [(p1, p2, source name, edge index)]
+            self._order = []         # placement keys, in the order picked
+            self._placed = {}        # key -> the member object standing there
+            self._curved = []        # arcs/splines left out of the selection
+            self._sig = None         # settings signature, to spot a change
             self._total = 0
             self._loading = False
             self._recent = {"rot": [], "offa": [], "offb": []}
@@ -1162,6 +1226,14 @@ def _insert_frame_classes():
             self.b_edge.setChecked(True)
             self.b_edge.clicked.connect(lambda *a: self._set_mode("edges"))
             self.b_pts.clicked.connect(lambda *a: self._set_mode("points"))
+            self.b_rem = self._tool("\u2212", "Remove the placements you have "
+                                    "selected in the 3D view (the member or "
+                                    "the line it sits on), and delete their "
+                                    "members", self._remove_selected, 24)
+            self.b_clr = self._tool("\u232b", "Remove every placement made "
+                                    "since this panel opened",
+                                    self._clear_all, 24)
+            rh.addWidget(self.b_rem); rh.addWidget(self.b_clr)
             f.addRow("Placement", row)
 
             # ---- Frame Member ----
@@ -1269,12 +1341,14 @@ def _insert_frame_classes():
             lay.addStretch(1)
             br = QW.QHBoxLayout(); br.setSpacing(4)
             br.addStretch(1)
-            self.b_ok = self._flat("OK", "Insert the members and close")
-            self.b_cancel = self._flat("Cancel", "Close without inserting")
-            self.b_apply = self._tool("+", "Insert and stay open for the next "
-                                      "run", lambda *a: self._insert(False))
-            self.b_ok.clicked.connect(lambda *a: self._insert(True))
-            self.b_cancel.clicked.connect(lambda *a: self._on_close())
+            self.b_ok = self._flat("OK", "Keep the members placed and close")
+            self.b_cancel = self._flat(
+                "Cancel", "Close and take back everything this panel placed")
+            self.b_apply = self._tool("+", "Keep what is placed and start a "
+                                      "fresh run without closing",
+                                      lambda *a: self._commit(False))
+            self.b_ok.clicked.connect(lambda *a: self._commit(True))
+            self.b_cancel.clicked.connect(lambda *a: self._cancel())
             br.addWidget(self.b_ok); br.addWidget(self.b_cancel)
             br.addSpacing(8); br.addWidget(self.b_apply)
             lay.addLayout(br)
@@ -1372,10 +1446,13 @@ def _insert_frame_classes():
             self._sync()
 
         def _set_mode(self, mode):
+            if mode != self._mode and self._order:
+                # placements belong to the mode that made them; switching
+                # with members standing would strand them
+                self._forget(list(self._placed.keys()))
             self._mode = mode
             self.b_edge.setChecked(mode == "edges")
             self.b_pts.setChecked(mode == "points")
-            self._picked = []
             self._set_selector("place")
 
         def _sel_points(self):
@@ -1410,22 +1487,226 @@ def _insert_frame_classes():
             self.status.setText("Aligned: rotate %.2f deg." % ang)
 
         def _poll(self):
+            """Follow the 3D view: a line clicked is a member placed.
+
+            Picks ACCUMULATE. Replacing the list from the live selection on
+            each tick - the obvious thing, and what this did first - means
+            clicking a second line throws the first away, because FreeCAD
+            replaces the selection unless you hold Ctrl, and clicking empty
+            space loses the lot. Here a pick is added, the member appears at
+            once, and the only way a placement goes is through Remove."""
             try:
                 if not self.root.isVisible():
                     return
                 if self.sel_align.isChecked():
                     self._grab_align()
-                elif self.sel_place.isChecked():
-                    if self._mode == "edges":
-                        self._picked = collect_edges()
-                    else:
-                        self._picked = [
-                            (FreeCAD.Vector(*a), FreeCAD.Vector(*b), "", 0)
-                            for (a, b) in _pairs_from_points(
-                                [(p.x, p.y, p.z) for p in self._sel_points()])]
+                    self._sync()
+                    return
+                if self._placed and self._settings_changed():
+                    self._rebuild_placed()
+                if not self.sel_place.isChecked():
+                    self._sync()
+                    return
+                fresh = self._read_selection()
             except Exception:
                 return
+            new = [it for it in fresh
+                   if _placement_key(*it) not in self._placed]
+            if new:
+                try:
+                    self._add(new)
+                except Exception as e:
+                    self.status.setText("Could not place that (%s)." % e)
             self._sync()
+
+        def _read_selection(self):
+            """What is selected now, as placements. Members already placed
+            are skipped: a member solid has edges of its own, and selecting
+            one must not grow a frame on the frame."""
+            if self._mode == "points":
+                return [(FreeCAD.Vector(*a), FreeCAD.Vector(*b), "", 0)
+                        for (a, b) in _pairs_from_points(
+                            [(p.x, p.y, p.z) for p in self._sel_points()])]
+            got, curved = collect_edges_ex()
+            self._curved = curved
+            mine = set()
+            try:
+                doc = FreeCAD.ActiveDocument
+                if doc is not None:
+                    mine = set(o.Name for o in doc.Objects if is_member(o))
+            except Exception:
+                pass
+            return [it for it in got if it[2] not in mine]
+
+        # ---------- live placement ----------
+        def _settings_changed(self):
+            sig = repr(sorted(self._cfg().items()))
+            if sig == self._sig:
+                return False
+            first = self._sig is None
+            self._sig = sig
+            return not first
+
+        def _make(self, p1, p2, src, idx, c, rgb):
+            m = make_member(FreeCAD.ActiveDocument, c["size"], p1, p2,
+                            c["twist"], c["align"], c["offa"], c["offb"],
+                            c["rotanchor"])
+            if m is None:
+                return None
+            _set(m, "App::PropertyString", "Material", c["material"])
+            _set(m, "App::PropertyString", "MemberAppearance", c["appearance"])
+            if src:
+                # only a member that still maps 1:1 onto a sketch edge can be
+                # rebuilt from it; a merged run spans several, so it keeps none
+                _set(m, "App::PropertyString", "MemberSource", src)
+                _set(m, "App::PropertyInteger", "MemberSourceIndex", idx)
+            try:
+                m.ViewObject.ShapeColor = rgb
+            except Exception:
+                pass
+            group(FreeCAD.ActiveDocument).addObject(m)
+            return m
+
+        def _add(self, items):
+            doc = FreeCAD.ActiveDocument
+            if doc is None:
+                return
+            c = self._cfg()
+            if not c["size"]:
+                self.status.setText("Choose a size first.")
+                return
+            self._sig = repr(sorted(c.items()))
+            for it in items:
+                self._picked.append(it)
+                k = _placement_key(*it)
+                self._order.append(k)
+                self._placed[k] = None
+            self._total += len(items)
+            if c["merge"]:
+                # a merge can only be decided once all the lines are in, so
+                # every pick re-materialises the runs
+                self._rebuild_placed()
+                return
+            doc.openTransaction("DynFrame: place member")
+            rgb = _appearance_rgb(c["appearance"], c["material"])
+            for it in items:
+                self._placed[_placement_key(*it)] = self._make(
+                    it[0], it[1], it[2], it[3], c, rgb)
+            doc.commitTransaction()
+            doc.recompute()
+
+        def _drop_members(self, keys):
+            doc = FreeCAD.ActiveDocument
+            for k in keys:
+                m = self._placed.get(k)
+                if m is None:
+                    continue
+                try:
+                    doc.removeObject(m.Name)
+                except Exception:
+                    pass
+                self._placed[k] = None
+
+        def _rebuild_placed(self):
+            """Re-make every member this panel has placed.
+
+            Needed when the section, material or orientation changes - the
+            members already standing have to follow or the preview lies - and
+            whenever Merge is on, because WHICH members exist then depends on
+            the whole set rather than on the latest pick."""
+            doc = FreeCAD.ActiveDocument
+            if doc is None:
+                return
+            c = self._cfg()
+            if not c["size"]:
+                return
+            self._sig = repr(sorted(c.items()))
+            rgb = _appearance_rgb(c["appearance"], c["material"])
+            doc.openTransaction("DynFrame: update placed members")
+            self._drop_members(list(self._placed.keys()))
+            runs = self._merged()
+            if runs is None:
+                for it in self._picked:
+                    self._placed[_placement_key(*it)] = self._make(
+                        it[0], it[1], it[2], it[3], c, rgb)
+            else:
+                # a merged member belongs to the first pick of its run, which
+                # is also the key Remove finds from that line
+                for (ra, rb, ch) in runs:
+                    it = self._picked[ch[0]]
+                    one = len(ch) == 1
+                    self._placed[_placement_key(*it)] = self._make(
+                        FreeCAD.Vector(*ra), FreeCAD.Vector(*rb),
+                        it[2] if one else "", it[3] if one else 0, c, rgb)
+            doc.commitTransaction()
+            doc.recompute()
+
+        def _forget(self, keys):
+            keys = set(keys)
+            if not keys:
+                return 0
+            doc = FreeCAD.ActiveDocument
+            if doc is not None:
+                doc.openTransaction("DynFrame: remove placement")
+            self._drop_members(keys)
+            self._picked = [it for it in self._picked
+                            if _placement_key(*it) not in keys]
+            self._order = [k for k in self._order if k not in keys]
+            for k in keys:
+                self._placed.pop(k, None)
+            if doc is not None:
+                doc.commitTransaction()
+            if self._picked and self.merge.isChecked():
+                self._rebuild_placed()        # the runs change shape
+            elif doc is not None:
+                doc.recompute()
+            self._sync()
+            return len(keys)
+
+        def _remove_selected(self, *a):
+            """Remove the placements selected in the 3D view - either the
+            member standing there, or the line it was placed on."""
+            want = set()
+            try:
+                sel = FreeCADGui.Selection.getSelectionEx()
+            except Exception:
+                sel = []
+            names = set()
+            for so in sel:
+                try:
+                    names.add(so.Object.Name)
+                except Exception:
+                    pass
+                for nm in list(getattr(so, "SubElementNames", []) or []):
+                    if nm.startswith("Edge"):
+                        try:
+                            want.add(("e", so.Object.Name, int(nm[4:])))
+                        except Exception:
+                            pass
+            for k, m in list(self._placed.items()):
+                if m is not None and getattr(m, "Name", None) in names:
+                    want.add(k)
+            want &= set(self._placed.keys())
+            if not want:
+                # nothing recognisable selected: take the last one placed,
+                # which is what an undo-shaped button should do
+                if not self._order:
+                    self.status.setText("Nothing placed yet.")
+                    return
+                self._forget({self._order[-1]})
+                self.status.setText("Removed the last placement. Select a "
+                                    "member, or the line it sits on, to "
+                                    "remove a particular one.")
+                return
+            nd = self._forget(want)
+            self.status.setText("Removed %d placement(s)." % nd)
+
+        def _clear_all(self, *a):
+            if not self._order:
+                self.status.setText("Nothing placed yet.")
+                return
+            nd = self._forget(list(self._placed.keys()))
+            self.status.setText("Removed all %d placement(s)." % nd)
 
         def _merged(self):
             if not self.merge.isChecked():
@@ -1437,6 +1718,7 @@ def _insert_frame_classes():
             """Keep every dependent control honest: what is enabled, what the
             prompt says, and the counts."""
             n = len(self._picked)
+            placed = len([m for m in self._placed.values() if m is not None])
             try:
                 doc = FreeCAD.ActiveDocument
                 have = len([o for o in doc.Objects if is_member(o)]) if doc \
@@ -1444,8 +1726,8 @@ def _insert_frame_classes():
             except Exception:
                 have = 0
             try:
-                self.counter.setText("%d | %d" % (n, have))
-                for b in (self.b_ok, self.b_apply):
+                self.counter.setText("%d | %d" % (placed, have))
+                for b in (self.b_ok, self.b_apply, self.b_rem, self.b_clr):
                     b.setEnabled(n > 0)
                 # with no rotation there is nothing for 'about which point' to
                 # decide, so it greys out - as it does in the panel this
@@ -1454,20 +1736,23 @@ def _insert_frame_classes():
                 if n == 0:
                     self.sel_place.setText("↖  /  Select Line")
                 elif self._mode == "edges":
-                    m = self._merged()
                     self.sel_place.setText(
-                        "↖  /  %d line%s%s" %
-                        (n, "" if n == 1 else "s",
-                         "  →  %d member(s)" % len(m) if m is not None
-                         else ""))
+                        "↖  /  %d line%s placed as %d member%s"
+                        % (n, "" if n == 1 else "s", placed,
+                           "" if placed == 1 else "s"))
                 else:
                     self.sel_place.setText(
                         "↖  /  %d member%s between points"
-                        % (n, "" if n == 1 else "s"))
+                        % (placed, "" if placed == 1 else "s"))
+                if self._curved:
+                    self.status.setText(
+                        "%d curved edge(s) ignored - a member along an arc "
+                        "would be its chord: wrong length, wrong shape. Use "
+                        "Arc Members for those." % len(self._curved))
                 sb = _mw().statusBar() if _mw() is not None else None
                 if sb is not None:
                     sb.showMessage("Select a line or drag a window" if n == 0
-                                   else "%d selected" % n)
+                                   else "%d placed" % placed)
             except Exception:
                 pass
 
@@ -1646,54 +1931,23 @@ def _insert_frame_classes():
             self.status.setText("Copied from %s." % m.Label)
 
         # ---------- insert ----------
-        def _insert(self, close):
-            doc = FreeCAD.ActiveDocument
-            if doc is None:
-                err("No open document."); return
-            segs = list(self._picked)
-            if not segs:
-                self.status.setText("Nothing picked yet - select the lines the "
+        # ---------- finishing ----------
+        def _release(self):
+            """Let go of the placements WITHOUT deleting them: they are built
+            and committed, this panel just stops tracking them."""
+            self._picked = []; self._order = []; self._placed = {}
+
+        def _commit(self, close):
+            """OK and +. The members are already standing - they were placed
+            as each line was picked - so there is nothing left to build here.
+            OK lets go and closes; + lets go and clears the set so the next
+            run starts fresh, with the section still set up."""
+            placed = len([m for m in self._placed.values() if m is not None])
+            if placed == 0:
+                self.status.setText("Nothing placed yet - click the lines the "
                                     "members should run along.")
                 return
-            c = self._cfg()
-            if not c["size"]:
-                self.status.setText("No size chosen."); return
-            runs = self._merged()
-            if runs is not None:
-                segs = [(FreeCAD.Vector(*ra), FreeCAD.Vector(*rb),
-                         segs[ch[0]][2] if len(ch) == 1 else "",
-                         segs[ch[0]][3] if len(ch) == 1 else 0)
-                        for (ra, rb, ch) in runs]
-            rgb = _appearance_rgb(c["appearance"], c["material"])
-            doc.openTransaction("DynFrame: insert frame")
-            grp = group(doc)
-            n = 0
-            for (p1, p2, src, idx) in segs:
-                m = make_member(doc, c["size"], p1, p2, c["twist"], c["align"],
-                                c["offa"], c["offb"], c["rotanchor"])
-                if m is None:
-                    continue
-                _set(m, "App::PropertyString", "Material", c["material"])
-                _set(m, "App::PropertyString", "MemberAppearance",
-                     c["appearance"])
-                if src:
-                    # only a member that still maps 1:1 onto a sketch edge can
-                    # be rebuilt from it; a merged run spans several, so it
-                    # deliberately keeps no source
-                    _set(m, "App::PropertyString", "MemberSource", src)
-                    _set(m, "App::PropertyInteger", "MemberSourceIndex", idx)
-                try:
-                    m.ViewObject.ShapeColor = rgb
-                except Exception:
-                    pass
-                grp.addObject(m)
-                n += 1
-            doc.commitTransaction()
-            doc.recompute()
-            for k in ("rot", "offa", "offb"):
-                self._remember(k, float(self._spin(k).value()))
-            self._total += n
-            FreeCAD.Console.PrintMessage("DynFrame: inserted %d member(s)\n" % n)
+            self._release()
             if close:
                 self._on_close()
                 return
@@ -1701,10 +1955,17 @@ def _insert_frame_classes():
                 FreeCADGui.Selection.clearSelection()
             except Exception:
                 pass
-            self._picked = []
             self._sync()
-            self.status.setText("Inserted %d member(s), %d this session. Pick "
-                                "the next run." % (n, self._total))
+            self.status.setText("Kept %d member(s), %d this session. Pick the "
+                                "next run." % (placed, self._total))
+
+        def _cancel(self):
+            """Cancel takes back what this panel put in. Placement is live, so
+            there is no other sensible reading of it - and the button says how
+            many will go."""
+            if self._order:
+                self._clear_all()
+            self._on_close()
 
         def shutdown(self):
             try:

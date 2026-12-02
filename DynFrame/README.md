@@ -32,13 +32,28 @@ macOS/Linux).
     straight off a member already in the model.
   - **Zoom** — fit / in / out, so you can get to the lines you want without
     leaving the panel.
-  - **Placement** — a selection field that reads *Select Line* and becomes
-    *"7 lines → 4 members"* as you pick, in *on edges* mode (a member along
-    each line) or *between points* (a member between each consecutive pair
-    of picked vertices). It and **Align** are mutually exclusive, so only
-    one of them takes your picks at a time. A counter shows
-    *picked | members already in the model*, and the FreeCAD status bar
-    says what it wants.
+  - **Placement is live** — a line clicked is a **member placed**, there and
+    then; the field reads *"7 lines placed as 4 members"* as you go. Picks
+    **accumulate**: FreeCAD replaces the selection unless you hold Ctrl, so
+    a panel that merely read the live selection would throw away the first
+    line when you clicked the second, and lose the lot when you clicked
+    empty space. **−** takes back the placements you have selected (the
+    member, or the line it sits on) and deletes their members; with nothing
+    selected it takes back the last one. **⌫** takes back all of them.
+    Changing the section, material or orientation **re-makes the members
+    already standing**, so the preview cannot lie, and with **Merge** on
+    every pick re-materialises the runs. **OK** keeps what is placed and
+    closes; **+** keeps it and starts a fresh run; **Cancel** takes back
+    everything this panel placed.
+  - *On edges* (a member along each line) or *between points* (a member
+    between each consecutive pair of picked vertices). Placement and
+    **Align** are mutually exclusive, so only one takes your picks at a
+    time. A counter shows *placed | members already in the model*.
+  - **Curved edges are refused, not chorded.** An arc has end vertices like
+    any other edge, and taking those as a member's ends makes it the chord —
+    a 90° arc of radius 1000 is 1570.8 long but its chord is 1414.2, so the
+    member would come out 10 % short and straight with nothing saying so.
+    The panel counts them and says to use **Arc Members** instead.
   - **Collapsible sections** with disclosure triangles, and **section
     pictograms** on the category list.
   - **Frame Member** — **Category → Standard → Family → Size**, so you

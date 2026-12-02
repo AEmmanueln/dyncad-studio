@@ -218,7 +218,16 @@ the length and the cost becomes near-linear:
   as *Placement, Category, Standard, Family, Size, Material, Appearance,
   Rotate, Offset A, Offset B, Align* in that order, that the cascade works
   both ways (picking CHS 88.9x4.0 walks all four combos back to it), that
-  the zoom row reaches the 3D view, and that the enabling rules hold.
+  the zoom row reaches the 3D view, and that the enabling rules hold. It also
+  drives **live placement** against a fake document: three clicks (one
+  repeated) plus a click on empty space leave exactly two members where
+  reading the live selection would have left one; Remove takes back the last
+  placement, or a named one by the line it sits on; two collinear picks under
+  Merge leave one member spanning both; changing the size or rotation re-makes
+  what is already standing; Cancel takes everything back and OK keeps it. The
+  straight-edge filter is checked on a 90° arc of radius 1000 (length 1570.8,
+  chord 1414.2), which is refused rather than placed as a 1414 mm straight
+  member.
 - **Materials** — every one of the 87 densities is converted back to kg/m³
   and required to be physical (370–11340 across the table), every E, G and
   strength positive, every ν below 0.5, and G checked against E/2(1+ν) —

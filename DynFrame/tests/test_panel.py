@@ -287,6 +287,7 @@ assert ui.rotpt.isEnabled()
 ui.rot.setValue(0.0); ui._sync()
 assert not ui.rotpt.isEnabled()
 ui._picked = [(Vec(0, 0, 0), Vec(1000, 0, 0), "Sketch", 1)]
+ui._placed = {C._placement_key(*ui._picked[0]): W()}
 ui._sync()
 assert ui.b_ok.isEnabled() and ui.b_apply.isEnabled()
 assert ui.counter.text().startswith("1 | "), ui.counter.text()
@@ -295,15 +296,16 @@ print("enabling rules       : OK/+ dead until something is picked; "
       "'Rotate Around Selected Point' greyed until Rotate is non-zero; "
       "selector reads %r" % ui.sel_place.text())
 
-# merge is reflected in the prompt before anything is built
+# the prompt says how the picks turned into members, which is how a merge
+# shows up at a glance
 ui._picked = [(Vec(0, 0, 0), Vec(1000, 0, 0), "S", 1),
               (Vec(1000, 0, 0), Vec(2000, 0, 0), "S", 2)]
-ui.merge.setChecked(True); ui._sync()
-assert "2 lines" in ui.sel_place.text() and "1 member" in ui.sel_place.text(), \
-    ui.sel_place.text()
-ui.merge.setChecked(False); ui._sync()
-assert "member" not in ui.sel_place.text(), ui.sel_place.text()
-print("merge preview        : %r" % "2 lines  ->  1 member(s)")
+ui._placed = {C._placement_key(*ui._picked[0]): W(),
+              C._placement_key(*ui._picked[1]): None}
+ui._sync()
+assert "2 lines placed as 1 member" in ui.sel_place.text(), ui.sel_place.text()
+print("placement prompt     : %r" % ui.sel_place.text())
+ui._picked = []; ui._placed = {}; ui._sync()
 
 # ---- the two placement modes ----
 ui._set_mode("points")
@@ -351,6 +353,173 @@ ui.shutdown()
 print("hosts                : docked Task panel carries its own OK/Cancel/+ "
       "(no standard button row), and the floating window is there as a "
       "fallback")
+# =====================================================================
+# Live placement: a line clicked is a member placed, and can be removed
+# =====================================================================
+class FakeDoc(object):
+    def __init__(s): s.objs = []
+    def addObject(s, typ, nm): o = W(); o.Name = nm; s.objs.append(o); return o
+    def removeObject(s, nm): s.objs = [o for o in s.objs if o.Name != nm]
+    def getObject(s, nm):
+        for o in s.objs:
+            if o.Name == nm:
+                return o
+        return None
+    def recompute(s): pass
+    def openTransaction(s, *a): pass
+    def commitTransaction(s, *a): pass
+    def abortTransaction(s, *a): pass
+
+
+_made = []
+
+
+def _fake_make_member(doc, size, p1, p2, twist, align, offa=0.0, offb=0.0,
+                      rotanchor=True):
+    o = W()
+    o.Name = "Member%03d" % len(_made)
+    o.Label = o.Name
+    o.MemberProfile = size
+    o.span = (round(p1.x), round(p1.y), round(p1.z),
+              round(p2.x), round(p2.y), round(p2.z))
+    o.twist = twist
+    _made.append(o)
+    doc.objs.append(o)
+    return o
+
+
+C.make_member = _fake_make_member
+C.group = lambda doc: W()
+C._set = lambda o, typ, nm, v: setattr(o, nm, v)
+C.is_member = lambda o: getattr(o, "MemberProfile", None) is not None
+_doc = FakeDoc()
+FreeCAD.ActiveDocument = _doc
+
+_LINES = [(Vec(0, 0, 0), Vec(1000, 0, 0), "Sketch", 1),
+          (Vec(1000, 0, 0), Vec(2000, 0, 0), "Sketch", 2),
+          (Vec(2000, 0, 0), Vec(2000, 1500, 0), "Sketch", 3)]
+_shown = {"edges": [], "curved": []}
+C.collect_edges_ex = lambda: (list(_shown["edges"]), list(_shown["curved"]))
+C.collect_edges = lambda: list(_shown["edges"])
+
+ui2 = ui_cls(lambda: closed.__setitem__("n", closed["n"] + 1))
+ui2._select_size("SHS 50x50x3")
+
+
+def _members():
+    return [o for o in _doc.objs if getattr(o, "MemberProfile", None)]
+
+
+# one click, one member
+_shown["edges"] = [_LINES[0]]
+ui2._poll()
+assert len(_members()) == 1, _members()
+assert ui2.counter.text().startswith("1 | "), ui2.counter.text()
+
+# THE BUG THIS FIXES: clicking a second line must not throw the first away.
+# FreeCAD replaces the selection unless Ctrl is held, so a panel that reads
+# the live selection each tick ends up with one line however many you click.
+_shown["edges"] = [_LINES[1]]
+ui2._poll()
+assert len(_members()) == 2, _members()
+# and clicking the first one again is not a third member on top of it
+_shown["edges"] = [_LINES[0]]
+ui2._poll()
+assert len(_members()) == 2, _members()
+# clicking nothing at all does not lose them either
+_shown["edges"] = []
+ui2._poll()
+assert len(_members()) == 2, _members()
+print("accumulate           : 3 clicks (one repeated) and a click on empty "
+      "space leave exactly 2 members, where reading the live selection "
+      "would have left 1")
+
+# remove: nothing selected -> the last one placed
+ui2._remove_selected()
+assert len(_members()) == 1, _members()
+assert ui2.counter.text().startswith("1 | ")
+# remove a particular one, by the line it sits on
+_shown["edges"] = [_LINES[2]]
+ui2._poll()
+assert len(_members()) == 2
+
+
+class _SO(object):
+    def __init__(s, name, subs): s.Object = W(); s.Object.Name = name
+    SubElementNames = ["Edge1"]
+
+
+FreeCADGui.Selection.getSelectionEx = lambda: [_SO("Sketch", ["Edge1"])]
+ui2._remove_selected()
+assert len(_members()) == 1, [m.span for m in _members()]
+assert _members()[0].span == (2000, 0, 0, 2000, 1500, 0), _members()[0].span
+FreeCADGui.Selection.getSelectionEx = lambda: []
+print("remove               : with nothing selected it takes back the last "
+      "placement; selecting a line takes back that one and leaves the rest")
+
+# clear all
+ui2._clear_all()
+assert _members() == [] and ui2._order == []
+print("clear                : takes back every placement this panel made")
+
+# merge: two collinear lines must leave ONE member spanning both
+ui2.merge.setChecked(True)
+_shown["edges"] = [_LINES[0]]
+ui2._poll()
+_shown["edges"] = [_LINES[1]]
+ui2._poll()
+assert len(_members()) == 1, [m.span for m in _members()]
+assert _members()[0].span == (0, 0, 0, 2000, 0, 0), _members()[0].span
+print("merge, live          : two collinear lines picked one after the other "
+      "leave ONE member spanning %s" % (_members()[0].span,))
+
+# changing the section re-makes what is already standing
+ui2._select_size("SHS 60x60x4")
+ui2._poll()
+assert len(_members()) == 1, _members()
+assert _members()[0].MemberProfile == "SHS 60x60x4", _members()[0].MemberProfile
+ui2.rot.setValue(30.0)
+ui2._poll()
+assert _members()[0].twist == 30.0, _members()[0].twist
+print("settings follow      : changing size or rotation re-makes the members "
+      "already placed, so the preview cannot lie")
+
+# curved edges are reported, never chorded into a straight member
+_shown["edges"] = []
+_shown["curved"] = [("Sketch", 9), ("Sketch", 10)]
+ui2._poll()
+assert "curved edge" in ui2.status.text(), ui2.status.text()
+assert len(_members()) == 1
+_shown["curved"] = []
+print("curved edges         : %r" % ui2.status.text()[:72])
+
+# Cancel takes back what the panel put in; OK keeps it
+ui2._cancel()
+assert _members() == [], _members()
+_shown["edges"] = [_LINES[0], _LINES[2]]
+ui3 = ui_cls(lambda: closed.__setitem__("n", closed["n"] + 1))
+ui3._select_size("IPE 200")
+ui3._poll()
+assert len(_members()) == 2, _members()
+ui3._commit(True)
+assert len(_members()) == 2, "OK must keep the members"
+assert ui3._order == [] and ui3._placed == {}
+print("OK vs Cancel         : Cancel takes back everything the panel placed, "
+      "OK keeps it and lets go")
+ui2.shutdown(); ui3.shutdown()
+
+# the placement key: an edge is its object and number, a point pair its ends
+assert C._placement_key(Vec(0, 0, 0), Vec(1, 0, 0), "Sketch", 3) == \
+    ("e", "Sketch", 3)
+assert C._placement_key(Vec(5, 0, 0), Vec(9, 0, 0), "Sketch", 3) == \
+    ("e", "Sketch", 3)          # the same edge, wherever it has moved to
+_k1 = C._placement_key(Vec(0, 0, 0), Vec(1000, 0, 0), "", 0)
+_k2 = C._placement_key(Vec(0, 0, 0.0004), Vec(1000, 0, 0), "", 0)
+_k3 = C._placement_key(Vec(0, 0, 1), Vec(1000, 0, 0), "", 0)
+assert _k1 == _k2 and _k1 != _k3
+print("placement key        : an edge is identified by its object and number, "
+      "a picked point pair by its ends to the micron")
+
 print("\nPANEL VERIFIED: every control in the frame-generator layout is "
       "present, the four-level cascade works both ways, and the enabling "
       "rules hold")

@@ -58,7 +58,7 @@ import FreeCADGui
 print(len([c for c in FreeCADGui.listCommands() if c.startswith("DynFrame_")]))
 ```
 
-Expect **94**.
+Expect **96**.
 
 - **0** — almost always step 2 was skipped (or FreeCAD was not restarted).
   It does *not* mean the download failed. If you did both and still get 0,

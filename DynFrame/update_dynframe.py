@@ -65,6 +65,23 @@ def _fetch(rel, verbose=False):
     raise last
 
 
+def _ncmd(dst):
+    """How many commands this release registers, counted from the source
+    just written into `dst` rather than written here as a literal - a
+    hardcoded number goes stale the moment a command is added, and then
+    tells the user a correct install is broken. It reads the DOWNLOADED
+    file, not this script, because the bootstrap execs this from a string
+    and there is no __file__ to look beside."""
+    import re
+    try:
+        src = open(os.path.join(dst, "dynframe_commands.py"),
+                   encoding="utf-8").read()
+        n = len(re.findall(r"^_add\(\"DynFrame_", src, re.M))
+        return n if n > 0 else 0
+    except Exception:
+        return 0
+
+
 def update():
     try:
         import FreeCAD
@@ -99,6 +116,25 @@ def update():
         print("DynFrame is INCOMPLETE. Just run this again - it will retry "
               "only what is missing or short.")
         return False
+    # Remove stale .py files that are no longer part of DynFrame. The
+    # updater otherwise only ever adds and overwrites, so a module renamed
+    # upstream would linger here and could still be imported by its old
+    # name - shadowing its replacement with code nobody is maintaining.
+    # Only .py at the top level, and only names the manifest knows about as
+    # a group; the user's own files and every subfolder are left alone.
+    keep = set(n for n in names if "/" not in n)
+    pruned = []
+    try:
+        for fn in sorted(os.listdir(dst)):
+            if (fn.endswith(".py") and fn not in keep
+                    and os.path.isfile(os.path.join(dst, fn))):
+                os.remove(os.path.join(dst, fn))
+                pruned.append(fn)
+    except Exception as e:
+        print("(could not prune stale modules: %s)" % e)
+    if pruned:
+        print("removed %d stale module(s): %s" % (len(pruned),
+                                                  ", ".join(pruned)))
     print("\nDynFrame updated: %d files -> %s" % (done, dst))
     print("")
     print("NOTHING IS LOADED IN THIS SESSION YET. Finish in this order:")
@@ -110,8 +146,13 @@ def update():
     print("       import FreeCADGui")
     print("       print(len([c for c in FreeCADGui.listCommands()")
     print("                  if c.startswith('DynFrame_')]))")
-    print("     Expect 94. If it is 0, step 2 was missed; any other number")
-    print("     means a partial copy - just run this updater again.")
+    _n = _ncmd(dst)
+    if _n:
+        print("     Expect %d. If it is 0, step 2 was missed; any other" % _n)
+        print("     number means a partial copy - run this updater again.")
+    else:
+        print("     0 means step 2 was missed. A number lower than the")
+        print("     release's command count means a partial copy.")
     return True
 
 

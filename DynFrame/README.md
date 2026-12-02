@@ -484,6 +484,15 @@ spreadsheets at the root.
   by which the analysed loads must be multiplied to buckle the structure
   (λ < 1 = unsafe), plus the buckling mode shape, from the geometric
   stiffness built on the analysed axial forces.
+- **Large models** — the eigen analyses (modal, buckling, response spectrum,
+  harmonic) use a **banded solver**: reverse Cuthill-McKee renumbering, a
+  banded Cholesky, and Lanczos or subspace iteration driven by it. A
+  building's connectivity is local, so the bandwidth barely grows with the
+  model and cost is near-linear instead of cubic — a 385-member building goes
+  from 85 s / 1.4 GB to **5.5 s / 95 MB**, and models that would have needed
+  19 GB dense now run in a few hundred MB. Results are identical (9.4e-12 on
+  frequencies), and when an iteration cannot certify itself it **says so**
+  rather than presenting indicative numbers as final.
 - **Second-order (P-Δ)** — tick *P-Δ* (or pick 2nd order) in Calculate to
   include geometric nonlinearity: the solve iterates with the geometric
   stiffness until it converges, amplifying the displacements and moments

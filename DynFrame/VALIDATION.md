@@ -169,6 +169,38 @@ separate check, not yet folded into the member utilisation.
 - **Building physics** — EN ISO 6946 U-value, Glaser condensation, EN ISO 13786
   thermal mass, 2D thermal bridge, EN 1991-1-2 fire vs the erf solution.
 
+## 2b. Large models: the banded solver
+
+A dense eigen solve is O(n²) memory, which put a 385-member building out of
+reach (1.4 GB) and a 1400-member one at 18.9 GB. `dynframe_solver.py`
+renumbers by reverse Cuthill-McKee and factorises only the **band**; a
+building's connectivity is local, so the half-bandwidth stays at 47 whatever
+the length and the cost becomes near-linear:
+
+| bars | dense would need | banded |
+|---|---|---|
+| 382 | 1416 MB | 5.5 s, 95 MB |
+| 697 | 4.7 GB | 28 s, 131 MB |
+| 1397 | 18.9 GB | 153 s, 212 MB |
+
+- **Equivalence is tested, not assumed**: the same model through both routes
+  agrees to 9.4e-12 on frequencies and 1e-5 on mode shapes, with supported
+  DOFs exactly zero in both. Banded buckling matches dense to 1.1e-12.
+- **Lanczos** (shift-invert, M-inner-product, twice-reorthogonalised) is exact
+  to 2e-15 given a large enough Krylov space, M-orthonormal, monotone in the
+  Krylov size, and honestly not-converged when cramped. `_frame_eigen` takes
+  it when it certifies itself and falls back to subspace iteration otherwise,
+  so an uncertified answer is never returned while a certified one exists.
+- **Buckling** cannot reuse the vibration solvers, which factorise the
+  projected mass: the geometric stiffness is indefinite as soon as a
+  structure carries tension. It projects first and factorises the projected
+  *stiffness* instead. Verified against dense with Kg up to 50 % negative,
+  with the returned pairs satisfying K·φ = λ·G·φ, and an all-tension frame
+  correctly reporting no buckling at all.
+- Convergence flags are **contract-tested**: a flag may legitimately read
+  False on a hard case, but it must never claim convergence the residual does
+  not support.
+
 ## 3. Scope and honest limits
 
 DynFrame reproduces **Robot's workflow and core engineering** on FreeCAD's

@@ -7172,6 +7172,96 @@ def _frame_mass_apply(subel, fine, vec):
     return out
 
 
+def _frame_buckling(subel, fine, fixed, nmodes=4, dense_limit=1800):
+    """Lowest buckling load factors of a meshed frame: (K + lam Kg) phi = 0.
+
+    Small models keep the dense route. Large ones go banded, like the
+    vibration path - but not through the same solver: that one factorises the
+    projected mass, and the geometric stiffness is INDEFINITE as soon as the
+    structure carries tension as well as compression. buckling_eig projects
+    first and factorises the projected STIFFNESS instead, which is positive
+    definite whatever Kg does.
+
+    Returns (lam ascending among positives, Phi in ORIGINAL dof order, info).
+    A model entirely in tension has no positive factor and gives an empty
+    result, which the caller reports as 'nothing to buckle'."""
+    import numpy as np
+    ndof = 6 * len(fine)
+    free = [d for d in range(ndof) if d not in fixed]
+    n = len(free)
+    if n <= 0:
+        raise ValueError("no free degrees of freedom")
+
+    def _local(a, bidx, b):
+        T, L = _beam_T(fine[a], fine[bidx])
+        kl = _beam_k_local(b["E"], b["G"], b["A"], b["Iy"], b["Iz"], b["J"], L)
+        kgl = _beam_kg_local(b["N"], L)
+        return (T.T @ kl @ T, T.T @ kgl @ T,
+                [6 * a + i for i in range(6)] + [6 * bidx + i for i in range(6)])
+
+    if n <= dense_limit:
+        K = np.zeros((ndof, ndof)); Kg = np.zeros((ndof, ndof))
+        for (a, bidx, b) in subel:
+            kg_, kgg, dofs = _local(a, bidx, b)
+            ix = np.ix_(dofs, dofs)
+            K[ix] += kg_; Kg[ix] += kgg
+        Kf = K[np.ix_(free, free)]; Kgf = Kg[np.ix_(free, free)]
+        ev, vecs = np.linalg.eig(-np.linalg.solve(Kf, Kgf))
+        mu = ev.real
+        good = [(mu[i], i) for i in range(len(mu))
+                if abs(ev[i].imag) < 1e-5 and mu[i] > 1e-9]
+        if not good:
+            return np.array([]), np.zeros((ndof, 0)), {"method": "dense",
+                                                       "converged": True}
+        good.sort(reverse=True)
+        keep = [i for (_m, i) in good[:nmodes]]
+        lam = np.array([1.0 / mu[i] for i in keep])
+        Phi = np.zeros((ndof, len(keep)))
+        for c, i in enumerate(keep):
+            Phi[free, c] = vecs[:, i].real
+        return lam, Phi, {"method": "dense", "converged": True, "n": n}
+
+    import dynframe_solver as _S
+    nn = len(fine)
+    perm = _S.rcm_order(nn, [(a, bidx) for (a, bidx, _b) in subel])
+    pos = -np.ones(ndof, dtype=np.int64)
+    k = 0
+    for newi in range(nn):
+        old = int(perm[newi])
+        for d in range(6 * old, 6 * old + 6):
+            if d not in fixed:
+                pos[d] = k; k += 1
+    rk = []; ck = []; vk = []; rg = []; cg = []; vg = []
+    for (a, bidx, b) in subel:
+        kg_, kgg, dofs = _local(a, bidx, b)
+        pd = [pos[d] for d in dofs]
+        for i in range(12):
+            if pd[i] < 0:
+                continue
+            for j in range(12):
+                if pd[j] < 0:
+                    continue
+                if kg_[i, j] != 0.0:
+                    rk.append(pd[i]); ck.append(pd[j]); vk.append(kg_[i, j])
+                if kgg[i, j] != 0.0:        # G = -Kg, so the factors are +ve
+                    rg.append(pd[i]); cg.append(pd[j]); vg.append(-kgg[i, j])
+    bw = _S.bandwidth(n, rk, ck)
+    L = _S.band_cholesky(_S.to_banded(n, bw, rk, ck, vk))
+    Gop = _S.Triplets(n, rg, cg, vg)
+    lam, V, nfo = _S.buckling_eig(L, Gop, n, nmodes)
+    keep = [i for i in range(len(lam)) if lam[i] > 1e-9]
+    keep.sort(key=lambda i: lam[i])
+    if not keep:
+        return np.array([]), np.zeros((ndof, 0)), dict(nfo, n=n, bandwidth=bw)
+    lam = np.array([lam[i] for i in keep])
+    Phi = np.zeros((ndof, len(keep)))
+    have = pos >= 0
+    for c, i in enumerate(keep):
+        Phi[have, c] = V[pos[have], i]
+    nfo.update({"n": n, "bandwidth": bw})
+    return lam, Phi, nfo
+
+
 def _frame_eigen(subel, fine, fixed, nmodes, dense_limit=1800):
     """Lowest `nmodes` vibration eigenpairs of a meshed frame.
 
@@ -7574,32 +7664,25 @@ class BucklingAnalysis:
                 subel.append((prev, cur, b)); prev = cur
 
         ndof = 6 * len(fine)
-        K = np.zeros((ndof, ndof)); Kg = np.zeros((ndof, ndof))
-        for (a, bidx, b) in subel:
-            T, L = _beam_T(fine[a], fine[bidx])
-            kl = _beam_k_local(b["E"], b["G"], b["A"], b["Iy"], b["Iz"], b["J"], L)
-            kgl = _beam_kg_local(b["N"], L)
-            dofs = [6 * a + i for i in range(6)] + [6 * bidx + i for i in range(6)]
-            ix = np.ix_(dofs, dofs)
-            K[ix] += T.T @ kl @ T; Kg[ix] += T.T @ kgl @ T
-        free = [d for d in range(ndof) if d not in fixed]
-        Kf = K[np.ix_(free, free)]; Kgf = Kg[np.ix_(free, free)]
         try:
-            # (K + lam Kg) phi = 0  ->  eig(-K^-1 Kg) = 1/lam ; smallest positive lam
-            M = -np.linalg.solve(Kf, Kgf)
-            ev, vecs = np.linalg.eig(M)
+            lam_all, PhiB, _bnfo = _frame_buckling(subel, fine, fixed, 4)
         except Exception:
             err("Buckling solve failed (unstable model). Add supports and retry.")
             return
-        mu = ev.real
-        good = [(mu[i], i) for i in range(len(mu))
-                if abs(ev[i].imag) < 1e-5 and mu[i] > 1e-9]
-        if not good:
+        if len(lam_all) == 0:
             info("No positive buckling factor found - the analysed load case puts "
                  "the members in tension (no buckling)."); return
-        good.sort(reverse=True)          # largest mu = smallest lam = critical
-        lam_cr = 1.0 / good[0][0]
-        i_cr = good[0][1]
+        lam_cr = float(lam_all[0])
+        if _bnfo.get("method") == "banded-buckling":
+            _memnote += ("\n\nSolver: banded (half-bandwidth %d of %d "
+                         "equations); the dense route would have needed about "
+                         "%.0f MB."
+                         % (_bnfo.get("bandwidth", 0), _bnfo.get("n", 0),
+                            8.0 * _bnfo.get("n", 0) ** 2 * 2 / 1048576.0))
+            if not _bnfo.get("converged", True):
+                _memnote += ("\n\nWARNING: the critical factor did not reach "
+                             "its tolerance (residual %.1e) - treat it as "
+                             "indicative." % _bnfo.get("residual", float("nan")))
 
         # buckling mode shape as a tube
         doc.openTransaction("DynFrame: buckling")
@@ -7609,7 +7692,7 @@ class BucklingAnalysis:
                     doc.removeObject(o.Name)
                 except Exception:
                     pass
-        phi = np.zeros(ndof); phi[free] = vecs[:, i_cr].real
+        phi = PhiB[:, 0]           # critical mode, already full length
         msize = _model_size(objs)
         dmax = max((phi[6 * i] ** 2 + phi[6 * i + 1] ** 2 + phi[6 * i + 2] ** 2) ** 0.5
                    for i in range(len(fine))) or 1.0

@@ -384,3 +384,106 @@ def lanczos_eig(L, M, n, nmodes, ncv=None, tol=1e-10, maxrestart=40, seed=0,
             V[:, i] /= np.sqrt(sv)
     return lam, V, {"converged": resid < tol, "residual": resid,
                     "sweeps": sweeps, "ncv": ncv, "method": "lanczos"}
+
+def buckling_eig(L, G, n, nmodes, p=None, tol=1e-9, maxit=300, seed=0):
+    """Lowest buckling factors of (K + lambda Kg) phi = 0, given the banded
+    Cholesky factor L of K and an operator G giving -Kg times a vector.
+
+    The vibration solvers here cannot be reused directly: they factorise the
+    projected 'mass', which assumes it is positive definite. The geometric
+    stiffness is INDEFINITE whenever the structure carries both tension and
+    compression, so that step fails.
+
+    The way round is to project and then factorise the other matrix. Iterate
+    X <- K^-1 G X and orthonormalise in the ordinary Euclidean inner product
+    (no definiteness needed). On the subspace, K projects to Kp = X^T K X,
+    which IS positive definite because K is, while Gp = X^T G X may be
+    indefinite - which is fine, because the small problem Kp z = theta Gp z
+    can then be reduced with the Cholesky factor of Kp:
+
+        Lp^-1 Gp Lp^-T y = (1/theta) y ,   y = Lp^T z
+
+    and that matrix is symmetric, so a standard symmetric eigensolver handles
+    an indefinite Gp without complaint.
+
+    lambda = 1/theta are the load factors; both signs are physical (a
+    negative one means buckling under the reversed load pattern), so the
+    smallest POSITIVE lambda is the critical one. info carries 'converged'
+    for that critical mode - the one a buckling check reports - and
+    'converged_all' for every mode returned, since the higher and
+    reversed-sense ones trail it. Returns (lambdas, vectors, info)."""
+    nmodes = max(1, min(int(nmodes), n))
+    if p is None:
+        p = min(n, max(nmodes + 8, 2 * nmodes + 4))
+    p = max(nmodes, min(int(p), n))
+    rng = np.random.default_rng(seed)
+    X = rng.standard_normal((n, p))
+    X[:, 0] = 1.0
+    lam = np.zeros(nmodes); V = np.zeros((n, nmodes))
+    resid = float("inf"); resid_all = float("inf"); res_each = np.array([])
+    prev_resid = float("inf"); sweeps = 0
+    for _i in range(int(maxit)):
+        sweeps = _i + 1
+        X = band_solve(L, G.matmat(X))
+        # Euclidean orthonormalisation - valid whatever the sign of G
+        X, _r = np.linalg.qr(X)
+        KX = _apply_K(L, X)
+        GX = G.matmat(X)
+        Kp = X.T @ KX; Gp = X.T @ GX
+        Kp = 0.5 * (Kp + Kp.T); Gp = 0.5 * (Gp + Gp.T)
+        try:
+            Lp = np.linalg.cholesky(Kp)
+        except np.linalg.LinAlgError:
+            Kp = Kp + np.eye(p) * (1e-12 * max(1.0, abs(Kp).max()))
+            Lp = np.linalg.cholesky(Kp)
+        Lpi = np.linalg.inv(Lp)
+        S = Lpi @ Gp @ Lpi.T
+        nu, Z = np.linalg.eigh(0.5 * (S + S.T))        # nu = 1/lambda
+        W = Lpi.T @ Z
+        # largest |nu| first = smallest |lambda| = the critical end
+        idx = np.argsort(-np.abs(nu))
+        nu = nu[idx]; W = W[:, idx]
+        X = X @ W
+        with np.errstate(divide="ignore"):
+            lam_all = np.where(np.abs(nu) > 1e-300, 1.0 / nu, np.inf)
+        # keep the smallest positive factors, then any negatives after them
+        pos = [i for i in range(len(lam_all)) if lam_all[i] > 0]
+        pos.sort(key=lambda i: lam_all[i])
+        neg = [i for i in range(len(lam_all)) if lam_all[i] <= 0]
+        keep = (pos + neg)[:nmodes]
+        lam = np.array([lam_all[i] for i in keep])
+        V = X[:, keep]
+        KV = _apply_K(L, V); GV = G.matmat(V)
+        R = KV - GV * lam
+        num = np.linalg.norm(R, axis=0)
+        den = np.maximum(np.linalg.norm(KV, axis=0), 1e-300)
+        res_each = num / den
+        # The CRITICAL factor is what a buckling check reports, and it
+        # converges first; higher and negative-sense modes trail it. Judging
+        # the run on the worst of all of them would call a run failed whose
+        # answer is exact, so report both and key 'converged' on the mode
+        # actually used.
+        resid = float(res_each[0]) if len(res_each) else float("inf")
+        resid_all = float(np.max(res_each)) if len(res_each) else float("inf")
+        # What a buckling check reports is the FACTOR, not the mode shape.
+        # For a symmetric pencil the eigenvalue error is bounded by the
+        # residual SQUARED over the eigenvalue gap, so the factor is settled
+        # long before the vector is - and with clustered modes the vector
+        # may never settle, because within a degenerate subspace it is not
+        # unique. Judge the factor on resid^2 and report the raw residual
+        # too, rather than calling a run failed whose number is exact.
+        # Keep going while the vector is still improving - the mode shape is
+        # drawn, so it is worth having - but do not spin once it has stalled,
+        # which is what happens when modes are degenerate and the vector
+        # inside that subspace is not unique.
+        if resid < tol:
+            break
+        if resid * resid < tol and resid > 0.98 * prev_resid:
+            break
+        prev_resid = resid
+    return lam, V, {"converged": resid * resid < tol,
+                    "converged_vector": resid < tol,
+                    "converged_all": resid_all < tol,
+                    "residual": resid, "residual_all": resid_all,
+                    "residuals": [float(x) for x in res_each],
+                    "sweeps": sweeps, "p": p, "method": "banded-buckling"}

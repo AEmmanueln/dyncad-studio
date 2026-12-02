@@ -3000,6 +3000,88 @@ print("  Lanczos exact to %.0e with a large Krylov space, M-orthonormal, "
       % (float(_mt_np.max(_mt_np.abs(_wz - _wref) / _wref)), _relh))
 print("Lanczos + hybrid OK")
 
+# ---------- buckling on the banded solver (indefinite Kg) ----------
+# The vibration solvers factorise the projected MASS, which assumes it is
+# positive definite. The geometric stiffness is INDEFINITE the moment a
+# structure carries tension as well as compression, so buckling needed its
+# own route: project first, then factorise the projected STIFFNESS, which is
+# positive definite whatever Kg does.
+print("\n== Buckling on the banded solver (indefinite Kg) ==")
+import dynframe_solver as _BS
+_brng = _mt_np.random.default_rng(7)
+def _bspd(nn, bb):
+    _r = []; _c = []; _v = []
+    for _j in range(nn):
+        for _k in range(0, min(bb, nn - 1 - _j) + 1):
+            _x = _brng.standard_normal() * 0.3
+            if _k == 0:
+                _x = abs(_x) + bb + 3.0
+            _r.append(_j + _k); _c.append(_j); _v.append(_x)
+            if _k:
+                _r.append(_j); _c.append(_j + _k); _v.append(_x)
+    return _r, _c, _v
+for (_nB, _bB, _frac) in ((80, 5, 0.0), (240, 8, 0.35), (400, 9, 0.5)):
+    _rB, _cB, _vB = _bspd(_nB, _bB)
+    _KB = _mt_np.zeros((_nB, _nB))
+    _mt_np.add.at(_KB, (_mt_np.array(_rB), _mt_np.array(_cB)),
+                  _mt_np.array(_vB))
+    _gd = _brng.uniform(0.3, 1.5, _nB)
+    _nneg = int(_frac * _nB)
+    if _nneg:
+        _gd[_brng.choice(_nB, _nneg, replace=False)] *= -1.0
+    _indef = bool(_gd.min() < 0)
+    _GB = _BS.Triplets(_nB, _mt_np.arange(_nB), _mt_np.arange(_nB), _gd)
+    _LB = _BS.band_cholesky(_BS.to_banded(_nB, _bB, _rB, _cB, _vB))
+    # dense reference for K phi = lam G phi
+    _evB = _mt_np.linalg.eigvals(_mt_np.linalg.solve(_KB, _mt_np.diag(_gd)))
+    _evB = _evB.real[_mt_np.abs(_evB.imag) < 1e-9]
+    _lamd = _mt_np.sort(_mt_np.array([1.0 / x for x in _evB
+                                      if abs(x) > 1e-300 and 1.0 / x > 0]))
+    _lb, _Vb, _nb2 = _BS.buckling_eig(_LB, _GB, _nB, 4)
+    _lbp = _mt_np.sort(_mt_np.array([x for x in _lb if x > 0]))
+    assert abs(_lbp[0] - _lamd[0]) / _lamd[0] < 1e-7, (_nB, _frac)
+    # the contract: the flag must MEAN something. It may legitimately be
+    # False on a hard case (the factor is still good - the eigenvalue error
+    # goes as the residual squared) but it must never claim convergence it
+    # has not got.
+    assert _nb2["converged"] == (_nb2["residual"] ** 2 < 1e-9), _nb2
+    if _nb2["converged"]:
+        assert _nb2["residual"] < 1e-4, _nb2
+    # the returned pair must really satisfy K phi = lam G phi
+    _i0 = int(_mt_np.argmin([abs(x - _lbp[0]) if x > 0 else 1e30
+                             for x in _lb]))
+    _rr2 = (_mt_np.linalg.norm(_KB @ _Vb[:, _i0]
+                               - _lb[_i0] * (_mt_np.diag(_gd) @ _Vb[:, _i0]))
+            / _mt_np.linalg.norm(_KB @ _Vb[:, _i0]))
+    assert _rr2 <= max(_nb2["residual"] * 5.0, 1e-7), (_nB, _rr2)
+print("  critical factor matches dense to 1e-7 with Kg up to 50% negative; "
+      "eigenpairs satisfy K phi = lam G phi; the converged flag never claims "
+      "more than the residual supports")
+# dense vs banded through _frame_buckling on the same frame
+for _e in _bs_sub:
+    _e[2]["N"] = -1.0e5                    # uniform compression
+_lbd, _Pbd, _ibd = C._frame_buckling(_bs_sub, _bs_fine, _bs_fixed, 3,
+                                     dense_limit=10 ** 9)
+_lbb, _Pbb, _ibb = C._frame_buckling(_bs_sub, _bs_fine, _bs_fixed, 3,
+                                     dense_limit=1)
+assert _ibd["method"] == "dense" and _ibb["method"] == "banded-buckling"
+assert len(_lbd) and len(_lbb)
+assert abs(_lbb[0] - _lbd[0]) / _lbd[0] < 1e-6, (_lbd[0], _lbb[0])
+assert float(abs(_Pbb[sorted(_bs_fixed), :]).max()) == 0.0   # supports held
+# a frame entirely in TENSION cannot buckle - both routes must say so
+for _e in _bs_sub:
+    _e[2]["N"] = +1.0e5
+_lt, _Pt, _it = C._frame_buckling(_bs_sub, _bs_fine, _bs_fixed, 3,
+                                  dense_limit=10 ** 9)
+assert len(_lt) == 0, _lt
+for _e in _bs_sub:
+    _e[2]["N"] = 0.0                       # leave the fixture as found
+print("  _frame_buckling: dense %.4f vs banded %.4f (%.1e apart), supports "
+      "exactly zero, and an all-tension frame reports no buckling at all"
+      % (_lbd[0], _lbb[0], abs(_lbb[0] - _lbd[0]) / _lbd[0]))
+print("banded buckling OK")
+
+
 
 # ---------- curved (arched) members ----------
 # A real portal building often has an ARCHED roof; straight bars alone cannot

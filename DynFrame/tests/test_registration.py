@@ -81,6 +81,78 @@ _orphan=[c for (c,_k) in _regs if c not in _gui]
 assert not _orphan, "registered but in no toolbar/menu: %s"%_orphan
 print("integrity: %d commands, %d icons, all classed / iconed / reachable"
       %(len(_regs), len(_icons)))
+
+# ---- toolbar groups: a dropdown must actually point at live commands ----
+# The toolbar is built from command GROUPS now (FreeCAD renders a command
+# with GetCommands() as a dropdown), which is what brings it down from
+# ninety-nine flat icons to about a dozen buttons. A group that names a
+# command that does not exist renders as an empty or broken dropdown, and a
+# group whose ICON attribute points nowhere renders blank - neither of which
+# the checks above would catch, because they look for _icon("literal") and a
+# group writes _icon(self.ICON).
+import dynframe_commands as _DC
+_names = set(c for (c, _k) in _regs)
+_groups = {}
+for (_c, _k) in _regs:
+    _cls = getattr(_DC, _k, None)
+    if _cls is None:
+        continue
+    _obj = _cls() if isinstance(_cls, type) else _cls
+    if hasattr(_obj, "GetCommands"):
+        _groups[_c] = list(_obj.GetCommands())
+        _ic = getattr(_obj, "ICON", None)
+        assert _ic, "%s has no ICON" % _c
+        assert os.path.exists(os.path.join(DF, "icons", "%s.svg" % _ic)), \
+            "%s points at a missing icon %r" % (_c, _ic)
+assert _groups, "no toolbar groups found - the toolbar would be flat again"
+_bad = {c: [x for x in v if x not in _names] for c, v in _groups.items()}
+_bad = {c: v for c, v in _bad.items() if v}
+assert not _bad, "group(s) naming unregistered commands: %s" % _bad
+_in_group = set(x for v in _groups.values() for x in v)
+_dupe = [x for x in _in_group
+         if sum(1 for v in _groups.values() if x in v) > 1]
+assert not _dupe, "command(s) in more than one group: %s" % sorted(set(_dupe))
+print("groups: %d dropdowns covering %d commands, none missing, none "
+      "duplicated, every group icon present"
+      % (len(_groups), len(_in_group)))
+
+# ---- the toolbar really is compact, and nothing fell off the menus ----
+import re as _re
+_tb = _re.findall(r'appendToolbar\("[^"]+", (\w+)\)', _gui)
+_lists = dict(_re.findall(r'^\s+(\w+) = \[([^\]]*)\]', _gui, _re.M))
+_btn = 0
+for _nm in _tb:
+    _body = _lists.get(_nm, "")
+    _btn += len(_re.findall(r'"(DynFrame_\w+)"', _body))
+assert 0 < _btn <= 30, "the toolbar is back to %d buttons" % _btn
+# every plain command must still be reachable from a menu even though the
+# toolbar no longer lists it one by one
+# the menus are built from list VARIABLES, so resolve them (including the
+# ones made by adding lists together) before deciding what is reachable
+_alias = dict(_re.findall(r"^\s+(\w+) = ((?:\w+ \+ )+\w+)\s*$", _gui, _re.M))
+
+
+def _expand(expr, depth=0):
+    out = set(_re.findall(r'"(DynFrame_\w+)"', expr))
+    if depth > 4:
+        return out
+    for _v in _re.findall(r"\b([A-Za-z_]\w*)\b", expr):
+        if _v in _lists:
+            out |= set(_re.findall(r'"(DynFrame_\w+)"', _lists[_v]))
+        elif _v in _alias:
+            out |= _expand(_alias[_v], depth + 1)
+    return out
+
+
+_menu_names = set()
+for _call in _re.findall(r"appendMenu\((.*?)\)\n", _gui, _re.S):
+    _menu_names |= _expand(_call)
+_plain = [c for c in _names if c not in _groups]
+_lost = [c for c in _plain if c not in _menu_names and c not in _in_group]
+assert not _lost, "command(s) in no menu and no group: %s" % sorted(_lost)
+print("toolbar: %d buttons across %d bars (was %d flat icons); every one of "
+      "the %d commands is still reachable from a menu or a group"
+      % (_btn, len(_tb), len(_plain), len(_plain)))
 # ---- the updater ships exactly what the repository tracks ----
 # MANIFEST.txt is the list update_dynframe.py downloads. Regenerating it
 # before staging new files silently omits them, so a fresh install is

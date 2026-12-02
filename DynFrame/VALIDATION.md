@@ -237,6 +237,14 @@ the length and the cost becomes near-linear:
   the finishes that should read as glass asserted transparent and the
   polished ones asserted shiny; `_apply_look` is driven against a view object
   that refuses transparency, to confirm it still sets the colour.
+- **Toolbar groups** — `tests/test_registration.py` asserts every one of the
+  14 dropdowns points at commands that actually exist (a group naming a dead
+  command renders as a broken dropdown, which the icon and class checks can't
+  see, because a group writes `_icon(self.ICON)` rather than a literal), that
+  no command is in two groups, that every group's icon file is present, that
+  the toolbar stays at 30 buttons or fewer, and that all 99 commands are
+  still reachable from a menu or a group — resolving the menu list variables,
+  including the ones built by adding lists together.
 - **Rolled sections carry their root fillets**, so A, I, W_el and W_pl match
   the catalogue rather than a sharp-cornered idealisation. Nine IPE/HEA/HEB
   sizes against published A, I and W_pl: **worst error 0.04 % on area, 0.04 %

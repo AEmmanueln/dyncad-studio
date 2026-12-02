@@ -98,17 +98,30 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
         io = ["DynFrame_ExportStep", "DynFrame_ExportStl"]
         setup = ["DynFrame_InventorNav"]
 
-        self.appendToolbar("DynFrame · Frame", frame)
-        self.appendToolbar("DynFrame · Pattern", pattern)
-        self.appendToolbar("DynFrame · Skeleton", skel)
-        self.appendToolbar("DynFrame · Model", model)
-        self.appendToolbar("DynFrame · Report", report)
-        self.appendToolbar("DynFrame · Analysis Panel", panel)
-        self.appendToolbar("DynFrame · Structure", structure)
-        self.appendToolbar("DynFrame · Loads", loads)
-        self.appendToolbar("DynFrame · Results", results)
-        self.appendToolbar("DynFrame · CFD", cfd)
-        self.appendToolbar("DynFrame · Export", io)
+        # The TOOLBARS use dropdown groups, so the bar is about a dozen
+        # buttons instead of ninety-nine identical little icons spread over
+        # two rows. The commands the work actually starts from - Insert
+        # Frame, the manager, Calculate, a CFD study - stay as their own
+        # buttons; everything else sits behind the group it belongs to. The
+        # MENUS below keep every command listed flat, so nothing is less
+        # reachable than it was and the accelerators are untouched.
+        tb_model = ["DynFrame_InsertFrame", "DynFrame_GrpSection",
+                    "DynFrame_GrpModify", "DynFrame_GrpPattern",
+                    "DynFrame_GrpSketch", "DynFrame_GrpFeature",
+                    "DynFrame_GrpReport"]
+        tb_analysis = ["DynFrame_Manager", "DynFrame_RunAnalysis",
+                       "DynFrame_GrpStructure", "DynFrame_GrpLoads",
+                       "DynFrame_GrpDynamics", "DynFrame_GrpResults"]
+        tb_design = ["DynFrame_GrpSteel", "DynFrame_GrpConcrete",
+                     "DynFrame_GrpThermal"]
+        tb_cfd = ["DynFrame_CfdStudy", "DynFrame_GrpCfd"]
+        self.appendToolbar("DynFrame · Model", tb_model)
+        self.appendToolbar("DynFrame · Analysis", tb_analysis)
+        self.appendToolbar("DynFrame · Design", tb_design)
+        self.appendToolbar("DynFrame · CFD", tb_cfd)
+        self.appendToolbar("DynFrame · View", setup)
+        self.appendMenu(["DynFrame", "Frame"], frame)
+        self.appendMenu(["DynFrame", "Modify"], pattern + skel + model)
         self.appendMenu(["DynFrame", "Analysis (Structure)"], structure)
         self.appendMenu(["DynFrame", "Analysis (Loads)"], loads)
         self.appendMenu(["DynFrame", "Analysis (Results)"], results)

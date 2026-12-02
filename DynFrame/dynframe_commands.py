@@ -21091,6 +21091,157 @@ class RebuildFromSketch:
              (rebuilt, "" if skipped == 0 else " (%d skipped)" % skipped))
 
 
+# ── toolbar groups ───────────────────────────────────────────────
+# Ninety-nine commands laid out flat is two rows of identical little icons
+# across the whole window, which is how the toolbar looked. FreeCAD renders a
+# command that offers GetCommands() as a DROPDOWN button - the ribbon-panel
+# idea, within what a Qt toolbar can do - so the related commands collapse
+# behind one button each and the bar comes down to about a dozen.
+#
+# The individual commands stay registered and stay in the MENUS, so nothing
+# becomes unreachable and every keyboard accelerator still works; only the
+# toolbar changes.
+class _CmdGroup:
+    CMDS = ()
+    TEXT = ""
+    TIP = ""
+    ICON = "dynframe"
+
+    def GetCommands(self):
+        return tuple(self.CMDS)
+
+    def GetResources(self):
+        return {"Pixmap": _icon(self.ICON), "MenuText": self.TEXT,
+                "ToolTip": self.TIP}
+
+    def IsActive(self):
+        return True
+
+
+class GrpSection(_CmdGroup):
+    TEXT = "Sections"; ICON = "changeprofile"
+    TIP = "Add a size, change a member's profile, or rebuild members from " \
+          "their sketch"
+    CMDS = ("DynFrame_CustomSection", "DynFrame_ChangeProfile",
+            "DynFrame_InsertMembers", "DynFrame_RebuildFromSketch")
+
+
+class GrpModify(_CmdGroup):
+    TEXT = "Modify members"; ICON = "trim"
+    TIP = "Lengthen, extend, trim, notch and miter"
+    CMDS = ("DynFrame_LengthenShorten", "DynFrame_ExtendToFace",
+            "DynFrame_TrimButt", "DynFrame_Miter", "DynFrame_TrimToFace")
+
+
+class GrpPattern(_CmdGroup):
+    TEXT = "Mirror and pattern"; ICON = "mirror"
+    TIP = "Mirror members, or repeat them in a rectangular or circular array"
+    CMDS = ("DynFrame_MirrorMembers", "DynFrame_RectPattern",
+            "DynFrame_CircPattern")
+
+
+class GrpSketch(_CmdGroup):
+    TEXT = "Skeleton"; ICON = "sketch3d"
+    TIP = "Draw the frame centre-lines"
+    CMDS = ("DynFrame_Skeleton3D", "DynFrame_ConstrainedSketch")
+
+
+class GrpFeature(_CmdGroup):
+    TEXT = "Features"; ICON = "hole"
+    TIP = "Holes and fillets on members"
+    CMDS = ("DynFrame_Hole", "DynFrame_QuickFillet")
+
+
+class GrpReport(_CmdGroup):
+    TEXT = "Report and export"; ICON = "cutlist"
+    TIP = "Cut list, bill of materials, STEP and STL"
+    CMDS = ("DynFrame_CutList", "DynFrame_BOM", "DynFrame_ExportStep",
+            "DynFrame_ExportStl")
+
+
+class GrpStructure(_CmdGroup):
+    TEXT = "Structure"; ICON = "grid"
+    TIP = "Build the analysis model: grids, bars, arcs, plates and tables"
+    CMDS = ("DynFrame_GridGen", "DynFrame_AddBars", "DynFrame_ArcMembers",
+            "DynFrame_BulkEdit", "DynFrame_BarsFromMembers",
+            "DynFrame_EditTables", "DynFrame_BuildFromTables",
+            "DynFrame_AddPlate")
+
+
+class GrpLoads(_CmdGroup):
+    TEXT = "Loads and supports"; ICON = "load"
+    TIP = "Cases, supports, nodal / member / plate / wind / snow / cladding " \
+          "loads, imperfections, settlement, releases and combinations"
+    CMDS = ("DynFrame_NewLoadCase", "DynFrame_DefineSupport",
+            "DynFrame_AddNodalLoad", "DynFrame_AddMemberLoad",
+            "DynFrame_AddPlateLoad", "DynFrame_AddWindLoad",
+            "DynFrame_AddSnowLoad", "DynFrame_AddCladdingLoad",
+            "DynFrame_AddImperfection", "DynFrame_AddSettlement",
+            "DynFrame_MemberReleases", "DynFrame_MemberType",
+            "DynFrame_Combinations")
+
+
+class GrpDynamics(_CmdGroup):
+    TEXT = "Dynamics and stability"; ICON = "modal"
+    TIP = "Modal, buckling and buckling lengths, response spectrum, EC8, " \
+          "harmonic, footfall, ground motion, time history, pushover"
+    CMDS = ("DynFrame_ModalAnalysis", "DynFrame_BucklingAnalysis",
+            "DynFrame_BucklingLengths", "DynFrame_ResponseSpectrum",
+            "DynFrame_LateralForceEC8", "DynFrame_HarmonicAnalysis",
+            "DynFrame_FootfallAnalysis", "DynFrame_ImportGroundMotion",
+            "DynFrame_GMSpectrum", "DynFrame_TimeHistory",
+            "DynFrame_PlasticCollapse", "DynFrame_Pushover")
+
+
+class GrpResults(_CmdGroup):
+    TEXT = "Results"; ICON = "diagram"
+    TIP = "Envelopes, moving loads, deflection, diagrams, the calculation " \
+          "note and clearing results"
+    CMDS = ("DynFrame_ResultsViewer", "DynFrame_Envelope",
+            "DynFrame_MovingLoad", "DynFrame_DeflectionCheck",
+            "DynFrame_ShowDiagram", "DynFrame_CalcNote",
+            "DynFrame_ClearAnalysis")
+
+
+class GrpSteel(_CmdGroup):
+    TEXT = "Steel design"; ICON = "check"
+    TIP = "EN 1993 member check, optimisation, group design, connections, " \
+          "torsion, warping, fatigue, plus AISC and EN 1999 aluminium"
+    CMDS = ("DynFrame_CodeCheck", "DynFrame_OptimiseSectionEC3",
+            "DynFrame_DesignGroupsEC3", "DynFrame_BasePlateEC3",
+            "DynFrame_EndPlateEC3", "DynFrame_BoltedConnEC3",
+            "DynFrame_FilletWeldEC3", "DynFrame_TorsionCheckEC3",
+            "DynFrame_WarpingTorsionEC3", "DynFrame_FatigueEC3",
+            "DynFrame_AiscSteel", "DynFrame_AluminiumEC9")
+
+
+class GrpConcrete(_CmdGroup):
+    TEXT = "Concrete, timber and masonry"; ICON = "rebar"
+    TIP = "EN 1992 slabs, punching, beams, columns and footings, EN 1997 " \
+          "piles, EN 1994 composite, EN 1995 timber, EN 1996 masonry"
+    CMDS = ("DynFrame_PlateReinfEC2", "DynFrame_PunchingEC2",
+            "DynFrame_RcBeamEC2", "DynFrame_RcColumnEC2",
+            "DynFrame_PadFootingEC2", "DynFrame_CombinedFootingEC2",
+            "DynFrame_PileGroupEC7", "DynFrame_CompositeBeamEC4",
+            "DynFrame_TimberEC5", "DynFrame_MasonryEC6")
+
+
+class GrpThermal(_CmdGroup):
+    TEXT = "Thermal"; ICON = "thermal"
+    TIP = "Wall U-value and condensation, 2D thermal bridge, fire"
+    CMDS = ("DynFrame_WallThermal", "DynFrame_ThermalBridge2D",
+            "DynFrame_FireThermal")
+
+
+class GrpCfd(_CmdGroup):
+    TEXT = "CFD (OpenFOAM)"; ICON = "cfd"
+    TIP = "Assign boundary conditions, internal and external flow, meshing, " \
+          "cases, the gallery and ParaView"
+    CMDS = ("DynFrame_CfdAssignBC", "DynFrame_CfdFlowInternal",
+            "DynFrame_CfdGallery", "DynFrame_CfdExamples",
+            "DynFrame_CfdDomain", "DynFrame_CfdMeshFromCad",
+            "DynFrame_CfdFlow", "DynFrame_CfdCase", "DynFrame_CfdView")
+
 # ── register ─────────────────────────────────────────────────────
 def _add(name, cls):
     try:
@@ -21100,6 +21251,20 @@ def _add(name, cls):
 
 
 _add("DynFrame_InsertFrame", InsertFrame)
+_add("DynFrame_GrpSection", GrpSection)
+_add("DynFrame_GrpModify", GrpModify)
+_add("DynFrame_GrpPattern", GrpPattern)
+_add("DynFrame_GrpSketch", GrpSketch)
+_add("DynFrame_GrpFeature", GrpFeature)
+_add("DynFrame_GrpReport", GrpReport)
+_add("DynFrame_GrpStructure", GrpStructure)
+_add("DynFrame_GrpLoads", GrpLoads)
+_add("DynFrame_GrpDynamics", GrpDynamics)
+_add("DynFrame_GrpResults", GrpResults)
+_add("DynFrame_GrpSteel", GrpSteel)
+_add("DynFrame_GrpConcrete", GrpConcrete)
+_add("DynFrame_GrpThermal", GrpThermal)
+_add("DynFrame_GrpCfd", GrpCfd)
 _add("DynFrame_CustomSection", CustomSection)
 _add("DynFrame_InsertMembers", InsertMembers)
 _add("DynFrame_RebuildFromSketch", RebuildFromSketch)

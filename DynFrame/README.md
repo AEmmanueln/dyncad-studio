@@ -20,6 +20,19 @@ macOS/Linux).
 ## What it adds
 
 **Frame Generator**
+### Toolbar
+
+The toolbar is **5 bars of 19 buttons**, not 99 identical icons over two rows.
+The commands work starts from — **Insert Frame**, the **Manager**,
+**Calculate**, a **CFD Study** — are their own buttons; everything else sits
+behind one of **14 dropdown groups** (Sections, Modify members, Mirror and
+pattern, Skeleton, Features, Report and export, Structure, Loads and supports,
+Dynamics and stability, Results, Steel design, Concrete/timber/masonry,
+Thermal, CFD). FreeCAD renders a command offering `GetCommands()` as a
+dropdown, which is as close to a ribbon panel as a Qt toolbar gets. The
+**menus still list every command flat**, so nothing is less reachable than it
+was and every accelerator is untouched.
+
 - **Insert Frame** — the full placement panel, and the one to reach for. It
   opens **docked in the Tasks pane**, beside the 3D view, which stays live:
   set the section once and keep picking lines, watching the count, with

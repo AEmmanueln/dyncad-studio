@@ -553,8 +553,253 @@ def _store(obj, profname, p1, p2, twist, align, offx, offy, L):
     obj.Label = "%s (%.0f mm)" % (profname, L)
 
 
-def make_member(doc, profname, p1, p2, twist, align, offx=0.0, offy=0.0):
-    face = build_face(profname, align, offx, offy)
+# ── Insert Frame: the maths behind the panel ────────────────────────
+# Kept as pure functions on plain tuples so each one can be checked against a
+# hand-worked answer without a running FreeCAD.
+def _frame_axes(axis):
+    """The profile's local X and Y world directions for a member along
+    `axis`, at zero twist.
+
+    Mirrors orient_placement's reference choice exactly (world Z unless the
+    member is within ~26 deg of vertical, then world X). Anything that
+    reasons about which way a section faces has to agree with the code that
+    actually places it, so this is derived from the same rule rather than
+    guessed at."""
+    import numpy as np
+    ax = np.asarray(axis, float)
+    n = float(np.linalg.norm(ax))
+    if n < 1e-12:
+        return None, None
+    ax = ax / n
+    ref = (np.array([0.0, 0.0, 1.0]) if abs(ax[2]) < 0.9
+           else np.array([1.0, 0.0, 0.0]))
+    x = np.cross(ref, ax); nx = float(np.linalg.norm(x))
+    if nx < 1e-12:
+        x = np.cross(np.array([0.0, 1.0, 0.0]), ax)
+        nx = float(np.linalg.norm(x))
+    x = x / nx
+    y = np.cross(ax, x)
+    return x, y / float(np.linalg.norm(y))
+
+
+def _align_twist(axis, target):
+    """The twist angle, in degrees, that turns a member's profile so its
+    local Y points along `target` projected into the member's own
+    cross-section plane.
+
+    This is what 'Align - select geometry' does: point at an edge and the
+    section turns to face it, instead of working the angle out by hand and
+    typing it. A target parallel to the member axis has no projection to aim
+    at; that returns None so the caller can say so rather than twist the
+    section to an arbitrary angle."""
+    import numpy as np, math
+    ax = np.asarray(axis, float)
+    t = np.asarray(target, float)
+    na = float(np.linalg.norm(ax))
+    if na < 1e-12 or float(np.linalg.norm(t)) < 1e-12:
+        return None
+    ax = ax / na
+    t = t - ax * float(t @ ax)              # into the cross-section plane
+    nt = float(np.linalg.norm(t))
+    if nt < 1e-9:                            # target lies along the member
+        return None
+    t = t / nt
+    bx, by = _frame_axes(ax)
+    # orient_placement twists by Rot(axis, theta), and for v perpendicular to
+    # the axis that gives v cos(theta) + (axis x v) sin(theta); with
+    # axis x Y = -X this is Y cos(theta) - X sin(theta).
+    return math.degrees(math.atan2(-float(t @ bx), float(t @ by)))
+
+
+def _seg_dir(p, q):
+    import numpy as np
+    d = np.asarray(q, float) - np.asarray(p, float)
+    n = float(np.linalg.norm(d))
+    return (d / n, n) if n > 1e-12 else (None, 0.0)
+
+
+def _merge_runs(segs, tol=1e-6, partol=1e-6):
+    """Join collinear members that meet end to end into single runs.
+
+    `segs` is [(p1, p2), ...] of 3-tuples; returns [(p1, p2, [indices])] with
+    the input segments each run swallowed, in the order it swallowed them.
+
+    This is 'Merge Frame Members'. A rail drawn as four sketch lines between
+    five posts should leave the generator as ONE rail: four butted pieces
+    make the cut list wrong and put three joints in the model that nobody is
+    going to weld. Only genuinely collinear neighbours merge, so a member
+    branching off at a node does not interrupt the run passing through it -
+    which is exactly what should happen at a T.
+
+    Where three or more collinear segments leave the same node the run stops
+    there: that is overlapping geometry, and guessing which two to join would
+    silently pick one reading of a drawing error."""
+    import numpy as np
+
+    def key(p):
+        s = max(tol, 1e-12)
+        return (round(p[0] / s), round(p[1] / s), round(p[2] / s))
+
+    at = {}
+    for i, (p, q) in enumerate(segs):
+        at.setdefault(key(p), []).append((i, 0))
+        at.setdefault(key(q), []).append((i, 1))
+
+    ends = []
+    for (p, q) in segs:
+        d, L = _seg_dir(p, q)
+        ends.append(d)
+
+    used = [False] * len(segs)
+    runs = []
+    for i0 in range(len(segs)):
+        if used[i0] or ends[i0] is None:
+            continue
+        used[i0] = True
+        chain = [i0]
+        a = np.asarray(segs[i0][0], float)
+        b = np.asarray(segs[i0][1], float)
+        for forward in (True, False):
+            node = b if forward else a
+            # direction leaving the node, pointing AWAY from the run so far
+            out = ends[i0] if forward else -ends[i0]
+            while True:
+                cand = []
+                for (j, which) in at.get(key(node), []):
+                    if used[j] or ends[j] is None:
+                        continue
+                    dj = ends[j] if which == 0 else -ends[j]   # away from node
+                    if (float(np.linalg.norm(np.cross(dj, out))) < partol
+                            and float(dj @ out) > 0.0):
+                        cand.append((j, which, dj))
+                if len(cand) != 1:
+                    break                 # nothing to join, or an overlap
+                j, which, dj = cand[0]
+                used[j] = True
+                far = np.asarray(segs[j][1 if which == 0 else 0], float)
+                if forward:
+                    chain.append(j); b = far
+                else:
+                    chain.insert(0, j); a = far
+                node = far; out = dj
+        runs.append((tuple(a), tuple(b), chain))
+    return runs
+
+
+def _pairs_from_points(pts, tol=1e-6):
+    """Consecutive point pairs, for 'insert members between points'. Repeated
+    or coincident picks are dropped rather than becoming zero-length members
+    that no solver can use."""
+    out = []
+    for i in range(len(pts) - 1):
+        d, L = _seg_dir(pts[i], pts[i + 1])
+        if d is not None and L > tol:
+            out.append((tuple(pts[i]), tuple(pts[i + 1])))
+    return out
+
+
+_PRESET_KEYS = ("category", "standard", "family", "size", "material",
+                "appearance", "merge", "twist", "align", "offa", "offb")
+
+
+def _preset_encode(vals):
+    """A preset as a JSON string, carrying only the keys the panel restores."""
+    import json
+    return json.dumps({k: vals.get(k) for k in _PRESET_KEYS}, sort_keys=True)
+
+
+def _preset_decode(text):
+    """A stored preset back to a dict, ignoring anything unrecognised. A
+    preset written by an older release simply restores the fields it has."""
+    import json
+    try:
+        d = json.loads(text)
+    except Exception:
+        return {}
+    return {k: d[k] for k in _PRESET_KEYS if k in d and d[k] is not None}
+
+
+def _preset_param():
+    return FreeCAD.ParamGet(
+        "User parameter:BaseApp/Preferences/Mod/DynFrame/FramePresets")
+
+
+def _preset_names():
+    try:
+        return sorted(_preset_param().GetStrings())
+    except Exception:
+        return []
+
+# ── Insert Frame: appearance and the two readings of "rotate" ───────
+# "As Material" colours a member by what it is made of; the named finishes
+# override that. RGB in 0..1, the form FreeCAD's ViewObject wants.
+MAT_COLOUR = {
+    "Steel S235": (0.62, 0.64, 0.67), "Steel S275": (0.60, 0.62, 0.65),
+    "Steel S355": (0.57, 0.60, 0.63), "Stainless 304": (0.78, 0.80, 0.82),
+    "Aluminium 6061-T6": (0.84, 0.85, 0.87),
+    "Concrete C25/30": (0.74, 0.73, 0.70),
+    "Concrete C30/37": (0.72, 0.71, 0.68),
+    "Concrete C35/45": (0.70, 0.69, 0.66),
+}
+APPEARANCE = {
+    "As Material": None,
+    "Galvanised": (0.80, 0.82, 0.85),
+    "Primer red": (0.66, 0.26, 0.20),
+    "Painted blue": (0.18, 0.35, 0.62),
+    "Painted yellow": (0.88, 0.74, 0.14),
+    "Painted white": (0.92, 0.92, 0.90),
+    "Black": (0.18, 0.18, 0.19),
+}
+
+
+def _appearance_rgb(appearance, material):
+    """The colour a member should be drawn in. 'As Material' falls back to
+    mild steel for a material with no colour of its own, so an unknown
+    material still gets a sensible member rather than FreeCAD's default."""
+    c = APPEARANCE.get(appearance, None)
+    if c is not None:
+        return c
+    return MAT_COLOUR.get(material, MAT_COLOUR["Steel S235"])
+
+
+def _face_and_twist(profname, align, offx, offy, rot, about_anchor):
+    """(extrusion face, twist for orient_placement) - the two readings of
+    "rotate", which give genuinely different members.
+
+    about_anchor: the anchor point stays on the line and the section spins
+      about it. The rotation is then nothing but a twist of the whole member
+      about its own axis, which is what orient_placement already does.
+
+    not about_anchor: the section spins about its own centre FIRST and is
+      anchored afterwards, so the alignment is measured on the ROTATED
+      outline. An SHS turned 45 degrees and anchored top-left then sits on
+      its corner - which is the answer you want when lining a section up
+      with a sloping face, and not what twisting about the anchor gives."""
+    b = profiles.builder_for(profname)
+    if b is None:
+        return None, 0.0
+    try:
+        f = b()
+    except Exception as e:
+        FreeCAD.Console.PrintError("DynFrame: profile build failed (%s)\n" % e)
+        return None, 0.0
+    if about_anchor or abs(rot) < 1e-9:
+        return apply_align(f, align, offx, offy), rot
+    try:
+        bb = f.BoundBox
+        c = FreeCAD.Vector((bb.XMin + bb.XMax) / 2.0,
+                           (bb.YMin + bb.YMax) / 2.0, 0.0)
+        f = f.copy()
+        f.rotate(c, FreeCAD.Vector(0, 0, 1), rot)
+    except Exception as e:
+        FreeCAD.Console.PrintError("DynFrame: profile rotate failed (%s)\n" % e)
+        return apply_align(f, align, offx, offy), rot
+    return apply_align(f, align, offx, offy), 0.0
+
+def make_member(doc, profname, p1, p2, twist, align, offx=0.0, offy=0.0,
+                rot_about_anchor=True):
+    face, twist = _face_and_twist(profname, align, offx, offy, twist,
+                                  rot_about_anchor)
     if face is None:
         return None
     d = p2 - p1
@@ -570,11 +815,18 @@ def make_member(doc, profname, p1, p2, twist, align, offx=0.0, offy=0.0):
     obj.Shape = solid
     obj.Placement = orient_placement(p1, d, twist)
     _store(obj, profname, p1, p2, twist, align, offx, offy, L)
+    _set(obj, "App::PropertyBool", "MemberRotAnchor", bool(rot_about_anchor))
     return obj
 
 
-def rebuild_member(obj, p1, p2, profname, twist, align, offx=0.0, offy=0.0):
-    face = build_face(profname, align, offx, offy)
+def rebuild_member(obj, p1, p2, profname, twist, align, offx=0.0, offy=0.0,
+                   rot_about_anchor=None):
+    # a member remembers which reading of "rotate" built it, so changing its
+    # profile or length later does not quietly re-anchor the section
+    if rot_about_anchor is None:
+        rot_about_anchor = bool(getattr(obj, "MemberRotAnchor", True))
+    face, twist = _face_and_twist(profname, align, offx, offy, twist,
+                                  rot_about_anchor)
     if face is None:
         return False
     d = p2 - p1
@@ -670,6 +922,530 @@ class InsertMembers:
             pass
         FreeCAD.Console.PrintMessage("DynFrame: created %d member(s)\n" % n)
 
+
+_IFPANEL = None
+
+
+def _insert_frame_panel():
+    """The Insert Frame panel class, built on demand.
+
+    Defined inside a function like the other panels: at import time the Qt
+    classes can be stubs (the registration test exec's this module with
+    PySide mocked), and a stub cannot be subclassed."""
+    try:
+        from PySide import QtCore as QC
+    except Exception:                                    # pragma: no cover
+        from PySide2 import QtCore as QC
+
+    class InsertFramePanel(QW.QDialog):
+        """Frame placement with the 3D view still live.
+
+        The panel is NON-MODAL on purpose. Picking the lines first and then
+        opening a dialog means every change of mind is a reopen; here you
+        set the section once and keep picking, watching the count, and Apply
+        places a run without closing. That is the whole point of a frame
+        generator and it is why this is a panel rather than another form."""
+
+        def __init__(self):
+            super(InsertFramePanel, self).__init__(_mw())
+            self.setWindowTitle("Insert Frame")
+            self.setModal(False)
+            try:
+                self.setWindowFlags(self.windowFlags() | QC.Qt.Tool)
+            except Exception:
+                pass
+            self._mode = "edges"
+            self._picked = []          # [(p1, p2, source name, edge index)]
+            self._align_arm = False
+            self._total = 0
+            self._loading = False
+            self._build()
+            self._reload_presets()
+            self._cat_changed()
+            self._timer = QC.QTimer(self)
+            self._timer.timeout.connect(self._poll)
+            self._timer.start(250)
+
+        # ---------- construction ----------
+        def _tb(self, text, tip, width=0):
+            b = QW.QPushButton(text); b.setToolTip(tip)
+            if width:
+                b.setMaximumWidth(width)
+            return b
+
+        def _build(self):
+            lay = QW.QVBoxLayout(self)
+            hdr = QW.QLabel("Insert Frame")
+            try:
+                f = hdr.font(); f.setBold(True); hdr.setFont(f)
+            except Exception:
+                pass
+            lay.addWidget(hdr)
+
+            # ---- preset row ----
+            pr = QW.QHBoxLayout()
+            pr.addWidget(QW.QLabel("Preset"))
+            self.preset = QW.QComboBox(); pr.addWidget(self.preset, 1)
+            self.b_save = self._tb("+", "Save these settings as a preset", 34)
+            self.b_pick = self._tb("Pick", "Copy the settings off a member "
+                                   "already in the model (select one first)", 56)
+            self.b_man = self._tb("Manage", "Delete a saved preset", 70)
+            for b in (self.b_save, self.b_pick, self.b_man):
+                pr.addWidget(b)
+            lay.addLayout(pr)
+            self.preset.currentIndexChanged.connect(self._apply_preset)
+            self.b_save.clicked.connect(self._save_preset)
+            self.b_pick.clicked.connect(self._pick_from_member)
+            self.b_man.clicked.connect(self._manage_presets)
+
+            # ---- Input Geometry ----
+            g = QW.QGroupBox("Input Geometry"); gv = QW.QVBoxLayout(g)
+            row = QW.QHBoxLayout()
+            row.addWidget(QW.QLabel("Placement"))
+            self.b_sel = self._tb("Select Line", "While this is down the panel "
+                                  "follows what you pick in the 3D view")
+            self.b_sel.setCheckable(True); self.b_sel.setChecked(True)
+            row.addWidget(self.b_sel, 1)
+            self.b_edge = self._tb("on edges", "A member along each selected "
+                                   "line or edge", 78)
+            self.b_pts = self._tb("between points", "A member between each "
+                                  "consecutive pair of selected points", 108)
+            for b in (self.b_edge, self.b_pts):
+                b.setCheckable(True); row.addWidget(b)
+            self.b_edge.setChecked(True)
+            self.b_edge.clicked.connect(lambda *a: self._set_mode("edges"))
+            self.b_pts.clicked.connect(lambda *a: self._set_mode("points"))
+            gv.addLayout(row)
+            self.count = QW.QLabel("Select a line, or drag a window.")
+            gv.addWidget(self.count)
+            lay.addWidget(g)
+
+            # ---- Frame Member ----
+            g = QW.QGroupBox("Frame Member"); gf = QW.QFormLayout(g)
+            self.cat = QW.QComboBox(); self.std = QW.QComboBox()
+            self.fam = QW.QComboBox(); self.size = QW.QComboBox()
+            self.mat = QW.QComboBox(); self.app = QW.QComboBox()
+            self.cat.addItems(list(profiles.catalogue().keys()))
+            self.mat.addItems(sorted(MATERIALS.keys()))
+            self.mat.setCurrentText(DEFAULT_MAT)
+            self.app.addItems(list(APPEARANCE.keys()))
+            self.cat.currentIndexChanged.connect(self._cat_changed)
+            self.std.currentIndexChanged.connect(self._std_changed)
+            self.fam.currentIndexChanged.connect(self._fam_changed)
+            gf.addRow("Category", self.cat)
+            gf.addRow("Standard", self.std)
+            gf.addRow("Family", self.fam)
+            gf.addRow("Size", self.size)
+            gf.addRow("Material", self.mat)
+            gf.addRow("Appearance", self.app)
+            self.merge = QW.QCheckBox("Merge Frame Members")
+            self.merge.setToolTip("Join collinear members that meet end to end "
+                                  "into one, so a rail drawn as four sketch "
+                                  "lines comes out as one rail")
+            gf.addRow(self.merge)
+            lay.addWidget(g)
+
+            # ---- Orientation ----
+            g = QW.QGroupBox("Orientation"); gv = QW.QVBoxLayout(g)
+            gf = QW.QFormLayout()
+            self.rot = QW.QDoubleSpinBox()
+            self.rot.setRange(-360.0, 360.0); self.rot.setSuffix("  deg")
+            self.rot.setDecimals(2)
+            gf.addRow("Rotate", self.rot)
+            gv.addLayout(gf)
+            self.rotpt = QW.QCheckBox("Rotate Around Selected Point")
+            self.rotpt.setChecked(True)
+            self.rotpt.setToolTip(
+                "On: the anchor point stays on the line and the section spins "
+                "about it.\nOff: the section spins about its own centre first "
+                "and is anchored after, so a square tube at 45 deg anchored "
+                "top-left sits on its corner.")
+            gv.addWidget(self.rotpt)
+            gf2 = QW.QFormLayout()
+            self.offa = QW.QDoubleSpinBox()
+            self.offa.setRange(-1e5, 1e5); self.offa.setSuffix("  mm")
+            self.offa.setDecimals(3)
+            self.offa.setToolTip("Across the section, along its local X")
+            self.offb = QW.QDoubleSpinBox()
+            self.offb.setRange(-1e5, 1e5); self.offb.setSuffix("  mm")
+            self.offb.setDecimals(3)
+            self.offb.setToolTip("Up the section, along its local Y")
+            gf2.addRow("Offset A", self.offa)
+            gf2.addRow("Offset B", self.offb)
+            self.b_align = self._tb("Select Geometry", "Pick a straight edge; "
+                                    "the section turns to face along it")
+            self.b_align.setCheckable(True)
+            self.b_align.clicked.connect(self._arm_align)
+            gf2.addRow("Align", self.b_align)
+            gv.addLayout(gf2)
+            gv.addWidget(QW.QLabel("Anchor point (which point of the section "
+                                   "sits on the line):"))
+            grid = QW.QGridLayout(); grid.setHorizontalSpacing(18)
+            self._radios = {}
+            bg = QW.QButtonGroup(self)
+            for r in range(3):
+                for c in range(3):
+                    nm = ANCHOR_GRID[r][c]
+                    rb = QW.QRadioButton(nm)
+                    grid.addWidget(rb, r, c); bg.addButton(rb)
+                    self._radios[nm] = rb
+            self._radios["Center"].setChecked(True)
+            w = QW.QWidget(); w.setLayout(grid); gv.addWidget(w)
+            lay.addWidget(g)
+
+            # ---- buttons ----
+            br = QW.QHBoxLayout(); br.addStretch(1)
+            self.b_ok = self._tb("OK", "Insert and close")
+            self.b_cancel = self._tb("Cancel", "Close without inserting")
+            self.b_apply = self._tb("+", "Insert and stay open for the next "
+                                    "run", 34)
+            self.b_ok.clicked.connect(lambda *a: self._insert(True))
+            self.b_cancel.clicked.connect(self._close)
+            self.b_apply.clicked.connect(lambda *a: self._insert(False))
+            for b in (self.b_ok, self.b_cancel, self.b_apply):
+                br.addWidget(b)
+            lay.addLayout(br)
+            self.status = QW.QLabel("")
+            self.status.setWordWrap(True)
+            lay.addWidget(self.status)
+
+        # ---------- catalogue cascade ----------
+        def _cat_changed(self, *a):
+            if self._loading:
+                return
+            tree = profiles.catalogue().get(self.cat.currentText(), {})
+            self.std.blockSignals(True)
+            self.std.clear(); self.std.addItems(list(tree.keys()))
+            self.std.blockSignals(False)
+            self._std_changed()
+
+        def _std_changed(self, *a):
+            if self._loading:
+                return
+            tree = profiles.catalogue().get(self.cat.currentText(), {})
+            fams = tree.get(self.std.currentText(), [])
+            self.fam.blockSignals(True)
+            self.fam.clear(); self.fam.addItems([lab for (lab, _k) in fams])
+            self.fam.blockSignals(False)
+            self._fam_changed()
+
+        def _fam_changed(self, *a):
+            if self._loading:
+                return
+            key = profiles.family_key(self.fam.currentText())
+            self.size.clear()
+            self.size.addItems([nm for (nm, _b)
+                                in profiles.families().get(key, [])])
+
+        def _select_size(self, size):
+            """Open the four combos on the family that holds `size`."""
+            path = profiles.catalogue_path(size)
+            if not path:
+                return False
+            cat, std, fam = path
+            self._loading = True
+            self.cat.setCurrentText(cat)
+            tree = profiles.catalogue().get(cat, {})
+            self.std.clear(); self.std.addItems(list(tree.keys()))
+            self.std.setCurrentText(std)
+            self.fam.clear()
+            self.fam.addItems([l for (l, _k) in tree.get(std, [])])
+            self.fam.setCurrentText(fam)
+            self._loading = False
+            self._fam_changed()
+            self.size.setCurrentText(size)
+            return True
+
+        # ---------- selection ----------
+        def _set_mode(self, mode):
+            self._mode = mode
+            self.b_edge.setChecked(mode == "edges")
+            self.b_pts.setChecked(mode == "points")
+            self._picked = []
+            self._update_count()
+
+        def _sel_points(self):
+            pts = []
+            for so in FreeCADGui.Selection.getSelectionEx():
+                for nm, sub in zip(list(getattr(so, "SubElementNames", []) or []),
+                                   list(getattr(so, "SubObjects", []) or [])):
+                    if nm.startswith("Vertex") and getattr(sub, "Point", None):
+                        pts.append(FreeCAD.Vector(sub.Point))
+            return pts
+
+        def _arm_align(self, *a):
+            self._align_arm = bool(self.b_align.isChecked())
+            if self._align_arm:
+                self.status.setText("Pick the edge the section should face "
+                                    "along.")
+
+        def _grab_align(self):
+            if not self._picked:
+                self.status.setText("Pick the frame lines first - the angle "
+                                    "is measured against the member's own "
+                                    "axis.")
+                self.b_align.setChecked(False); self._align_arm = False
+                return
+            edges = collect_edges()
+            if not edges:
+                return
+            ea, eb, _s, _i = edges[0]
+            p1, p2 = self._picked[0][0], self._picked[0][1]
+            ang = _align_twist((p2.x - p1.x, p2.y - p1.y, p2.z - p1.z),
+                               (eb.x - ea.x, eb.y - ea.y, eb.z - ea.z))
+            self.b_align.setChecked(False); self._align_arm = False
+            if ang is None:
+                self.status.setText("That edge runs along the member, so there "
+                                    "is no direction to face - pick another.")
+                return
+            self.rot.setValue(ang)
+            self.rotpt.setChecked(True)
+            self.status.setText("Aligned: rotate %.2f deg." % ang)
+
+        def _poll(self):
+            if not self.isVisible():
+                return
+            try:
+                if self._align_arm:
+                    self._grab_align()
+                    return
+                if not self.b_sel.isChecked():
+                    return
+                if self._mode == "edges":
+                    self._picked = collect_edges()
+                else:
+                    self._picked = [(FreeCAD.Vector(*a), FreeCAD.Vector(*b),
+                                     "", 0) for (a, b) in _pairs_from_points(
+                                         [(p.x, p.y, p.z)
+                                          for p in self._sel_points()])]
+            except Exception:
+                return
+            self._update_count()
+
+        def _update_count(self):
+            n = len(self._picked)
+            if n == 0:
+                self.count.setText("Select a line, or drag a window.")
+            elif self._mode == "edges":
+                self.count.setText("%d line(s) picked%s" % (
+                    n, "  -  %d after merging" % len(_merge_runs(
+                        [((a.x, a.y, a.z), (b.x, b.y, b.z))
+                         for (a, b, _s, _i) in self._picked]))
+                    if self.merge.isChecked() else ""))
+            else:
+                self.count.setText("%d member(s) between the picked points"
+                                   % n)
+
+        # ---------- presets ----------
+        def _cfg(self):
+            align = "Center"
+            for nm, rb in self._radios.items():
+                if rb.isChecked():
+                    align = nm; break
+            return {"category": self.cat.currentText(),
+                    "standard": self.std.currentText(),
+                    "family": self.fam.currentText(),
+                    "size": self.size.currentText(),
+                    "material": self.mat.currentText(),
+                    "appearance": self.app.currentText(),
+                    "merge": bool(self.merge.isChecked()),
+                    "twist": float(self.rot.value()),
+                    "align": align,
+                    "offa": float(self.offa.value()),
+                    "offb": float(self.offb.value()),
+                    "rotanchor": bool(self.rotpt.isChecked())}
+
+        def _load_cfg(self, c):
+            if c.get("size") and not self._select_size(c["size"]):
+                self.status.setText("That preset's size (%s) is not in this "
+                                    "library." % c["size"])
+            if c.get("material"):
+                self.mat.setCurrentText(c["material"])
+            if c.get("appearance"):
+                self.app.setCurrentText(c["appearance"])
+            if "merge" in c:
+                self.merge.setChecked(bool(c["merge"]))
+            if "twist" in c:
+                self.rot.setValue(float(c["twist"]))
+            if "offa" in c:
+                self.offa.setValue(float(c["offa"]))
+            if "offb" in c:
+                self.offb.setValue(float(c["offb"]))
+            rb = self._radios.get(c.get("align", "Center"))
+            (rb or self._radios["Center"]).setChecked(True)
+
+        def _reload_presets(self, keep=None):
+            self.preset.blockSignals(True)
+            self.preset.clear()
+            self.preset.addItem("No Preset")
+            for nm in _preset_names():
+                self.preset.addItem(nm)
+            if keep:
+                self.preset.setCurrentText(keep)
+            self.preset.blockSignals(False)
+
+        def _apply_preset(self, *a):
+            nm = self.preset.currentText()
+            if not nm or nm == "No Preset":
+                return
+            try:
+                self._load_cfg(_preset_decode(
+                    _preset_param().GetString(nm, "")))
+                self.status.setText("Preset '%s' loaded." % nm)
+            except Exception as e:
+                self.status.setText("Could not load that preset (%s)." % e)
+
+        def _save_preset(self, *a):
+            nm, ok = get_text("Save preset", "Name:",
+                              self.size.currentText())
+            if not ok or not str(nm).strip():
+                return
+            nm = str(nm).strip()
+            try:
+                _preset_param().SetString(nm, _preset_encode(self._cfg()))
+            except Exception as e:
+                err("Could not save the preset (%s)." % e); return
+            self._reload_presets(keep=nm)
+            self.status.setText("Preset '%s' saved." % nm)
+
+        def _manage_presets(self, *a):
+            names = _preset_names()
+            if not names:
+                info("No presets saved yet. Set the section up the way you "
+                     "want it and press + next to the preset box."); return
+            nm, ok = get_item("Delete preset", "Preset to delete:", names)
+            if not ok:
+                return
+            try:
+                _preset_param().RemString(nm)
+            except Exception as e:
+                err("Could not delete that preset (%s)." % e); return
+            self._reload_presets()
+            self.status.setText("Preset '%s' deleted." % nm)
+
+        def _pick_from_member(self, *a):
+            sel = [m for m in selected_members() if is_member(m)]
+            if not sel:
+                info("Select a frame member in the model first; its section, "
+                     "material and orientation are copied into the panel.")
+                return
+            m = sel[0]
+            self._load_cfg({
+                "size": getattr(m, "MemberProfile", ""),
+                "material": getattr(m, "Material", DEFAULT_MAT),
+                "appearance": getattr(m, "MemberAppearance", "As Material"),
+                "twist": float(getattr(m, "MemberTwist", 0.0)),
+                "align": getattr(m, "MemberAlign", "Center"),
+                "offa": float(getattr(m, "MemberOffX", 0.0)),
+                "offb": float(getattr(m, "MemberOffY", 0.0))})
+            self.rotpt.setChecked(bool(getattr(m, "MemberRotAnchor", True)))
+            self.status.setText("Copied from %s." % m.Label)
+
+        # ---------- insert ----------
+        def _insert(self, close):
+            doc = FreeCAD.ActiveDocument
+            if doc is None:
+                err("No open document."); return
+            segs = list(self._picked)
+            if not segs:
+                self.status.setText("Nothing picked yet - select the lines "
+                                    "the members should run along.")
+                return
+            c = self._cfg()
+            if not c["size"]:
+                self.status.setText("No size chosen."); return
+            if c["merge"]:
+                runs = _merge_runs([((a.x, a.y, a.z), (b.x, b.y, b.z))
+                                    for (a, b, _s, _i) in segs])
+                segs = [(FreeCAD.Vector(*ra), FreeCAD.Vector(*rb),
+                         segs[ch[0]][2] if len(ch) == 1 else "",
+                         segs[ch[0]][3] if len(ch) == 1 else 0)
+                        for (ra, rb, ch) in runs]
+            rgb = _appearance_rgb(c["appearance"], c["material"])
+            doc.openTransaction("DynFrame: insert frame")
+            grp = group(doc)
+            n = 0
+            for (p1, p2, src, idx) in segs:
+                m = make_member(doc, c["size"], p1, p2, c["twist"],
+                                c["align"], c["offa"], c["offb"],
+                                c["rotanchor"])
+                if m is None:
+                    continue
+                _set(m, "App::PropertyString", "Material", c["material"])
+                _set(m, "App::PropertyString", "MemberAppearance",
+                     c["appearance"])
+                if src:
+                    # only a member that still maps 1:1 onto a sketch edge can
+                    # be rebuilt from it; a merged run spans several, so it
+                    # deliberately keeps no source
+                    _set(m, "App::PropertyString", "MemberSource", src)
+                    _set(m, "App::PropertyInteger", "MemberSourceIndex", idx)
+                try:
+                    m.ViewObject.ShapeColor = rgb
+                except Exception:
+                    pass
+                grp.addObject(m)
+                n += 1
+            doc.commitTransaction()
+            doc.recompute()
+            self._total += n
+            FreeCAD.Console.PrintMessage("DynFrame: inserted %d member(s)\n" % n)
+            if close:
+                self._close()
+            else:
+                try:
+                    FreeCADGui.Selection.clearSelection()
+                except Exception:
+                    pass
+                self._picked = []
+                self._update_count()
+                self.status.setText("Inserted %d member(s) - %d this session. "
+                                    "Pick the next run." % (n, self._total))
+
+        def _close(self):
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+            self.close()
+
+        def closeEvent(self, ev):
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+            try:
+                super(InsertFramePanel, self).closeEvent(ev)
+            except Exception:
+                pass
+
+    return InsertFramePanel
+
+
+class InsertFrame:
+    def GetResources(self):
+        return {"Pixmap": _icon("insertframe"), "MenuText": "Insert Frame",
+                "ToolTip": "Frame placement with the 3D view still live: pick "
+                           "lines with the panel open, choose the section by "
+                           "category / standard / family / size, set material, "
+                           "appearance, merge and orientation, and keep "
+                           "placing without reopening anything.",
+                "Accel": "F, F"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        global _IFPANEL
+        try:
+            _IFPANEL = _insert_frame_panel()()
+            _IFPANEL.show(); _IFPANEL.raise_()
+        except Exception as e:
+            import traceback
+            FreeCAD.Console.PrintError("DynFrame: Insert Frame panel failed\n"
+                                       + traceback.format_exc())
+            err("Could not open the Insert Frame panel (%s).\n\nSelect the "
+                "lines first and use 'Insert Frame Members' instead." % e)
 
 class ChangeProfile:
     def GetResources(self):
@@ -18893,6 +19669,7 @@ def _add(name, cls):
         FreeCAD.Console.PrintError("DynFrame: add %s failed (%s)\n" % (name, e))
 
 
+_add("DynFrame_InsertFrame", InsertFrame)
 _add("DynFrame_InsertMembers", InsertMembers)
 _add("DynFrame_RebuildFromSketch", RebuildFromSketch)
 _add("DynFrame_ChangeProfile", ChangeProfile)

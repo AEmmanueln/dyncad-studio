@@ -20,7 +20,34 @@ macOS/Linux).
 ## What it adds
 
 **Frame Generator**
-- **Insert Frame Members** — select straight sketch lines or model edges,
+- **Insert Frame** — the full placement panel, and the one to reach for.
+  It is **non-modal**, so the 3D view stays live: set the section once and
+  keep picking lines, watching the count, with **+** placing a run without
+  closing anything.
+  - **Preset** — save a whole setup under a name, reload it, or lift it
+    straight off a member already in the model.
+  - **Placement** — *on edges* (a member along each selected line) or
+    *between points* (a member between each consecutive pair of picked
+    vertices).
+  - **Frame Member** — **Category → Standard → Family → Size**, so you
+    narrow by shape, then by the standard the section is rolled to, then by
+    family: 7 categories, 13 families, 209 sizes, with every size reachable
+    (the catalogue refuses to build a tree that strands one). Plus
+    **Material** and **Appearance** ("As Material" colours by what it is
+    made of; named finishes override).
+  - **Merge Frame Members** — collinear members that meet end to end become
+    one, so a rail drawn as four sketch lines leaves as one rail instead of
+    four butted pieces and a wrong cut list. A branch at a node does not
+    interrupt the run through it.
+  - **Orientation** — **Rotate**, **Rotate Around Selected Point** (on: the
+    anchor stays on the line and the section spins about it; off: the
+    section spins about its own centre first and is anchored after, so a
+    square tube at 45° anchored top-left sits on its corner), **Offset A**
+    and **Offset B** across and up the section, a 9-point anchor grid, and
+    **Align → Select Geometry**: point at an edge and the section turns to
+    face along it instead of working the angle out by hand.
+- **Insert Frame Members** — the quick path: select straight sketch lines or
+  model edges,
   pick a profile (two-step **family → size** picker), optionally rotate it
   about the member axis, and DynFrame sweeps a real solid member down each
   edge. Members use a **stable orientation frame**, so I-beams / angles /

@@ -202,6 +202,17 @@ the length and the cost becomes near-linear:
   append (how the tension-only iteration removes a member) subtracts
   exactly; a clone (the P-Δ geometric stiffness) leaves its parent alone;
   and a full RunAnalysis cantilever gives 42.85700 mm either way.
+- **Insert Frame** — the catalogue is checked to reach every one of the 209
+  sizes exactly once, and each one round-trips back to its own family, so a
+  size library the picker cannot see fails the suite rather than shipping.
+  `_frame_axes` matches the analysis triad exactly on seven directions, so
+  the panel and the solver mean the same section orientation; `_align_twist`
+  lands the section's local Y on the target to 9.8e-16 over 200 random
+  axis/target pairs, and returns nothing (rather than a wrong angle) for a
+  target running along the member. Merging is checked on a four-line chain
+  shuffled and half-reversed (one run), an L (two), a T (the through run
+  merges, the branch does not), three collinear lines from one node (left as
+  drawn, not half-merged), and for idempotence.
 - **Equivalence is tested, not assumed**: the same model through both routes
   agrees to 9.4e-12 on frequencies and 1e-5 on mode shapes, with supported
   DOFs exactly zero in both. Banded buckling matches dense to 1.1e-12.

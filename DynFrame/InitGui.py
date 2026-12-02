@@ -41,7 +41,8 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
                                        + traceback.format_exc())
             return
 
-        frame = ["DynFrame_InsertMembers", "DynFrame_RebuildFromSketch",
+        frame = ["DynFrame_InsertFrame", "DynFrame_InsertMembers",
+                 "DynFrame_RebuildFromSketch",
                  "DynFrame_ChangeProfile", "DynFrame_LengthenShorten",
                  "DynFrame_ExtendToFace", "DynFrame_TrimButt", "DynFrame_Miter",
                  "DynFrame_TrimToFace"]

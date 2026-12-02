@@ -222,3 +222,80 @@ def dims_for(name):
     for section-property maths without a running FreeCAD kernel."""
     _build_all()
     return SECTION_DIMS.get(name)
+
+
+# ── catalogue tree (category -> standard -> family -> size) ──────────
+# The Insert Frame panel walks four levels, the way a frame generator does:
+# you narrow by shape, then by the standard the section is rolled to, then by
+# family, and only then pick a size. FAMILIES above is one flat level, so the
+# tree is expressed as a VIEW of it - each row carries the FAMILIES key itself
+# rather than its own copy of the sizes, so the two cannot drift apart, and
+# catalogue() refuses to return a tree that does not account for every family
+# exactly once.
+#
+# The standard named is the one each dimension table follows. It is a
+# reference for the section geometry, not a claim that this workbench is
+# certified against the document.
+_CATALOGUE = [
+    # (category, standard, family label, FAMILIES key)
+    ("I / H section", "EN", "EN 10365 - IPE", "I-beam (IPE)"),
+    ("I / H section", "EN", "EN 10365 - HE A", "H-beam (HEA)"),
+    ("I / H section", "EN", "EN 10365 - HE B", "H-beam (HEB)"),
+    ("I / H section", "BS", "BS 4-1 - UB universal beam", "I-beam (UB)"),
+    ("Channel", "DIN", "DIN 1026-1 - UPN", "Channel (UPN)"),
+    ("Angle", "EN", "EN 10056-1 - L equal leg", "Angle (equal)"),
+    ("Angle", "EN", "EN 10056-1 - L unequal leg", "Angle (unequal)"),
+    ("Square / Rectangular tube", "EN", "EN 10219 - SHS square",
+     "Square tube (SHS)"),
+    ("Square / Rectangular tube", "EN", "EN 10219 - RHS rectangular",
+     "Rectangular tube (RHS)"),
+    ("Round tube", "EN", "EN 10219 - CHS circular", "Round tube (CHS)"),
+    ("T section", "EN", "EN 10055 - equal flange tee", "T section"),
+    ("Bar", "EN", "EN 10058 - flat bar", "Flat bar"),
+    ("Bar", "EN", "EN 10060 - round bar", "Round bar"),
+]
+
+
+def catalogue():
+    """{category: {standard: [(family label, FAMILIES key), ...]}}, in the
+    order the panel should show them.
+
+    Raises if a family in FAMILIES is missing from the tree or listed twice,
+    or if the tree names a family that does not exist: a size library the
+    picker cannot reach is invisible to the user, and that is a bug worth
+    failing on rather than quietly shipping."""
+    _build_all()
+    seen = {}
+    tree = {}
+    for cat, std, label, key in _CATALOGUE:
+        if key not in FAMILIES:
+            raise KeyError("catalogue names unknown family %r" % key)
+        if key in seen:
+            raise KeyError("family %r is catalogued twice (%s, %s)"
+                           % (key, seen[key], label))
+        seen[key] = label
+        tree.setdefault(cat, {}).setdefault(std, []).append((label, key))
+    missing = [k for k in FAMILIES if k not in seen]
+    if missing:
+        raise KeyError("families missing from the catalogue: %s"
+                       % sorted(missing))
+    return tree
+
+
+def family_key(label):
+    """The FAMILIES key behind a catalogue family label, or None."""
+    for _c, _s, lab, key in _CATALOGUE:
+        if lab == label:
+            return key
+    return None
+
+
+def catalogue_path(size_name):
+    """(category, standard, family label) for a size name, so the panel can
+    open on the section a member already carries instead of resetting to the
+    top of the tree. None if the size is not in the library."""
+    _build_all()
+    for cat, std, label, key in _CATALOGUE:
+        if any(nm == size_name for (nm, _b) in FAMILIES.get(key, [])):
+            return cat, std, label
+    return None

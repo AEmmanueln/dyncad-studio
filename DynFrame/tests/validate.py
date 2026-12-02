@@ -4680,4 +4680,195 @@ C._section_props_from_name = _savedspnB
 print("buckling lengths OK")
 C._section_props_from_name = _savedspnB
 
+# =====================================================================
+# Insert Frame: catalogue, merging, alignment, appearance, presets
+# =====================================================================
+print("\n== Insert Frame: the catalogue the picker walks ==")
+import dynframe_profiles as _IFP
+_tree = _IFP.catalogue()
+_ncat = len(_tree)
+_nfam = sum(len(v) for std in _tree.values() for v in std.values())
+_nsize = sum(len(_IFP.families()[k])
+             for std in _tree.values() for fams in std.values()
+             for (_l, k) in fams)
+print("  %d categories -> %d families -> %d sizes, and catalogue() refuses a "
+      "tree that leaves any family unreachable"
+      % (_ncat, _nfam, _nsize))
+assert _nfam == len(_IFP.families()), (_nfam, len(_IFP.families()))
+assert _nsize == sum(len(v) for v in _IFP.families().values())
+# every size must find its way back to exactly the family that holds it,
+# or the panel cannot open on the section a member already carries
+for _k, _lst in _IFP.families().items():
+    for (_nm, _b) in _lst:
+        _p = _IFP.catalogue_path(_nm)
+        assert _p is not None, _nm
+        assert _IFP.family_key(_p[2]) == _k, (_nm, _p, _k)
+print("  all %d sizes round-trip back to their own family through "
+      "catalogue_path" % _nsize)
+assert _IFP.catalogue_path("not a section") is None
+assert _IFP.family_key("not a family") is None
+
+print("\n== Insert Frame: section frame, merging, alignment ==")
+# _frame_axes must agree with the triad the ANALYSIS uses, or the panel
+# reasons about one section orientation while the solver bends another. The
+# relation is exact: _beam_T's row 1 is the profile's local Y and its row 2
+# is minus the profile's local X.
+for _a in [(1, 0, 0), (0, 1, 0), (0, 0, 1), (3, 4, 0), (1, 1, 1),
+           (0.2, -0.5, 0.84), (-7, 2, -3)]:
+    _ax = _mt_np.array(_a, float)
+    _bx, _by = C._frame_axes(_a)
+    _T, _L = C._beam_T(Vec(0, 0, 0), Vec(*_a))
+    _R = _T[0:3, 0:3]
+    assert _mt_np.allclose(_by, _R[1], atol=1e-12), (_a, _by, _R[1])
+    assert _mt_np.allclose(_bx, -_R[2], atol=1e-12), (_a, _bx, _R[2])
+print("  _frame_axes matches the analysis triad exactly on 7 directions "
+      "(vertical, skew and reversed), so the panel and the solver mean the "
+      "same section orientation")
+assert C._frame_axes((0, 0, 0)) == (None, None)
+
+
+def _rodrigues(axis, v, deg):
+    """Rotate v about axis by deg - written here from the formula, not
+    borrowed from the module under test."""
+    import math
+    k = _mt_np.array(axis, float); k = k / _mt_np.linalg.norm(k)
+    v = _mt_np.array(v, float); th = math.radians(deg)
+    return (v * math.cos(th) + _mt_np.cross(k, v) * math.sin(th)
+            + k * float(k @ v) * (1.0 - math.cos(th)))
+
+
+# _align_twist: the angle it returns must actually land the section's local Y
+# on the target, checked by rotating the axis independently
+_mt_np.random.seed(7)
+_worst = 0.0
+for _i in range(200):
+    _ax = _mt_np.random.randn(3)
+    _tg = _mt_np.random.randn(3)
+    _ang = C._align_twist(_ax, _tg)
+    if _ang is None:
+        continue
+    _bx, _by = C._frame_axes(_ax)
+    _got = _rodrigues(_ax, _by, _ang)
+    _axn = _ax / _mt_np.linalg.norm(_ax)
+    _want = _tg - _axn * float(_tg @ _axn)
+    _want = _want / _mt_np.linalg.norm(_want)
+    _worst = max(_worst, float(_mt_np.linalg.norm(_got - _want)))
+assert _worst < 1e-12, _worst
+print("  _align_twist: on 200 random axis/target pairs the angle it gives "
+      "puts the section's local Y exactly on the target, worst miss %.1e"
+      % _worst)
+# a horizontal member told to face straight up is already there; told to face
+# sideways it needs a quarter turn, and the two directions turn opposite ways
+assert abs(C._align_twist((1, 0, 0), (0, 0, 1))) < 1e-12
+assert abs(C._align_twist((1, 0, 0), (0, 1, 0)) + 90.0) < 1e-12
+assert abs(C._align_twist((1, 0, 0), (0, -1, 0)) - 90.0) < 1e-12
+assert C._align_twist((1, 0, 0), (5, 0, 0)) is None     # along the member
+assert C._align_twist((0, 0, 0), (0, 0, 1)) is None
+print("  ...0 deg to face up, -+90 to face either side, and None for a "
+      "target that runs along the member rather than a wrong answer")
+
+# _merge_runs
+_chain = [((0, 0, 0), (1000, 0, 0)), ((1000, 0, 0), (2000, 0, 0)),
+          ((2000, 0, 0), (3000, 0, 0)), ((3000, 0, 0), (4000, 0, 0))]
+_r = C._merge_runs(_chain)
+assert len(_r) == 1 and _r[0][0] == (0, 0, 0) and _r[0][1] == (4000, 0, 0)
+assert sorted(_r[0][2]) == [0, 1, 2, 3]
+# the same chain shuffled, and with some segments drawn backwards - a sketch
+# does not hand you its lines in order
+_shuf = [((2000, 0, 0), (1000, 0, 0)), ((3000, 0, 0), (4000, 0, 0)),
+         ((0, 0, 0), (1000, 0, 0)), ((3000, 0, 0), (2000, 0, 0))]
+_r2 = C._merge_runs(_shuf)
+assert len(_r2) == 1, _r2
+assert {tuple(sorted((_r2[0][0], _r2[0][1])))} == {((0, 0, 0), (4000, 0, 0))}
+print("  4 collinear lines merge to 1 run end to end, and still do when the "
+      "sketch hands them over shuffled and half of them reversed")
+# an L corner is two members, not one
+_L2 = [((0, 0, 0), (1000, 0, 0)), ((1000, 0, 0), (1000, 1000, 0))]
+assert len(C._merge_runs(_L2)) == 2
+# a T: the run passes straight through the branch node
+_T3 = [((0, 0, 0), (1000, 0, 0)), ((1000, 0, 0), (2000, 0, 0)),
+       ((1000, 0, 0), (1000, 900, 0))]
+_rt = C._merge_runs(_T3)
+assert len(_rt) == 2, _rt
+_through = [r for r in _rt if len(r[2]) == 2]
+assert len(_through) == 1 and sorted(_through[0][2]) == [0, 1]
+print("  an L stays two members; at a T the through run merges and the "
+      "branch is left alone")
+# three collinear lines leaving one node is overlapping geometry - refuse to
+# guess which two were meant to join
+_ovl = [((0, 0, 0), (1000, 0, 0)), ((1000, 0, 0), (2000, 0, 0)),
+        ((1000, 0, 0), (1800, 0, 0))]
+assert len(C._merge_runs(_ovl)) == 3, C._merge_runs(_ovl)
+print("  three collinear lines from one node (overlapping geometry) are left "
+      "as drawn rather than silently half-merged")
+# merging twice changes nothing
+_once = C._merge_runs(_chain)
+_twice = C._merge_runs([(a, b) for (a, b, _c) in _once])
+assert len(_twice) == 1 and _twice[0][0] == _once[0][0]
+assert C._merge_runs([]) == []
+print("  merging an already-merged run is a no-op")
+
+# _pairs_from_points
+assert C._pairs_from_points([(0, 0, 0), (1, 0, 0), (1, 1, 0)]) == [
+    ((0, 0, 0), (1, 0, 0)), ((1, 0, 0), (1, 1, 0))]
+assert C._pairs_from_points([(0, 0, 0), (0, 0, 0), (1, 0, 0)]) == [
+    ((0, 0, 0), (1, 0, 0))]
+assert C._pairs_from_points([(0, 0, 0)]) == [] and C._pairs_from_points([]) == []
+print("  points mode pairs consecutive picks and drops a repeated pick "
+      "rather than making a zero-length member")
+
+# appearance
+assert C._appearance_rgb("As Material", "Stainless 304") == \
+    C.MAT_COLOUR["Stainless 304"]
+assert C._appearance_rgb("As Material", "Unobtanium") == \
+    C.MAT_COLOUR["Steel S235"]
+assert C._appearance_rgb("Painted blue", "Stainless 304") == \
+    C.APPEARANCE["Painted blue"]
+assert all(len(v) == 3 and all(0.0 <= x <= 1.0 for x in v)
+           for v in list(C.MAT_COLOUR.values())
+           + [v for v in C.APPEARANCE.values() if v is not None])
+print("  appearance: 'As Material' follows the material (unknown falls back "
+      "to mild steel), a named finish overrides it, every colour in range")
+
+# presets round-trip, and junk decodes to nothing rather than raising
+_pc = {"category": "Bar", "standard": "EN", "family": "EN 10058 - flat bar",
+       "size": "Flat 40x5", "material": "Steel S355",
+       "appearance": "Galvanised", "merge": True, "twist": 45.0,
+       "align": "Top-Left", "offa": 12.5, "offb": -3.0, "extra": "ignored"}
+_back = C._preset_decode(C._preset_encode(_pc))
+assert _back == {k: _pc[k] for k in C._PRESET_KEYS}, _back
+assert C._preset_decode("not json") == {}
+assert C._preset_decode('{"size": null}') == {}
+print("  presets round-trip every field the panel restores, drop what they "
+      "do not know, and survive a corrupt or older entry")
+
+# _face_and_twist: which reading of "rotate" was used
+class _FakeFace:
+    def __init__(s): s.rotated = []
+    def copy(s): return s
+    def rotate(s, c, ax, deg): s.rotated.append(deg)
+    @property
+    def BoundBox(s):
+        return type("BB", (), {"XMin": -50.0, "XMax": 50.0,
+                               "YMin": -25.0, "YMax": 25.0})()
+    def translate(s, v): s.moved = v
+
+
+_savedBF = C.profiles.builder_for
+_ff = _FakeFace()
+C.profiles.builder_for = lambda n: (lambda: _ff)
+_f1, _t1 = C._face_and_twist("x", "Center", 0, 0, 30.0, True)
+assert _t1 == 30.0 and _ff.rotated == [], (_t1, _ff.rotated)
+_f2, _t2 = C._face_and_twist("x", "Center", 0, 0, 30.0, False)
+assert _t2 == 0.0 and _ff.rotated == [30.0], (_t2, _ff.rotated)
+_f3, _t3 = C._face_and_twist("x", "Center", 0, 0, 0.0, False)
+assert _t3 == 0.0 and _ff.rotated == [30.0]      # no rotate call for 0 deg
+C.profiles.builder_for = lambda n: None
+assert C._face_and_twist("nope", "Center", 0, 0, 0.0, True) == (None, 0.0)
+C.profiles.builder_for = _savedBF
+print("  rotate-about-anchor leaves the outline alone and twists the member; "
+      "rotate-about-centre turns the outline first and twists by 0, so the "
+      "anchor is measured on the rotated section")
+print("insert frame OK")
+
 print("\nALL RUNTIME CHECKS PASSED")

@@ -73,6 +73,7 @@ icons/groups.svg
 icons/harmonic.svg
 icons/hole.svg
 icons/import.svg
+icons/insertframe.svg
 icons/lateral.svg
 icons/lengthen.svg
 icons/load.svg

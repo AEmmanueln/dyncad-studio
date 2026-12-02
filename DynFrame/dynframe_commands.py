@@ -9472,6 +9472,11 @@ class DesignGroupsEC3:
              "forces in a frame)." %
              ("from the current selection (one group)" if sel
               else "by their current section")},
+            {"key": "ksrc", "label": "Buckling length factors",
+             "kind": "combo",
+             "options": ["Typed below (same for every member)",
+                         "From Buckling Lengths (per member)"],
+             "default": "Typed below (same for every member)"},
             {"key": "ky", "label": "Buckling length factor, major axis",
              "kind": "float", "default": 1.0},
             {"key": "kz", "label": "Buckling length factor, minor axis",
@@ -9507,6 +9512,7 @@ class DesignGroupsEC3:
         gM0 = max(vals["gm0"], 1e-6); gM1 = max(vals["gm1"], 1e-6)
         target = max(vals["target"], 1e-6)
         do_apply = str(vals.get("apply", "")).startswith("Apply")
+        kauto = str(vals.get("ksrc", "")).startswith("From Buckling")
 
         fam_of = {}
         for fam, lst in profiles.families().items():
@@ -9525,8 +9531,14 @@ class DesignGroupsEC3:
             wU = -1.0; wM = "-"; wpos = "-"; allok = True
             for o in members:
                 E, Gm, Fy, _rho = _material(_elem_material(o))
+                kyi, kzi = ky, kz
+                if kauto:
+                    # a member Buckling Lengths never reached keeps the typed
+                    # factor rather than quietly dropping to 1.0
+                    kyi = float(getattr(o, "KyAuto", 0.0)) or ky
+                    kzi = float(getattr(o, "KzAuto", 0.0)) or kz
                 U, r, pos, _N, _rl = _check_member_stored(
-                    o, db, Fy, E, Gm, ky, kz, klt, C1, Cm, C2, zgfac,
+                    o, db, Fy, E, Gm, kyi, kzi, klt, C1, Cm, C2, zgfac,
                     susc, gM0, gM1)
                 if U > wU:
                     wU = U; wM = str(o.Label); wpos = pos

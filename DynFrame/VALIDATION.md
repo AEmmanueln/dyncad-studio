@@ -67,7 +67,10 @@ separate check, not yet folded into the member utilisation.
   free to sway **0.9997** (1) — worst error 0.37 %. An HEB 200 cantilever,
   whose I_maj/I_min is 2.76, returns k_y = k_z = 2.000 from two *different*
   modes, which is the answer its end conditions demand; reading both axes
-  from the one mode would have called the strong axis 3.32.
+  from the one mode would have called the strong axis 3.32. Both consumers
+  are checked to honour them: the same 350 kN 4 m column group is sized
+  **HEA 160** on a typed k=1.0 and **HEA 240** once the member's own k=2.5
+  is used, and an HEB 200 cantilever goes from U=0.219 to U=0.408.
 - **Dynamics** — time-history (Newmark-β) DAF = 2.0, period T₁, heavy-damping
   static limit; modal superposition to 0.5 %; a recorded accelerogram to the
   digit; **CQC** ρ=1 identical / →0 separated; response spectrum S_a→PGA,

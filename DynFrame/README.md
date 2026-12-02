@@ -495,7 +495,8 @@ spreadsheets at the root.
   spectrum; reading both from one mode would report a restraint it does not
   have.) The factors are stored on the members, and Steel Code Check has a
   *Buckling length factors: From Buckling Lengths (per member)* setting that
-  uses them; anything the search did not reach keeps the typed value.
+  uses them, as does Design Groups; anything the search did not reach keeps
+  the typed value.
   Measured on a 55-bay portal building (389 members, 8 modes): **7.6 s,
   78 MB**, 224 members given factors, k_y 1.32–2.84 and k_z 0.99–2.02. The
   same frame at 20 bays (144 members) gives 1.32–2.81 / 0.99–2.02, so

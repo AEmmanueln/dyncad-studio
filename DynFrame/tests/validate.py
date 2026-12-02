@@ -706,6 +706,47 @@ for (_nmG, _bG) in _PR.families()["I-beam (UB)"]:
         assert _UG <= 1.0 and _rG["cls"] < 4, (_nmG, _UG)
 print("  group of 2 on UB 203x133x25 -> %s (governing member GB); all "
       "lighter UB sizes fail GB; sections applied" % proposed)
+
+# the group designer must honour the per-member buckling lengths too, or it
+# sizes columns against a restraint they do not have. Same group, same
+# forces; only the source of ky/kz changes.
+dG2 = Doc(); FreeCAD.ActiveDocument = dG2
+
+
+def _cbar(nm, kauto):
+    b = dG2.addObject("Part::Feature", nm)
+    b.Shape = Shape(0, [Vec(0, 0, 0), Vec(0, 0, 4000.0)])
+    b.IsBar = True; b.Section = "HEA 140"; b.Material = "Steel S275"
+    b.BarStart = Vec(0, 0, 0); b.BarEnd = Vec(0, 0, 4000.0)
+    b.ResN = -350.0e3; b.ResMy = 0.0; b.ResMz = 0.0
+    b.ResVy = 0.0; b.ResVz = 0.0; b.ResL = 4000.0
+    if kauto:
+        b.addProperty("App::PropertyFloat", "KyAuto")
+        b.addProperty("App::PropertyFloat", "KzAuto")
+        b.KyAuto = kauto; b.KzAuto = kauto
+    return b
+
+
+_cbar("CA", 0.0); _cbar("CB", 2.5)
+
+
+def _grpsec(src):
+    C.form_dialog = lambda title, fields: {
+        "ksrc": src, "ky": 1.0, "kz": 1.0, "klt": 1.0,
+        "shape": "Uniform (conservative)", "susc": "No (restrained)",
+        "loadpos": "At shear centre", "gm0": 1.0, "gm1": 1.0, "target": 1.0,
+        "apply": "Report only"}
+    C.info = lambda m: None
+    C.DesignGroupsEC3().Activated()
+    return dG2.getObject("GroupDesign")._cells.get("F3")
+
+
+_s_typed = _grpsec("Typed below (same for every member)")
+_s_auto = _grpsec("From Buckling Lengths (per member)")
+print("  350 kN HEA group, 4 m: %s on the typed k=1.0, %s once CB's own "
+      "k=2.5 is used" % (_s_typed, _s_auto))
+assert C._section_db(_s_auto)["A"] > C._section_db(_s_typed)["A"], \
+    (_s_typed, _s_auto)
 print("code group design OK")
 
 print("\n=== EC8 lateral force method: spectrum, base shear, distribution ===")

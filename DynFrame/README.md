@@ -484,6 +484,18 @@ spreadsheets at the root.
   by which the analysed loads must be multiplied to buckle the structure
   (λ < 1 = unsafe), plus the buckling mode shape, from the geometric
   stiffness built on the analysed axial forces.
+- **Buckling Lengths** — effective-length factors k_y / k_z for every member,
+  read off the frame's own buckling modes instead of typed in once for the
+  whole model. Each member's critical load is Ncr = λ·N, and inverting Euler
+  gives k = (π/L)√(EI/Ncr). The two axes are taken from *different* modes:
+  the geometric stiffness does not couple the two bending planes, so each
+  mode's work splits exactly between them, and a member is read off the
+  lowest mode that genuinely buckles it **about that axis**. (A column that
+  goes about its weak axis has a strong-axis critical load further up the
+  spectrum; reading both from one mode would report a restraint it does not
+  have.) The factors are stored on the members, and Steel Code Check has a
+  *Buckling length factors: From Buckling Lengths (per member)* setting that
+  uses them; anything the search did not reach keeps the typed value.
 - **Large models** — the eigen analyses (modal, buckling, response spectrum,
   harmonic) use a **banded solver**: reverse Cuthill-McKee renumbering, a
   banded Cholesky, and Lanczos or subspace iteration driven by it. A

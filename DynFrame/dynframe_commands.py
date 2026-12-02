@@ -7863,6 +7863,331 @@ class BucklingAnalysis:
              "into %d sub-elements.)" % (lam_cr, verdict, lam_cr, NSUB) + _memnote)
 
 
+# ---------------------------------------------------------------------------
+# Buckling lengths read off the frame's own buckling modes
+# ---------------------------------------------------------------------------
+def _kfac_from_ncr(E, I, Ncr, L):
+    """Effective-length factor k = Lcr/L for a member whose critical axial
+    compression is Ncr.
+
+    Straight inversion of Euler's relation Ncr = pi^2 E I / Lcr^2, so
+    Lcr = pi sqrt(E I / Ncr) and k = Lcr / L. That is exactly the definition
+    the EN 1993-1-1 6.3.1 flexural-buckling check uses when it forms the
+    non-dimensional slenderness, so a k computed here can be handed straight
+    back to the code check with no reinterpretation."""
+    import math
+    if Ncr <= 0.0 or I <= 0.0 or L <= 0.0:
+        return 0.0
+    return math.pi * math.sqrt(E * I / Ncr) / L
+
+
+def _buckle_shares(phi, subel, fine, nbars):
+    """Each member's share of the destabilising work phi^T Kg phi in one mode,
+    split by the plane the member bends in.
+
+    Returns (share_z, share_y): share_z[i] is the fraction of the whole mode's
+    work that member i does bending ABOUT its local z (deflecting along local
+    y), and share_y[i] the same about local y. The geometric stiffness has no
+    coupling between the two planes, so the split is exact, not a projection.
+    That matters more than it sounds: one eigen run has to give a member a
+    major-axis effective length AND a minor-axis one, and the two cannot come
+    from the same mode. A column that goes about its weak axis has a
+    strong-axis critical load that is simply a different, higher mode, so
+    inverting Euler with the strong-axis I and the WEAK-axis mode's load - the
+    obvious thing to do, and wrong - invents a restraint the column does not
+    have and reports it as a long effective length.
+
+    Work, not displacement, because the ratio is independent of how the mode
+    happens to be scaled, and because it does not care whether the member
+    sways as well as bows. That is not academic either: a column fixed at the
+    base and held square but free to sway at the top deflects into (1 - cos)
+    shape, whose departure from the straight line joining its ends is a tenth
+    of the sway itself, so judging by shape alone ranks its own critical mode
+    below one that buckles it four times harder."""
+    import numpy as np
+    iz = [1, 5, 7, 11]          # local-y deflection: bending ABOUT local z
+    iy = [2, 4, 8, 10]          # local-z deflection: bending ABOUT local y
+    gz = np.ix_(iz, iz); gy = np.ix_(iy, iy)
+    pz = [0.0] * nbars; py = [0.0] * nbars
+    tot = 0.0
+    for (a, bi, b) in subel:
+        T, L = _beam_T(fine[a], fine[bi])
+        d = np.concatenate([phi[6 * a:6 * a + 6], phi[6 * bi:6 * bi + 6]])
+        dl = T @ d
+        kg = _beam_kg_local(b["N"], L)
+        wz = float(dl[iz] @ kg[gz] @ dl[iz])
+        wy = float(dl[iy] @ kg[gy] @ dl[iy])
+        pz[b["idx"]] += wz; py[b["idx"]] += wy
+        tot += wz + wy
+    if abs(tot) < 1e-30:
+        return [0.0] * nbars, [0.0] * nbars
+    return ([abs(v / tot) for v in pz], [abs(v / tot) for v in py])
+
+
+def _pick_bmode(shares, frac=0.2):
+    """Which computed mode to read a member's buckling length from.
+
+    `shares` is the member's share of the buckling work in each mode, modes in
+    ascending critical factor. Taking mode 1 for every member is wrong in
+    anything bigger than a single bent: the lowest mode of a 400-member
+    building buckles two columns and leaves the rest alone, and reading lam_1
+    off a member that mode never touches hands it a critical load it does not
+    have.
+
+    So: the LOWEST mode in which this member genuinely takes part, meaning it
+    carries at least `frac` of the largest share it reaches in any mode
+    computed. Lowest, not largest, because the first mode that buckles a
+    member is the one that governs it; a later mode working it harder is not.
+    Returns -1 when no computed mode engages the member at all, which the
+    caller reports rather than papering over."""
+    if not shares:
+        return -1
+    top = max(shares)
+    if top <= 1e-12:
+        return -1
+    for i, s in enumerate(shares):
+        if s >= frac * top:
+            return i
+    return -1
+
+
+class BucklingLengths:
+    """Per-member effective lengths from the global buckling modes - the
+    automatic buckling-length determination Robot does, instead of one typed
+    factor applied to every member alike."""
+
+    def GetResources(self):
+        return {"Pixmap": _icon("bucklength"),
+                "MenuText": "Buckling Lengths",
+                "ToolTip": "Effective-length factors ky / kz for every member, "
+                           "taken from the frame's own buckling modes rather "
+                           "than typed in. Stored on the members, so the "
+                           "EN 1993-1-1 check can use the real restraint each "
+                           "one has. Run Calculate first.",
+                "Accel": "A, K"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        import numpy as np
+        import math
+        doc = FreeCAD.ActiveDocument
+        objs, _k = _analysis_objs(doc)
+        bars = [o for o in objs if hasattr(o, "ResN")]
+        if not bars:
+            info("Run Calculate first - buckling lengths come from the member "
+                 "axial forces of the latest analysis.")
+            return
+        vals = form_dialog("Buckling Lengths (from the buckling modes)", [
+            {"key": "_i", "kind": "info", "default":
+             "Runs a linear buckling analysis and turns each member's own "
+             "critical load into an effective-length factor: Ncr = lam_cr x N, "
+             "then k = (pi/L) sqrt(EI/Ncr). Each member is read off the LOWEST "
+             "computed mode that actually bows it, so a member the first mode "
+             "leaves straight is not given the first mode's load factor. The "
+             "factors are stored on the members for the EN 1993-1-1 check."},
+            {"key": "nm", "label": "Modes to search", "kind": "int",
+             "default": 6},
+            {"key": "nmin", "label": "Ignore members below this compression (kN)",
+             "kind": "float", "default": 1.0},
+            {"key": "kcap", "label": "Report k above this as 'unrestrained'",
+             "kind": "float", "default": 10.0},
+        ])
+        if not vals:
+            return
+        nmodes = max(1, min(int(vals["nm"]), 20))
+        nmin = max(0.0, vals["nmin"]) * 1e3
+        kcap = max(1.0, vals["kcap"])
+
+        nodes = []
+
+        def nid(p, make=True):
+            for i, q in enumerate(nodes):
+                if q.distanceToPoint(p) <= 1.0:
+                    return i
+            if not make:
+                return -1
+            nodes.append(FreeCAD.Vector(p)); return len(nodes) - 1
+
+        bardata = []
+        for o in bars:
+            sp = _section_props_from_name(_elem_section(o))
+            if sp is None:
+                continue
+            A, Iy, Iz, J, c = sp
+            s, e = _elem_ends(o)
+            n1, n2 = nid(s), nid(e)
+            if n1 == n2:
+                continue
+            E, Gm, Fy, rho = _material(_elem_material(o))
+            bardata.append({"n1": n1, "n2": n2, "A": A, "Iy": Iy, "Iz": Iz,
+                            "J": J, "E": E, "G": Gm, "obj": o,
+                            "idx": len(bardata),
+                            "N": float(getattr(o, "ResN", 0.0))})
+        if not bardata:
+            info("Could not build a model (check section names)."); return
+
+        fixed = set()
+        for o in doc.Objects:
+            r = getattr(o, "Restrain", None); at = getattr(o, "AtNode", None)
+            if r and at is not None:
+                i = nid(FreeCAD.Vector(at), make=False)
+                if i >= 0:
+                    for k, ch in enumerate(r):
+                        if ch == "1":
+                            fixed.add(6 * i + k)
+        if not fixed:
+            err("No supports defined. Add supports first, then Buckling "
+                "Lengths."); return
+        if all(b["N"] > -1e-6 for b in bardata):
+            info("No member is in compression in this load case, so there are "
+                 "no buckling lengths to find."); return
+
+        NSUB, memnote = _modal_nsub(len(bardata), len(nodes))
+        fine = [FreeCAD.Vector(p) for p in nodes]
+
+        def fid(p):
+            for i, q in enumerate(fine):
+                if q.distanceToPoint(p) <= 0.5:
+                    return i
+            fine.append(FreeCAD.Vector(p)); return len(fine) - 1
+
+        subel = []
+        for b in bardata:
+            p1 = nodes[b["n1"]]; p2 = nodes[b["n2"]]
+            prev = b["n1"]; chain = [prev]
+            for s in range(1, NSUB + 1):
+                pt = p1 + vscale(p2 - p1, s / float(NSUB))
+                cur = b["n2"] if s == NSUB else fid(pt)
+                subel.append((prev, cur, b)); prev = cur; chain.append(cur)
+            b["chain"] = chain
+            b["L"] = p1.distanceToPoint(p2)
+
+        try:
+            lam_all, Phi, nfo = _frame_buckling(subel, fine, fixed, nmodes)
+        except Exception:
+            err("Buckling solve failed (unstable model). Add supports and "
+                "retry."); return
+        if len(lam_all) == 0:
+            info("No positive buckling factor found - this load case puts the "
+                 "members in tension, so nothing buckles."); return
+        nm = Phi.shape[1]
+
+        # normalise each mode to unit peak translation so the bows of one
+        # member can be compared ACROSS modes
+        for m in range(nm):
+            p = Phi[:, m]
+            pk = max((p[6 * i] ** 2 + p[6 * i + 1] ** 2 + p[6 * i + 2] ** 2)
+                     ** 0.5 for i in range(len(fine))) or 1.0
+            Phi[:, m] = p / pk
+
+        shares = [_buckle_shares(Phi[:, m], subel, fine, len(bardata))
+                  for m in range(nm)]        # (about local z, about local y)
+
+        doc.openTransaction("DynFrame: buckling lengths")
+        rows = []; nset = 0; nskip = 0; nfree = 0; worst = 0.0; worstbar = "-"
+        for b in bardata:
+            o = b["obj"]; L = b["L"]
+            Ncomp = max(0.0, -b["N"])
+            if Ncomp < nmin or L <= 0.0:
+                nskip += 1
+                continue
+            # the major axis bends ABOUT local z when Iz is the larger, so
+            # that is the plane whose share decides the major-axis mode
+            maj_is_z = b["Iz"] >= b["Iy"]
+            ix = b["idx"]
+            s_maj = [shares[m][0 if maj_is_z else 1][ix] for m in range(nm)]
+            s_min = [shares[m][1 if maj_is_z else 0][ix] for m in range(nm)]
+            mmaj = _pick_bmode(s_maj); mmin = _pick_bmode(s_min)
+            if mmaj < 0 and mmin < 0:
+                nfree += 1
+                rows.append((str(o.Label), L / 1e3, -Ncomp / 1e3,
+                             "-", "-", "-", "-",
+                             "none of the %d modes buckles this member" % nm))
+                continue
+            Imaj = max(b["Iy"], b["Iz"]); Imin = min(b["Iy"], b["Iz"])
+            ky = kz = 0.0; crit = []
+            if mmaj >= 0:
+                Nmaj = float(lam_all[mmaj]) * Ncomp
+                ky = _kfac_from_ncr(b["E"], Imaj, Nmaj, L); crit.append(Nmaj)
+            if mmin >= 0:
+                Nmin = float(lam_all[mmin]) * Ncomp
+                kz = _kfac_from_ncr(b["E"], Imin, Nmin, L); crit.append(Nmin)
+            _set(o, "App::PropertyFloat", "KyAuto", float(ky))
+            _set(o, "App::PropertyFloat", "KzAuto", float(kz))
+            _set(o, "App::PropertyFloat", "NcrAuto", float(min(crit)))
+            _set(o, "App::PropertyInteger", "BLMode",
+                 int((mmaj if mmaj >= 0 else mmin) + 1))
+            nset += 1
+            if max(ky, kz) > worst:
+                worst = max(ky, kz); worstbar = str(o.Label)
+            note = []
+            if max(ky, kz) > kcap:
+                note.append("sways freely")
+            if mmaj < 0:
+                note.append("no major-axis mode in range: ky left to the check")
+            if mmin < 0:
+                note.append("no minor-axis mode in range: kz left to the check")
+            if not note:
+                note.append("%.0f%% / %.0f%% of its mode"
+                            % (100.0 * s_maj[mmaj], 100.0 * s_min[mmin]))
+            rows.append((str(o.Label), L / 1e3, -Ncomp / 1e3,
+                         ("%.3f" % ky) if ky else "-",
+                         (mmaj + 1) if mmaj >= 0 else "-",
+                         ("%.3f" % kz) if kz else "-",
+                         (mmin + 1) if mmin >= 0 else "-",
+                         "; ".join(note)))
+        doc.commitTransaction()
+
+        try:
+            sh = (doc.getObject("BucklingLengths")
+                  or doc.addObject("Spreadsheet::Sheet", "BucklingLengths"))
+            sh.Label = "BucklingLengths"; sh.clearAll()
+            sh.set("A1", "BUCKLING LENGTHS from %d buckling mode(s); "
+                         "lam_cr(1) = %.4f" % (nm, float(lam_all[0])))
+            heads = ["Member", "L (m)", "N (kN)", "ky", "from mode",
+                     "kz", "from mode", "Note"]
+            for c, h in zip("ABCDEFGH", heads):
+                sh.set("%s2" % c, h)
+            rr = 3
+            for row in rows:
+                for c, v in zip("ABCDEFGH", row):
+                    sh.set("%s%d" % (c, rr),
+                           ("%.4g" % v if isinstance(v, float) else str(v)))
+                rr += 1
+            _grp(doc, RES_GROUP).addObject(sh)
+        except Exception as e:
+            FreeCAD.Console.PrintError("DynFrame: buckling-length table "
+                                       "failed (%s)\n" % e)
+        doc.recompute()
+
+        extra = ""
+        if nskip:
+            extra += ("\n%d member(s) carry less than %.3g kN of compression "
+                      "and were left alone." % (nskip, nmin / 1e3))
+        if nfree:
+            extra += ("\n%d member(s) take no part in any of the %d modes "
+                      "searched - raise 'Modes to search' to reach them; "
+                      "until then the check uses its own typed factors for "
+                      "them." % (nfree, nm))
+        info("Buckling lengths written to %d member(s).\n\n"
+             "Lowest critical factor: %.4f\n"
+             "Largest k: %.3f  (on %s)\n\n"
+             "Each factor comes from the lowest computed mode that actually "
+             "buckles the member ABOUT THAT AXIS - the two axes generally "
+             "come from different modes, since a column that goes about its "
+             "weak axis has a strong-axis critical load higher up the "
+             "spectrum. Ncr = lam x N, then k = (pi/L) sqrt(EI/Ncr). They "
+             "are stored on "
+             "the members as KyAuto / KzAuto - run Steel Code Check and set "
+             "'Buckling length factors' to 'From Buckling Lengths' to use "
+             "them instead of one typed factor for the whole frame.\n\n"
+             "A k far above 1 means the member is poorly held and is relying "
+             "on the rest of the frame; a k near or below 0.7 means it is "
+             "well restrained by what frames into it.%s%s"
+             % (nset, float(lam_all[0]), worst, worstbar, extra, memnote))
+
 def _cqc_rho(fi, fj, zeta):
     """CQC cross-correlation coefficient between two modes with equal damping
     (Der Kiureghian), used by EN 1998 modal combination. fi, fj are modal
@@ -8760,6 +9085,10 @@ class CodeCheck:
              "curves are assigned automatically from the section type."},
             {"key": "gm0", "label": "gamma_M0", "kind": "float", "default": 1.0},
             {"key": "gm1", "label": "gamma_M1", "kind": "float", "default": 1.0},
+            {"key": "ksrc", "label": "Buckling length factors", "kind": "combo",
+             "options": ["Typed below (same for every member)",
+                         "From Buckling Lengths (per member)"],
+             "default": "Typed below (same for every member)"},
             {"key": "ky", "label": "Buckling length factor, major axis", "kind": "float", "default": 1.0},
             {"key": "kz", "label": "Buckling length factor, minor axis", "kind": "float", "default": 1.0},
             {"key": "klt", "label": "LTB length factor (restraint spacing / L)", "kind": "float", "default": 1.0},
@@ -8775,6 +9104,8 @@ class CodeCheck:
         gM0 = max(vals["gm0"], 1e-6); gM1 = max(vals["gm1"], 1e-6)
         ky = max(vals["ky"], 1e-6); kz = max(vals["kz"], 1e-6)
         klt = max(vals["klt"], 1e-6)
+        kauto = vals.get("ksrc", "").startswith("From Buckling")
+        nauto = 0
         C1, Cm, C2 = self._SHAPES.get(vals["shape"], (1.0, 1.0, 0.0))
         zgfac = self._LOADPOS.get(vals.get("loadpos", "At shear centre"), 0.0)
         susc = {"Auto": None, "Yes": True, "No (restrained)": False}[vals.get("susc", "Auto")]
@@ -8787,8 +9118,17 @@ class CodeCheck:
             if db is None:
                 skipped += 1
                 continue
+            kyi, kzi = ky, kz
+            if kauto:
+                # Buckling Lengths stores the factor it read off the frame's
+                # own buckling mode; a member it could not reach keeps the
+                # typed one rather than silently getting 1.0
+                kyi = float(getattr(o, "KyAuto", 0.0)) or ky
+                kzi = float(getattr(o, "KzAuto", 0.0)) or kz
+                if kyi != ky or kzi != kz:
+                    nauto += 1
             U, r, posstr, N, ratios = _check_member_stored(
-                o, db, Fy, E, Gm, ky, kz, klt, C1, Cm, C2, zgfac, susc,
+                o, db, Fy, E, Gm, kyi, kzi, klt, C1, Cm, C2, zgfac, susc,
                 gM0, gM1)
             ratio_map[str(o.Name)] = (list(ratios), float(U))
             if r["cls"] >= 4:
@@ -8858,6 +9198,10 @@ class CodeCheck:
                                        "(%s)\n" % e)
         doc.commitTransaction(); doc.recompute()
         notes = ""
+        if kauto:
+            notes += ("\n%d member(s) used the per-member buckling lengths "
+                      "from Buckling Lengths; the rest kept the typed "
+                      "factors (ky=%.2f, kz=%.2f)." % (nauto, ky, kz))
         if skipped:
             notes += ("\n%d member(s) skipped (non-steel material or section not "
                       "in the library)." % skipped)
@@ -18594,6 +18938,7 @@ _add("DynFrame_CfdExamples", CfdExamples)
 _add("DynFrame_RunAnalysis", RunAnalysis)
 _add("DynFrame_ModalAnalysis", ModalAnalysis)
 _add("DynFrame_BucklingAnalysis", BucklingAnalysis)
+_add("DynFrame_BucklingLengths", BucklingLengths)
 _add("DynFrame_ResponseSpectrum", ResponseSpectrum)
 _add("DynFrame_AddSnowLoad", AddSnowLoad)
 _add("DynFrame_AddCladdingLoad", AddCladdingLoad)

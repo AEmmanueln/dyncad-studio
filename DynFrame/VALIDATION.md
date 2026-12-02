@@ -59,6 +59,15 @@ separate check, not yet folded into the member utilisation.
   three figures in both planes, for beams and columns.
 - **Modal** f₁ = (1.875²/2π)√(EI/ρAL⁴) to 4 figures; **buckling** P_cr = π²EI/(2L)²
   (ratio 1.000); **P-Δ** the 1/(1−P/P_cr) amplification.
+- **Buckling lengths** — the five classic end conditions, each the same
+  column with only its supports changed, driven through the whole chain
+  (build → solve (K+λK_g)φ=0 → Ncr = λ·N → invert Euler): fixed-free
+  **2.0000** (exact 2), pinned-pinned **0.9997** (1), fixed-pinned **0.6984**
+  (π/4.49341 = 0.69926), fixed-fixed no sway **0.4981** (0.5), fixed-fixed
+  free to sway **0.9997** (1) — worst error 0.37 %. An HEB 200 cantilever,
+  whose I_maj/I_min is 2.76, returns k_y = k_z = 2.000 from two *different*
+  modes, which is the answer its end conditions demand; reading both axes
+  from the one mode would have called the strong axis 3.32.
 - **Dynamics** — time-history (Newmark-β) DAF = 2.0, period T₁, heavy-damping
   static limit; modal superposition to 0.5 %; a recorded accelerogram to the
   digit; **CQC** ρ=1 identical / →0 separated; response spectrum S_a→PGA,

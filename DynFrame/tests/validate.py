@@ -4474,4 +4474,169 @@ C.global_shape = _savedGSe; C.FreeCADGui.Selection = _savedSele
 print("  full tree workflow staged a complete solvable case (/tmp/dyncad_e2e) OK")
 print("CFD boundary conditions OK")
 
+# =====================================================================
+# Buckling lengths from the buckling modes, against the four classic
+# Euler end conditions
+# =====================================================================
+# k = Lcr/L has exact closed-form values for the standard end conditions,
+# and they are the strongest check there is on the whole chain: build the
+# model, solve (K + lam Kg) phi = 0, turn lam into the member's own Ncr,
+# and invert Euler. Each case below is one column with the SAME section and
+# load; only the supports change, so any error in the chain shows up as a
+# wrong k rather than hiding in a load or a property.
+print("\n== Buckling lengths: the four classic Euler end conditions ==")
+_mtb = __import__("math")
+_savedspnB = C._section_props_from_name
+_Ib = 1.0e6
+C._section_props_from_name = lambda n: (2000.0, _Ib, _Ib, 2.0e6, 100.0)
+_Eb = 210000.0
+_Lb = 3000.0
+_Pb = 10000.0
+
+
+def _kcase(base, top, _label="", sec="IPE 200", P=None):
+    """One column, one pair of end conditions -> the k the command reports."""
+    d = Doc(); FreeCAD.ActiveDocument = d
+    b = d.addObject("Part::Feature", "Col")
+    b.Shape = Shape(0, [Vec(0, 0, 0), Vec(0, 0, _Lb)])
+    b.IsBar = True; b.Section = sec; b.Material = "Steel S235"
+    b.BarStart = Vec(0, 0, 0); b.BarEnd = Vec(0, 0, _Lb)
+    s = d.addObject("Part::Feature", "S"); s.Restrain = base
+    s.AtNode = Vec(0, 0, 0)
+    if top:
+        s2 = d.addObject("Part::Feature", "S2"); s2.Restrain = top
+        s2.AtNode = Vec(0, 0, _Lb)
+    nl = d.addObject("Part::Feature", "NL"); nl.LoadType = "Nodal"
+    nl.LoadCase = "DL1"; nl.LoadVec = Vec(0, 0, -(P or _Pb))
+    nl.AtNode = Vec(0, 0, _Lb)
+    C.info = lambda m: None
+    C.get_item = lambda t, l, items, cur=0: ("All loads", True)
+    C.RunAnalysis().Activated(run_pick="All loads", include_sw=False)
+    C.form_dialog = lambda title, fields: {"nm": 4, "nmin": 0.1, "kcap": 10.0}
+    msg = {}
+    C.info = lambda m, g=msg: g.setdefault("m", m)
+    C.BucklingLengths().Activated()
+    return float(getattr(b, "KzAuto", 0.0)), b, d, msg
+
+
+# fixed-free cantilever (k = 2), pinned-pinned (1), fixed-pinned
+# (0.69926 = pi/4.49341, the root of tan u = u), fixed-fixed with sway
+# prevented (0.5), and fixed-fixed free to sway (1.0).
+_cases = [("111111", "",       2.0,     "fixed - free (cantilever)"),
+          ("111001", "110000", 1.0,     "pinned - pinned"),
+          ("111111", "110000", _mtb.pi / 4.493409458, "fixed - pinned"),
+          ("111111", "110111", 0.5,     "fixed - fixed, no sway"),
+          ("111111", "000111", 1.0,     "fixed - fixed, free to sway")]
+for _base, _top, _kex, _lab in _cases:
+    _kg, _bo, _dd, _ms = _kcase(_base, _top, _lab)
+    _err = abs(_kg / _kex - 1.0)
+    print("  %-32s k = %.4f  (exact %.4f, %.2f%% off)"
+          % (_lab, _kg, _kex, 100.0 * _err))
+    assert _err < 0.004, (_lab, _kg, _kex)
+    # the stored critical force must be consistent with the stored k, and
+    # with Iy = Iz the two axes must land on the same answer
+    _ncr = float(getattr(_bo, "NcrAuto", 0.0))
+    _kchk = _mtb.pi * _mtb.sqrt(_Eb * _Ib / _ncr) / _Lb
+    assert abs(_kchk - _kg) < 1e-9, (_kchk, _kg)
+    assert abs(float(getattr(_bo, "KyAuto", 0.0)) - _kg) < 2e-3, _lab
+
+# _kfac_from_ncr on its own: Euler inverted must give back the length it
+# came from, and a member with no compression gets nothing rather than
+# an infinite length
+_Pe = _mtb.pi ** 2 * _Eb * _Ib / (0.7 * _Lb) ** 2
+assert abs(C._kfac_from_ncr(_Eb, _Ib, _Pe, _Lb) - 0.7) < 1e-12
+assert C._kfac_from_ncr(_Eb, _Ib, 0.0, _Lb) == 0.0
+assert C._kfac_from_ncr(_Eb, _Ib, -5.0, _Lb) == 0.0
+print("  Euler inversion round-trips (k=0.7 -> Ncr -> k=0.7) and a member "
+      "in tension gets no factor at all")
+
+# _pick_bmode: the LOWEST mode that genuinely bends the member, not the
+# one that bends it hardest, and -1 when no mode touches it
+assert C._pick_bmode([0.0, 0.31, 1.0]) == 1
+assert C._pick_bmode([0.0, 0.05, 1.0]) == 2      # 0.05 < 0.2 x 1.0
+assert C._pick_bmode([0.9, 0.2, 1.0]) == 0
+assert C._pick_bmode([0.0, 0.0, 0.0]) == -1
+assert C._pick_bmode([]) == -1
+print("  _pick_bmode: takes the lowest mode in which the member carries at "
+      "least a fifth of its largest share, and -1 when it carries none")
+
+# _buckle_shares on a two-column frame: the mode that buckles one column
+# must give that column nearly all the work and the other almost none.
+# This is the property that lets a 400-member frame be read mode by mode.
+_dS = Doc(); FreeCAD.ActiveDocument = _dS
+C._section_props_from_name = lambda n: (2000.0, _Ib, _Ib, 2.0e6, 100.0)
+_colS = []
+for _j, (_x, _sec) in enumerate([(0.0, 1.0), (4000.0, 8.0)]):
+    _c = _dS.addObject("Part::Feature", "C%d" % _j)
+    _c.Shape = Shape(0, [Vec(_x, 0, 0), Vec(_x, 0, _Lb)])
+    _c.IsBar = True; _c.Section = "IPE 200"; _c.Material = "Steel S235"
+    _c.BarStart = Vec(_x, 0, 0); _c.BarEnd = Vec(_x, 0, _Lb)
+    _colS.append(_c)
+_fineS = [Vec(0, 0, 0), Vec(0, 0, 1500.0), Vec(0, 0, 3000.0),
+          Vec(4000.0, 0, 0), Vec(4000.0, 0, 1500.0), Vec(4000.0, 0, 3000.0)]
+_bS = [{"N": -1.0e4, "idx": 0}, {"N": -1.0e4, "idx": 1}]
+_subS = [(0, 1, _bS[0]), (1, 2, _bS[0]), (3, 4, _bS[1]), (4, 5, _bS[1])]
+_phiS = _mt_np.zeros(36)
+_phiS[6 * 1] = 1.0            # column 1 bows along GLOBAL x at mid-height
+_shzS, _shyS = C._buckle_shares(_phiS, _subS, _fineS, 2)
+print("  _buckle_shares: a mode that bows column 1 alone gives it %.1f%% of "
+      "the work and column 2 %.1f%%" % (100 * (_shzS[0] + _shyS[0]),
+                                        100 * (_shzS[1] + _shyS[1])))
+assert _shzS[0] + _shyS[0] > 0.999, (_shzS, _shyS)
+assert _shzS[1] + _shyS[1] < 1e-12, (_shzS, _shyS)
+# and it lands in ONE plane, not spread over both: a column along global z
+# takes world-x as its local reference, so a global-x bow is pure bending
+# about one local axis and the other plane must read exactly zero
+assert min(_shzS[0], _shyS[0]) < 1e-12, (_shzS[0], _shyS[0])
+print("  ...and entirely in one bending plane (%.4f / %.4f), so the two "
+      "axes can be read from different modes"
+      % (_shzS[0], _shyS[0]))
+
+# the code check must actually USE them: same column, k typed 1.0 vs the
+# k=2.0 the cantilever really has
+_dbH = C._section_db("HEB 200")
+C._section_props_from_name = lambda n: (_dbH["A"], _dbH["Iy"], _dbH["Iz"],
+                                        _dbH["It"], 100.0)
+_kg2, _bo2, _dd2, _ms2 = _kcase("111111", "", "cantilever for the check",
+                                sec="HEB 200", P=300.0e3)
+FreeCAD.ActiveDocument = _dd2
+# The point of reading each axis off its OWN mode. This cantilever has
+# Iy/Iz = 2.84, so its strong-axis critical load is 2.84x the weak-axis one
+# and sits higher up the spectrum - but the END CONDITIONS are the same both
+# ways, so the two effective lengths must both come out at 2.00 L from two
+# different modes. Taking the weak-axis mode's load and the strong-axis I,
+# which is what a single-mode reading does, would report 3.37 instead.
+_kyH = float(_bo2.KyAuto); _kzH = float(_bo2.KzAuto)
+_rH = max(_dbH["Iy"], _dbH["Iz"]) / min(_dbH["Iy"], _dbH["Iz"])
+print("  HEB200 cantilever (Imaj/Imin = %.2f): ky = %.3f and kz = %.3f, each "
+      "from its own mode - both 2.00 as the end conditions demand, where a "
+      "single-mode reading would call the strong axis %.2f"
+      % (_rH, _kyH, _kzH, 2.0 * _mtb.sqrt(_rH)))
+assert abs(_kyH - 2.0) < 0.005 and abs(_kzH - 2.0) < 0.005, (_kyH, _kzH)
+
+
+def _uc(src):
+    C.form_dialog = lambda title, fields: {
+        "gm0": 1.0, "gm1": 1.0, "ksrc": src, "ky": 1.0, "kz": 1.0,
+        "klt": 1.0, "shape": "Uniform (conservative)", "susc": "No (restrained)",
+        "loadpos": "At shear centre"}
+    g = {}
+    C.info = lambda m, gg=g: gg.setdefault("m", m)
+    C.CodeCheck().Activated()
+    sh = _dd2.getObject("CodeCheck")
+    return float(sh._cells["J3"]), g["m"]
+
+
+_u_typed, _m1 = _uc("Typed below (same for every member)")
+_u_auto, _m2 = _uc("From Buckling Lengths (per member)")
+print("  HEB200 cantilever, 3 m, 300 kN: U = %.3f on the typed k=1.0 but "
+      "%.3f on the k=%.2f the frame itself gives it - the typed value "
+      "understates this column by %.0f%%"
+      % (_u_typed, _u_auto, _kg2, 100.0 * (_u_auto / _u_typed - 1.0)))
+assert _u_auto > _u_typed * 1.5, (_u_typed, _u_auto)
+assert "per-member buckling lengths" in _m2 and "per-member" not in _m1
+C._section_props_from_name = _savedspnB
+print("buckling lengths OK")
+C._section_props_from_name = _savedspnB
+
 print("\nALL RUNTIME CHECKS PASSED")

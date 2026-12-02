@@ -28,6 +28,7 @@ icons/baseplate.svg
 icons/bolt.svg
 icons/bom.svg
 icons/bridge2d.svg
+icons/bucklength.svg
 icons/buckling.svg
 icons/buildtable.svg
 icons/bulk.svg

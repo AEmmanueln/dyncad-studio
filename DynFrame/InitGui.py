@@ -63,7 +63,8 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
                  "DynFrame_MemberReleases", "DynFrame_MemberType",
                  "DynFrame_Combinations"]
         results = ["DynFrame_RunAnalysis", "DynFrame_ModalAnalysis",
-                   "DynFrame_BucklingAnalysis", "DynFrame_ResponseSpectrum",
+                   "DynFrame_BucklingAnalysis", "DynFrame_BucklingLengths",
+                   "DynFrame_ResponseSpectrum",
                    "DynFrame_LateralForceEC8", "DynFrame_HarmonicAnalysis",
                    "DynFrame_FootfallAnalysis",
                    "DynFrame_ImportGroundMotion", "DynFrame_GMSpectrum",

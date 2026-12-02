@@ -89,6 +89,14 @@ macOS/Linux).
   edge. Members use a **stable orientation frame**, so I-beams / angles /
   channels no longer roll or flip randomly. Each member stores its
   *skeleton* (centre-line), profile and twist, so later edits stay robust.
+- **Rolled sections carry their root fillets.** A sharp-cornered I-section is
+  3–4 % light in area and low to match in every second moment — an IPE 300 is
+  5188 mm² where the catalogue says 5381 — so self weight, mass, I, W_el and
+  W_pl were all understated. The four fillets are now in the section outline,
+  shared by the drawn solid and the property maths, and A/I/W land within
+  **0.1 % of the catalogue** across IPE, HEA, HEB and UB. The same radius
+  feeds **Table 5.2** (web c = h − 2t_f − 2r, the *d* catalogues print) and
+  **EN 1993-1-5** effective widths.
 - **Custom Section** — add a size by its dimensions: shape (I, channel,
   angle, box, CHS, tee, flat, round), name, category/standard/family, and the
   dimensions in mm. It joins the library **permanently** — written to

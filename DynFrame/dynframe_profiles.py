@@ -14,6 +14,7 @@ common European/metric sections — good for modelling and cut lists, but
 not a certified standards table. Edit the tables below to add your own.
 """
 
+import math
 import os
 
 import Part
@@ -68,13 +69,59 @@ def channel(h, b, tw, tf):
                        (tw, h - tf), (b, h - tf), (b, h), (0, h)])
 
 
-def ibeam(h, b, tw, tf):
-    """I/H section: height h, flange width b, web tw, flange tf."""
+def ibeam_points(h, b, tw, tf, r=0.0, nseg=16):
+    """The outline of a rolled I or H section, with the four ROOT FILLETS.
+
+    The fillets are not decoration. A sharp-cornered IPE 300 has an area of
+    5188 mm2 where the catalogue says 5381 - the four fillets are the missing
+    193 - so leaving them out makes every self weight 3.5 % light and every
+    second moment of area low to match. The radius is recoverable from that
+    gap: 4 (1 - pi/4) r^2 = 193 gives r = 14.99, and the catalogue says 15.
+
+    Each fillet is a concave quarter arc tangent to the web face and the
+    flange underside, drawn as `nseg` chords. Inscribing the arc adds a
+    sliver of material: at 16 segments that is about 0.005 r^2 in total,
+    which on an IPE 300 is 1 mm2 in 5381, or 0.02 %.
+
+    One list of points, used by the geometry builder and by the analytic
+    property maths alike, so the drawn member and the numbers the checks run
+    on cannot describe different sections."""
     x1, xw = b / 2.0, tw / 2.0
     y1, yf = h / 2.0, h / 2.0 - tf
-    return _poly_face([
-        (-x1, -y1), (x1, -y1), (x1, -yf), (xw, -yf), (xw, yf), (x1, yf),
-        (x1, y1), (-x1, y1), (-x1, yf), (-xw, yf), (-xw, -yf), (-x1, -yf)])
+    r = max(0.0, float(r))
+    # a fillet cannot be wider than the flange overhang or deeper than the web
+    r = min(r, max(0.0, x1 - xw) * 0.999, max(0.0, yf) * 0.999)
+    if r <= 1e-9:
+        return [(-x1, -y1), (x1, -y1), (x1, -yf), (xw, -yf), (xw, yf),
+                (x1, yf), (x1, y1), (-x1, y1), (-x1, yf), (-xw, yf),
+                (-xw, -yf), (-x1, -yf)]
+
+    def arc(cx, cy, a0, a1):
+        """Concave quarter arc about (cx, cy), from angle a0 to a1 (radians),
+        excluding the first point (the caller has already placed it)."""
+        out = []
+        for i in range(1, nseg + 1):
+            a = a0 + (a1 - a0) * i / float(nseg)
+            out.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+        return out
+
+    hp = math.pi / 2.0
+    pts = [(-x1, -y1), (x1, -y1), (x1, -yf), (xw + r, -yf)]
+    pts += arc(xw + r, -yf + r, -hp, -math.pi)          # bottom right
+    pts += [(xw, yf - r)]
+    pts += arc(xw + r, yf - r, math.pi, hp)             # top right
+    pts += [(x1, yf), (x1, y1), (-x1, y1), (-x1, yf), (-(xw + r), yf)]
+    pts += arc(-(xw + r), yf - r, hp, 0.0)              # top left
+    pts += [(-xw, -yf + r)]
+    pts += arc(-(xw + r), -yf + r, 0.0, -hp)            # bottom left
+    pts += [(-(xw + r), -yf), (-x1, -yf)]
+    return pts
+
+
+def ibeam(h, b, tw, tf, r=0.0):
+    """I/H section: height h, flange width b, web tw, flange tf, root
+    radius r (0 for a sharp-cornered idealisation)."""
+    return _poly_face(ibeam_points(h, b, tw, tf, r))
 
 
 def tee(h, b, t):
@@ -100,32 +147,54 @@ def _reg(family, name, builder, kind=None, dims=None):
 
 # dimension tables  -------------------------------------------------
 # IPE I-beams: (nominal, h, b, tw, tf)
-_IPE = [(80, 80, 46, 3.8, 5.2), (100, 100, 55, 4.1, 5.7), (120, 120, 64, 4.4, 6.3),
-        (140, 140, 73, 4.7, 6.9), (160, 160, 82, 5.0, 7.4), (180, 180, 91, 5.3, 8.0),
-        (200, 200, 100, 5.6, 8.5), (220, 220, 110, 5.9, 9.2), (240, 240, 120, 6.2, 9.8),
-        (270, 270, 135, 6.6, 10.2), (300, 300, 150, 7.1, 10.7), (330, 330, 160, 7.5, 11.5),
-        (360, 360, 170, 8.0, 12.7), (400, 400, 180, 8.6, 13.5), (450, 450, 190, 9.4, 14.6),
-        (500, 500, 200, 10.2, 16.0), (550, 550, 210, 11.1, 17.2), (600, 600, 220, 12.0, 19.0)]
-# HEA: (nominal, h, b, tw, tf)
-_HEA = [(100, 96, 100, 5.0, 8.0), (120, 114, 120, 5.0, 8.0), (140, 133, 140, 5.5, 8.5),
-        (160, 152, 160, 6.0, 9.0), (180, 171, 180, 6.0, 9.5), (200, 190, 200, 6.5, 10.0),
-        (220, 210, 220, 7.0, 11.0), (240, 230, 240, 7.5, 12.0), (260, 250, 260, 7.5, 12.5),
-        (280, 270, 280, 8.0, 13.0), (300, 290, 300, 8.5, 14.0), (340, 330, 300, 9.5, 16.5),
-        (400, 390, 300, 11.0, 19.0)]
-# HEB: (nominal, h, b, tw, tf)
-_HEB = [(100, 100, 100, 6.0, 10.0), (120, 120, 120, 6.5, 11.0), (140, 140, 140, 7.0, 12.0),
-        (160, 160, 160, 8.0, 13.0), (180, 180, 180, 8.5, 14.0), (200, 200, 200, 9.0, 15.0),
-        (220, 220, 220, 9.5, 16.0), (240, 240, 240, 10.0, 17.0), (260, 260, 260, 10.0, 17.5),
-        (280, 280, 280, 10.5, 18.0), (300, 300, 300, 11.0, 19.0), (340, 340, 300, 12.0, 21.5),
-        (400, 400, 300, 13.5, 24.0)]
-# UB universal beams (UK, incl. the three from the Robot model): (name, h, b, tw, tf)
-_UB = [("203x133x25", 203, 133, 5.7, 7.8), ("203x133x30", 207, 134, 6.4, 9.6),
-       ("254x146x31", 251, 146, 6.0, 8.6), ("254x146x37", 256, 146, 6.3, 10.9),
-       ("305x165x40", 303, 165, 6.0, 10.2), ("305x165x54", 310, 167, 7.9, 13.7),
-       ("356x171x45", 351, 171, 7.0, 9.7), ("356x171x57", 358, 172, 8.0, 13.0),
-       ("406x178x60", 406, 178, 7.9, 12.8), ("457x191x74", 457, 190, 9.0, 14.5),
-       ("533x210x92", 534, 210, 10.1, 15.6), ("610x229x101", 603, 228, 10.5, 14.8),
-       ("610x229x125", 612, 229, 11.9, 19.6)]
+# Rolled I, H and UB sections now carry the ROOT RADIUS r as well, because
+# the four fillets are 3-4 % of the area and the whole of the difference
+# between this library and a catalogue. The radii are not taken on trust:
+# each one is cross-checked in the suite against the published area (or, for
+# UB, against the mass in the section's own name), and the two agree to
+# better than 0.1 %. Two independent figures landing on the same answer is
+# evidence; one remembered figure is not.
+# IPE: (nominal, h, b, tw, tf, r)
+_IPE = [(80, 80, 46, 3.8, 5.2, 5), (100, 100, 55, 4.1, 5.7, 7),
+        (120, 120, 64, 4.4, 6.3, 7), (140, 140, 73, 4.7, 6.9, 7),
+        (160, 160, 82, 5.0, 7.4, 9), (180, 180, 91, 5.3, 8.0, 9),
+        (200, 200, 100, 5.6, 8.5, 12), (220, 220, 110, 5.9, 9.2, 12),
+        (240, 240, 120, 6.2, 9.8, 15), (270, 270, 135, 6.6, 10.2, 15),
+        (300, 300, 150, 7.1, 10.7, 15), (330, 330, 160, 7.5, 11.5, 18),
+        (360, 360, 170, 8.0, 12.7, 18), (400, 400, 180, 8.6, 13.5, 21),
+        (450, 450, 190, 9.4, 14.6, 21), (500, 500, 200, 10.2, 16.0, 21),
+        (550, 550, 210, 11.1, 17.2, 24), (600, 600, 220, 12.0, 19.0, 24)]
+# HEA: (nominal, h, b, tw, tf, r)
+_HEA = [(100, 96, 100, 5.0, 8.0, 12), (120, 114, 120, 5.0, 8.0, 12),
+        (140, 133, 140, 5.5, 8.5, 12), (160, 152, 160, 6.0, 9.0, 15),
+        (180, 171, 180, 6.0, 9.5, 15), (200, 190, 200, 6.5, 10.0, 18),
+        (220, 210, 220, 7.0, 11.0, 18), (240, 230, 240, 7.5, 12.0, 21),
+        (260, 250, 260, 7.5, 12.5, 24), (280, 270, 280, 8.0, 13.0, 24),
+        (300, 290, 300, 8.5, 14.0, 27), (340, 330, 300, 9.5, 16.5, 27),
+        (400, 390, 300, 11.0, 19.0, 27)]
+# HEB: (nominal, h, b, tw, tf, r)
+_HEB = [(100, 100, 100, 6.0, 10.0, 12), (120, 120, 120, 6.5, 11.0, 12),
+        (140, 140, 140, 7.0, 12.0, 12), (160, 160, 160, 8.0, 13.0, 15),
+        (180, 180, 180, 8.5, 14.0, 15), (200, 200, 200, 9.0, 15.0, 18),
+        (220, 220, 220, 9.5, 16.0, 18), (240, 240, 240, 10.0, 17.0, 21),
+        (260, 260, 260, 10.0, 17.5, 24), (280, 280, 280, 10.5, 18.0, 24),
+        (300, 300, 300, 11.0, 19.0, 27), (340, 340, 300, 12.0, 21.5, 27),
+        (400, 400, 300, 13.5, 24.0, 27)]
+# UB universal beams (UK): (name, h, b, tw, tf, r). The mass in the name is
+# the cross-check: computed area x 7850 kg/m3 must come back to it.
+_UB = [("203x133x25", 203, 133, 5.7, 7.8, 7.6),
+       ("203x133x30", 207, 134, 6.4, 9.6, 7.6),
+       ("254x146x31", 251, 146, 6.0, 8.6, 7.6),
+       ("254x146x37", 256, 146, 6.3, 10.9, 7.6),
+       ("305x165x40", 303, 165, 6.0, 10.2, 8.9),
+       ("305x165x54", 310, 167, 7.9, 13.7, 8.9),
+       ("356x171x45", 351, 171, 7.0, 9.7, 10.2),
+       ("356x171x57", 358, 172, 8.0, 13.0, 10.2),
+       ("406x178x60", 406, 178, 7.9, 12.8, 10.2),
+       ("457x191x74", 457, 190, 9.0, 14.5, 10.2),
+       ("533x210x92", 534, 210, 10.1, 15.6, 12.7),
+       ("610x229x101", 603, 228, 10.5, 14.8, 12.7),
+       ("610x229x125", 612, 229, 11.9, 19.6, 12.7)]
 # UPN channels: (nominal, h, b, tw, tf)
 _UPN = [(50, 50, 38, 5.0, 7.0), (65, 65, 42, 5.5, 7.5), (80, 80, 45, 6.0, 8.0),
         (100, 100, 50, 6.0, 8.5), (120, 120, 55, 7.0, 9.0), (140, 140, 60, 7.0, 10.0),
@@ -167,18 +236,22 @@ _ROUND = [6, 8, 10, 12, 16, 20, 25, 30, 40, 50]
 def _build_all():
     if FAMILIES:
         return
-    for n, h, b, tw, tf in _IPE:
-        _reg("I-beam (IPE)", "IPE %d" % n, (lambda h=h, b=b, tw=tw, tf=tf: ibeam(h, b, tw, tf)),
-             "I", {"h": h, "b": b, "tw": tw, "tf": tf})
-    for n, h, b, tw, tf in _HEA:
-        _reg("H-beam (HEA)", "HEA %d" % n, (lambda h=h, b=b, tw=tw, tf=tf: ibeam(h, b, tw, tf)),
-             "I", {"h": h, "b": b, "tw": tw, "tf": tf})
-    for n, h, b, tw, tf in _HEB:
-        _reg("H-beam (HEB)", "HEB %d" % n, (lambda h=h, b=b, tw=tw, tf=tf: ibeam(h, b, tw, tf)),
-             "I", {"h": h, "b": b, "tw": tw, "tf": tf})
-    for nm, h, b, tw, tf in _UB:
-        _reg("I-beam (UB)", "UB %s" % nm, (lambda h=h, b=b, tw=tw, tf=tf: ibeam(h, b, tw, tf)),
-             "I", {"h": h, "b": b, "tw": tw, "tf": tf})
+    for n, h, b, tw, tf, r in _IPE:
+        _reg("I-beam (IPE)", "IPE %d" % n,
+             (lambda h=h, b=b, tw=tw, tf=tf, r=r: ibeam(h, b, tw, tf, r)),
+             "I", {"h": h, "b": b, "tw": tw, "tf": tf, "r": r})
+    for n, h, b, tw, tf, r in _HEA:
+        _reg("H-beam (HEA)", "HEA %d" % n,
+             (lambda h=h, b=b, tw=tw, tf=tf, r=r: ibeam(h, b, tw, tf, r)),
+             "I", {"h": h, "b": b, "tw": tw, "tf": tf, "r": r})
+    for n, h, b, tw, tf, r in _HEB:
+        _reg("H-beam (HEB)", "HEB %d" % n,
+             (lambda h=h, b=b, tw=tw, tf=tf, r=r: ibeam(h, b, tw, tf, r)),
+             "I", {"h": h, "b": b, "tw": tw, "tf": tf, "r": r})
+    for nm, h, b, tw, tf, r in _UB:
+        _reg("I-beam (UB)", "UB %s" % nm,
+             (lambda h=h, b=b, tw=tw, tf=tf, r=r: ibeam(h, b, tw, tf, r)),
+             "I", {"h": h, "b": b, "tw": tw, "tf": tf, "r": r})
     for n, h, b, tw, tf in _UPN:
         _reg("Channel (UPN)", "UPN %d" % n, (lambda h=h, b=b, tw=tw, tf=tf: channel(h, b, tw, tf)),
              "U", {"h": h, "b": b, "tw": tw, "tf": tf})

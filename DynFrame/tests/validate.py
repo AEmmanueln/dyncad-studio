@@ -362,9 +362,13 @@ print("\n=== Section database (real _section_db, pure Python) vs tables ===")
 dbi=C._section_db("IPE 300")
 print("  IPE300: A=%.0f Iz=%.4g Iy=%.4g Wpl_z=%.4g Wpl_y=%.4g It=%.4g Iw=%.4g"
       %(dbi["A"],dbi["Iz"],dbi["Iy"],dbi["Wpl_z"],dbi["Wpl_y"],dbi["It"],dbi["Iw"]))
-# sharp-corner idealisation of IPE300 (no root fillets)
-assert abs(dbi["A"]-5188)<5, dbi["A"]
-assert abs(dbi["Iz"]-7.999e7)/7.999e7<0.01, dbi["Iz"]
+# against the CATALOGUE, not an idealisation: the four root fillets are in
+# the section outline now, and they are the whole of the difference - a
+# sharp-cornered IPE 300 is 5188 mm2 where the catalogue says 5381.
+assert abs(dbi["A"]-5381)/5381 < 0.002, dbi["A"]
+assert abs(dbi["Iz"]-8.356e7)/8.356e7 < 0.002, dbi["Iz"]
+assert abs(dbi["Wpl_z"]-6.284e5)/6.284e5 < 0.002, dbi["Wpl_z"]
+assert abs(dbi["Iw"]-1.259e11)/1.259e11 < 0.01, dbi["Iw"]
 assert 1.10<dbi["Wpl_z"]/dbi["Wel_z"]<1.18     # I-section shape factor ~1.13
 assert dbi["Iw"]>1e11 and dbi["It"]<5e5         # open-section torsion/warping
 dbs=C._section_db("SHS 100x100x6")
@@ -2440,45 +2444,52 @@ assert C._stud_PRd(20.0, 50.0, 450.0, 30.0)[3] == 0.0
 # kt (deck ribs) scales P_Rd
 assert abs(C._stud_PRd(19.0, 100.0, 450.0, 30.0, kt=0.7)[0]
            - 0.7 * _P) < 1e-9
-_cdb = C._section_db("IPE 400")       # A=8067.8, h=400, b=180, tw=8.6, tf=13.5
-# Case A - PNA in the slab: Npla = 8067.8*355 = 2864.1 kN <= Ncf = 17*2500*120
-#   = 5100 kN; x = Npla/(17*2500) = 67.3899 mm; lever = 200+120-x/2 = 286.305;
-#   Mpl = 819.9975 kNm
+# A = 8448.58 (the catalogue says 8446 - root fillets included), h=400,
+# b=180, tw=8.6, tf=13.5, r=21
+_cdb = C._section_db("IPE 400")
+assert abs(_cdb["A"] - 8448.58) < 0.1, _cdb["A"]
+# Case A - PNA in the slab: Npla = 8448.58*355 = 2999.247 kN <= Ncf =
+#   17*2500*120 = 5100 kN; x = Npla/(17*2500) = 70.5705 mm;
+#   lever = 200+120-x/2 = 284.7147; Mpl = 853.9298 kNm
 _cA = C._composite_Mpl(_cdb, 355.0, 2500.0, 120.0, 30.0)
 assert _cA["where"] == "slab"
 assert abs(_cA["fcd"] - 17.0) < 1e-12
-assert abs(_cA["Npla"] / 1e3 - 2864.069) < 0.01, _cA["Npla"]
+assert abs(_cA["Npla"] / 1e3 - 2999.2467) < 0.01, _cA["Npla"]
 assert abs(_cA["Ncf"] / 1e3 - 5100.0) < 1e-6
-assert abs(_cA["x"] - 67.38986) < 1e-4, _cA["x"]
-assert abs(_cA["Mpl"] / 1e6 - 819.9975) < 1e-3, _cA["Mpl"] / 1e6
+assert abs(_cA["x"] - 70.57051) < 1e-4, _cA["x"]
+assert abs(_cA["Mpl"] / 1e6 - 853.92975) < 1e-3, _cA["Mpl"] / 1e6
 # Case B - PNA inside the steel: thin slab (beff=1000, hc=60) -> Ncf=1020 kN
-#   < Npla; C = (Npla-Ncf)/2 = 922.03 kN -> Ac = 2597.3 mm2 > flange 2430,
-#   so the PNA is in the WEB at z = 13.5 + (2597.3-2430)/8.6 = 32.951 mm;
-#   resultants 1942.05 kN at dT=291.247 and dC=-12.048 -> Mpl = 589.01 kNm
+#   < Npla; C = (Npla-Ncf)/2 = 989.62 kN -> Ac = 2787.67 mm2, which is past
+#   the flange, so the PNA is in the WEB at z = 32.9647 mm -> Mpl = 613.58 kNm
 _cB = C._composite_Mpl(_cdb, 355.0, 1000.0, 60.0, 30.0)
 assert _cB["where"] == "steel"
-assert abs(_cB["z"] - 32.9512) < 1e-3, _cB["z"]
+assert abs(_cB["z"] - 32.96466) < 1e-3, _cB["z"]
 assert _cB["z"] > _cdb["_tf"]                     # genuinely into the web
-assert abs(_cB["Mpl"] / 1e6 - 589.0095) < 1e-3, _cB["Mpl"] / 1e6
+assert abs(_cB["Mpl"] / 1e6 - 613.58381) < 1e-3, _cB["Mpl"] / 1e6
 # force equilibrium behind case B: total compression == total tension
 _AcB = C._isec_area_above(_cdb, _cB["z"])[0]
 assert abs((_cB["Ncf"] + 0.5 * (_cB["Npla"] - _cB["Ncf"]))
            - (_cdb["A"] - _AcB) * 355.0) / _cB["Npla"] < 1e-9
 # the composite resistance always sits above the bare steel and below Case A
+# bare steel: Wpl,y x fy. The catalogue gives IPE 400 Wpl,y = 1307 cm3, so
+# this is 464.0 kNm - the sharp-cornered section would have said 439.6.
 _Mpla = _cdb["Wpl_z"] * 355.0
-assert abs(_Mpla / 1e6 - 439.6044) < 1e-3, _Mpla / 1e6
+assert abs(_Mpla / 1e6 - 464.1787) < 1e-3, _Mpla / 1e6
+assert abs(_cdb["Wpl_z"] - 1.307e6) / 1.307e6 < 0.002, _cdb["Wpl_z"]
 assert _Mpla < _cB["Mpl"] < _cA["Mpl"]
 # _isec_area_above / _isec_depth_for_area are inverses across all three zones
-for _z in (5.0, 13.5, 100.0, 200.0, 390.0, 400.0):
+for _z in (5.0, 13.5, 30.0, 100.0, 200.0, 390.0, 400.0):
     _a, _c0 = C._isec_area_above(_cdb, _z)
     assert abs(C._isec_depth_for_area(_cdb, _a) - _z) < 1e-6, _z
     assert 0.0 <= _c0 <= _z + 1e-9
-assert abs(C._isec_area_above(_cdb, 400.0)[0] - _cdb["A"]) / _cdb["A"] < 0.02
-# shear connection: full connection needs Npla/PRd = 35.07 studs per half span
-_eta, _nreq = C._composite_shear_conn(_cA["Nc"], 36, _P)
-assert abs(_nreq - 35.0747) < 1e-3, _nreq
-assert _eta == 1.0                                 # 36 >= 35.07 -> full
-assert abs(C._composite_shear_conn(_cA["Nc"], 18, _P)[0] - 0.5133) < 1e-3
+# cutting at the full depth must give back the WHOLE area, fillets included -
+# that identity is what keeps a composite beam in equilibrium
+assert abs(C._isec_area_above(_cdb, 400.0)[0] - _cdb["A"]) / _cdb["A"] < 1e-9
+# shear connection: full connection needs Nc/PRd = 36.73 studs per half span
+_eta, _nreq = C._composite_shear_conn(_cA["Nc"], 37, _P)
+assert abs(_nreq - 36.7301) < 1e-3, _nreq
+assert _eta == 1.0                                 # 37 >= 36.73 -> full
+assert abs(C._composite_shear_conn(_cA["Nc"], 18, _P)[0] - 0.4901) < 1e-3
 # capping the concrete force by the studs provided moves the PNA into the steel
 _cP = C._composite_Mpl(_cdb, 355.0, 2500.0, 120.0, 30.0,
                        Nc_avail=18 * _P)
@@ -2490,12 +2501,12 @@ C.form_dialog = lambda title, fields: {"sec": "IPE 400", "grade": "S355",
 gC4 = {}; C.info = lambda m, g=gC4: g.setdefault("msg", m)
 C.CompositeBeamEC4().Activated()
 assert "b_eff = 2500" in gC4["msg"], gC4["msg"][:200]
-assert "820.0 kNm" in gC4["msg"] and "eta = 1.00" in gC4["msg"]
+assert "853.9 kNm" in gC4["msg"], gC4["msg"][:400]
 assert "OK" in gC4["msg"]
 print("  b_eff=2500 (Le/8); P_Rd=81.66 kN (shank 81.66 / concrete 83.13, "
-      "alpha=1); PNA in slab x=67.39 -> Mpl,Rd=820.0 kNm (steel alone "
-      "439.6); PNA in steel (web, z=32.95) -> 589.0 kNm with C=T; full "
-      "connection needs 35.07 studs")
+      "alpha=1); PNA in slab x=70.57 -> Mpl,Rd=853.9 kNm (steel alone "
+      "464.2, catalogue Wpl,y x fy = 464.0); PNA in steel (web, z=32.96) -> "
+      "613.6 kNm with C = T exactly; full connection needs 36.73 studs")
 print("EC4 composite beam OK")
 
 # ---------- EN 1993-1-5 effective widths for Class 4 sections ----------
@@ -2521,17 +2532,37 @@ assert abs(C._plate_rho(_l, True, 1.0) - (_l - 0.22) / _l ** 2) < 1e-12
 assert abs(C._plate_rho(_l, False, 1.0) - (_l - 0.188) / _l ** 2) < 1e-12
 assert C._plate_rho(0.5, True, -1.0) == 1.0           # psi=-1 limit 0.8742
 assert 0.0 <= C._plate_rho(5.0, True, 1.0) <= 1.0
-# IPE 400 at S235 is Class 4 in PURE COMPRESSION (web c/t = 43.4 > 42 eps).
-# Hand calc: cf=85.7, cw=373; flange lam=0.34087 <= 0.748 -> rho_f = 1;
-# web lam=(373/8.6)/(28.4*2)=0.76359 > 0.6732 -> rho_w=(0.76359-0.22)/
-# 0.76359^2 = 0.93229; A_eff = 8067.8 - (1-0.93229)*373*8.6 = 7850.59
-_e4 = C._section_db("IPE 400")
+# Classification walks Table 5.2 for the WHOLE IPE series in pure
+# compression, and the web c/t that decides it is Table 5.2's c - measured
+# from the end of the root fillet, c = h - 2tf - 2r, the dimension the
+# catalogues print as 'd'. Every one of these matches the published d/tw to
+# 0.03, which is what says both the root radii and this c are right.
+for _nm, _dtw, _cls in (("IPE 200", 28.4, 1), ("IPE 300", 35.0, 2),
+                        ("IPE 400", 38.5, 3), ("IPE 500", 41.8, 3),
+                        ("IPE 550", 42.1, 4), ("IPE 600", 42.8, 4)):
+    _d = C._section_db(_nm)
+    _got = (_d["_h"] - 2 * _d["_tf"] - 2 * _d["_r"]) / _d["_tw"]
+    assert abs(_got - _dtw) < 0.05, (_nm, _got, _dtw)
+    assert C._classify(_d, 235.0, -1e6, 0.0)[0] == _cls, \
+        (_nm, C._classify(_d, 235.0, -1e6, 0.0))
+print("  Table 5.2 in pure compression: IPE 200/300/400/500/550/600 at "
+      "d/tw = 28.4/35.0/38.5/41.8/42.1/42.8 give class 1/2/3/3/4/4, the "
+      "33-38-42 eps limits exactly, and every d/tw matches the catalogue")
+# the same IPE 600 is Class 1 in pure BENDING (c/t 42.8 against 72 eps) -
+# alpha and psi have to agree at both ends of the range for that to hold
+assert C._classify(C._section_db("IPE 600"), 235.0, 0.0, 1e8)[0] == 1
+# IPE 600 at S235, pure compression. Hand calc: cf=(220-12-48)/2=80,
+# cf/tf=4.2105, lam=4.2105/(28.4*sqrt(0.43))=0.22609 <= 0.748 -> rho_f=1;
+# cw=514, c/t=42.8333, lam=42.8333/(28.4*2)=0.75411 > 0.6732 ->
+# rho_w=(0.75411-0.22)/0.75411^2=0.939208; A_eff = 15601.35 -
+# (1-0.939208)*514*12 = 15226.39
+_e4 = C._section_db("IPE 600")
 assert C._classify(_e4, 235.0, -1e6, 0.0)[0] >= 4
 _Ae, _rf, _rw = C._eff_area_I(_e4, 235.0)
 assert abs(_rf - 1.0) < 1e-12, _rf
-assert abs(_rw - 0.93229) < 1e-5, _rw
-assert abs(_Ae - 7850.59) < 0.02, _Ae
-assert abs(_Ae - (_e4["A"] - (1.0 - _rw) * 373.0 * 8.6)) < 1e-6
+assert abs(_rw - 0.939208) < 1e-5, _rw
+assert abs(_Ae - 15226.39) < 0.02, _Ae
+assert abs(_Ae - (_e4["A"] - (1.0 - _rw) * 514.0 * 12.0)) < 1e-6
 # the SAME web is fully effective in BENDING (psi=-1, k=23.9 -> lam=0.312),
 # because the tension half stabilises it: W_eff must equal W_el
 _We, _rfb, _rwb, _sh = C._eff_wel_I(_e4, 235.0)
@@ -4968,19 +4999,13 @@ print("  every density converts back to a physical kg/m3 (%.0f..%.0f across "
       % (min(v[3] * 1e9 for v in C.MATERIALS.values()),
          max(v[3] * 1e9 for v in C.MATERIALS.values())))
 
-# ---- mass per metre, which is where a density error would show ----
-# A rolled I-section is modelled with sharp corners (see the section-DB check
-# above: IPE 300 comes out 5188 mm2 against the catalogue's 5381), so its mass
-# per metre is light by the four root fillets - about 3.6 %. The density is
-# right; the AREA is idealised. Both numbers are printed so neither hides.
+# ---- mass per metre, against the catalogue ----
 _ipe = C._section_db("IPE 300")
 _mass = _ipe["A"] * C.MATERIALS["Steel S355"][3] * 1e3      # kg per metre
 assert abs(_mass - _ipe["A"] * 7.85e-6 * 1e3) < 1e-9
-print("  IPE 300 in S355: %.2f kg/m from the sharp-corner area; the "
-      "catalogue says 42.2, the %.1f %% difference being the root fillets "
-      "the profile builder leaves out, NOT the density"
-      % (_mass, 100.0 * (42.2 - _mass) / 42.2))
-assert abs(_mass - 40.73) < 0.1, _mass
+print("  IPE 300 in S355: %.2f kg/m against the catalogue's 42.2 (%+.2f %%)"
+      % (_mass, 100.0 * (_mass - 42.2) / 42.2))
+assert abs(_mass - 42.2) < 0.1, _mass
 # a shape with no fillets to lose has to land exactly
 _shs = C._section_db("SHS 100x100x6")
 _m2 = _shs["A"] * C.MATERIALS["Steel S355"][3] * 1e3
@@ -5117,5 +5142,106 @@ assert _rows == [], _rows
 print("  the shipped sections_user.csv is a documented template with no "
       "invented rows in it")
 print("catalogue + user sections OK")
+
+# =====================================================================
+# Rolled sections against the catalogue, not against an idealisation
+# =====================================================================
+print("\n== Rolled sections vs the catalogue (root fillets) ==")
+# A sharp-cornered rolled section is 3-4 % light in area and low to match in
+# every second moment: the four root fillets are the whole of the difference.
+# The radii are not taken on trust - each is checked against the published
+# area here, and two independent figures landing on the same answer is what
+# makes them evidence rather than recollection.
+_PUB = [  # name, A, I strong, Wpl strong
+    ("IPE 200", 2848.0, 1.943e7, 2.205e5),
+    ("IPE 300", 5381.0, 8.356e7, 6.284e5),
+    ("IPE 400", 8446.0, 2.313e8, 1.307e6),
+    ("IPE 600", 15600.0, 9.208e8, 3.512e6),
+    ("HEA 100", 2124.0, 3.492e6, 8.312e4),
+    ("HEA 200", 5383.0, 3.692e7, 4.297e5),
+    ("HEB 160", 5425.0, 2.492e7, 3.540e5),
+    ("HEB 200", 7808.0, 5.696e7, 6.425e5),
+    ("HEB 300", 14910.0, 2.517e8, 1.869e6),
+]
+_worstA = _worstI = _worstW = 0.0
+for (_nm, _pA, _pI, _pW) in _PUB:
+    _d = C._section_db(_nm)
+    _worstA = max(_worstA, abs(_d["A"] - _pA) / _pA)
+    _worstI = max(_worstI, abs(_d["Iz"] - _pI) / _pI)
+    _worstW = max(_worstW, abs(_d["Wpl_z"] - _pW) / _pW)
+    assert abs(_d["A"] - _pA) / _pA < 0.003, (_nm, _d["A"], _pA)
+    assert abs(_d["Iz"] - _pI) / _pI < 0.005, (_nm, _d["Iz"], _pI)
+    assert abs(_d["Wpl_z"] - _pW) / _pW < 0.005, (_nm, _d["Wpl_z"], _pW)
+    assert _d["_r"] > 0.0, _nm
+print("  %d IPE / HEA / HEB sizes against published A, I and Wpl: worst "
+      "error %.2f %% on area, %.2f %% on I, %.2f %% on Wpl"
+      % (len(_PUB), 100 * _worstA, 100 * _worstI, 100 * _worstW))
+
+# every UB carries its mass in its own name, so the whole family self-checks
+_wm = 0.0
+for (_snm, _h, _b, _tw, _tf, _r) in _IFP._UB:
+    _d = C._section_db("UB " + _snm)
+    _want = float(_snm.split("x")[2])
+    _got = _d["A"] * 7.85e-6 * 1e3
+    _wm = max(_wm, abs(_got - _want) / _want)
+    assert abs(_got - _want) / _want < 0.01, (_snm, _got, _want)
+print("  all %d UB sizes come back to the mass in their own name, worst "
+      "%.2f %% (the residual is the rounding in the name - 305x165x40 is "
+      "really 40.3 kg/m)" % (len(_IFP._UB), 100 * _wm))
+
+# a sharp-cornered section is still available, and is still wrong by the
+# fillets - which is the point of putting them in
+_sharp = _IFP.ibeam_points(300, 150, 7.1, 10.7, 0.0)
+_filled = _IFP.ibeam_points(300, 150, 7.1, 10.7, 15.0)
+
+
+def _parea(pts):
+    s = 0.0
+    for _i in range(len(pts)):
+        _x1, _y1 = pts[_i]; _x2, _y2 = pts[(_i + 1) % len(pts)]
+        s += _x1 * _y2 - _x2 * _y1
+    return abs(s) / 2.0
+
+
+_a0, _a1 = _parea(_sharp), _parea(_filled)
+assert abs(_a0 - 5188.1) < 0.5 and abs(_a1 - 5381.0) / 5381.0 < 0.001
+print("  IPE 300 outline: %.1f mm2 sharp, %.1f with r=15, catalogue 5381 - "
+      "the 4(1-pi/4)r^2 the fillets add is exactly the gap, which is how the "
+      "radius was recovered in the first place" % (_a0, _a1))
+# the fillet cannot eat the flange or the web, whatever radius is asked for
+for _rbad in (0.0, 1e9, -5.0):
+    _pts = _IFP.ibeam_points(300, 150, 7.1, 10.7, _rbad)
+    assert _parea(_pts) >= 5188.0 - 0.5, (_rbad, _parea(_pts))
+    assert _parea(_pts) <= 300.0 * 150.0, (_rbad, _parea(_pts))
+print("  an absurd radius is clamped to the flange overhang and the web "
+      "depth rather than inverting the outline")
+
+# Table 5.2 and EN 1993-1-5 measure their plate widths from the END of the
+# fillet, so the same r has to reach the classification too
+_d6 = C._section_db("IPE 600")
+_, _rf6, _rw6 = C._eff_area_I(_d6, 235.0)
+_cw6 = _d6["_h"] - 2 * _d6["_tf"] - 2 * _d6["_r"]
+assert abs(_cw6 - 514.0) < 1e-9
+assert abs(_rw6 - 0.939208) < 1e-5, _rw6
+print("  the same radius reaches Table 5.2 and EN 1993-1-5: IPE 600's web is "
+      "c = h - 2tf - 2r = %.0f, not %.0f, and its effective-width reduction "
+      "is %.4f rather than %.4f"
+      % (_cw6, _d6["_h"] - 2 * _d6["_tf"], _rw6,
+         C._plate_rho(C._plate_lambda(_d6["_h"] - 2 * _d6["_tf"], _d6["_tw"],
+                                      235.0, 4.0), True, 1.0)))
+
+# St-Venant torsion is the one property the fillets are NOT in: the
+# thin-walled sum runs low for a rolled open section, and says so.
+_dI = C._section_db("IPE 300")
+print("  NOT fixed, and stated rather than buried: It for IPE 300 is %.2f "
+      "cm4 from the thin-walled sum against the catalogue's 20.1 - %.0f %% "
+      "low, because the fillet material at the web/flange junction carries "
+      "torsion the sum of three rectangles does not see. It is conservative "
+      "for LTB (a lower It lowers Mcr) and the warping constant Iw is right "
+      "to %.1f %%." % (_dI["It"] / 1e4, 100 * (1 - _dI["It"] / 201000.0),
+                       100 * abs(_dI["Iw"] / 1.259e11 - 1)))
+assert _dI["It"] < 201000.0           # conservative, as claimed
+assert abs(_dI["Iw"] / 1.259e11 - 1.0) < 0.01
+print("rolled section accuracy OK")
 
 print("\nALL RUNTIME CHECKS PASSED")

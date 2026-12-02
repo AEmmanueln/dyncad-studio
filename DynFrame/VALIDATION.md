@@ -228,6 +228,29 @@ the length and the cost becomes near-linear:
   straight-edge filter is checked on a 90° arc of radius 1000 (length 1570.8,
   chord 1414.2), which is refused rather than placed as a 1414 mm straight
   member.
+- **Rolled sections carry their root fillets**, so A, I, W_el and W_pl match
+  the catalogue rather than a sharp-cornered idealisation. Nine IPE/HEA/HEB
+  sizes against published A, I and W_pl: **worst error 0.04 % on area, 0.04 %
+  on I, 0.10 % on W_pl**. All thirteen UB sizes return the mass in their own
+  name to within 0.68 % (the residual is the name's rounding — 305x165x40 is
+  really 40.3 kg/m). The radii were *recovered* from the area gap and then
+  confirmed against it: an IPE 300 is 5188 mm² sharp against the catalogue's
+  5381, and 4(1−π/4)r² = 193 gives r = 14.99 where the catalogue says 15.
+  The same radius reaches **Table 5.2** — the web is c = h − 2t_f − 2r, the
+  dimension catalogues print as *d*, and every IPE *d/t_w* matches the
+  published figure to 0.03 — and **EN 1993-1-5**, where IPE 600's web
+  reduction becomes ρ = 0.9392 instead of 0.8892.
+  - Classification was also wrong in **pure compression**: α came from the
+    axial force alone, so a uniformly compressed web read α ≈ 0.845 instead
+    of 1 and an IPE 600 column classified **Class 2 where c/t = 42.8 puts it
+    in Class 4**. Uniform compression is now its own regime; the series
+    IPE 200/300/400/500/550/600 gives class 1/2/3/3/4/4 against the
+    33-38-42 ε limits exactly.
+  - **Not** fixed, and stated rather than buried: St-Venant **I_t** is still
+    the thin-walled sum of three rectangles, which for IPE 300 gives 15.6 cm⁴
+    against the catalogue's 20.1 — 23 % low, because fillet material carries
+    torsion the sum does not see. It is conservative for LTB (a lower I_t
+    lowers M_cr), and the warping constant I_w is exact to 0.0 %.
 - **Section catalogue** — every family is reachable and none is listed twice
   under one standard; a family published under several (IPE is DIN 1025-5 and
   EN 10365 alike) is reachable under each. Every user-table row is validated

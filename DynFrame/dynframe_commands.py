@@ -4045,32 +4045,66 @@ def _stud_PRd(d, hsc, fu, fck, Ecm=None, gV=1.25, kt=1.0):
 def _isec_area_above(db, z):
     """(area, centroid depth below the top) of the part of an I-section above
     depth z. Used to place the plastic neutral axis when it falls inside the
-    steel of a composite beam."""
-    h = db.get("_h", 0.0); b = db.get("_b", 0.0)
-    tw = db.get("_tw", 0.0); tf = db.get("_tf", 0.0)
+    steel of a composite beam.
+
+    Taken off the section's own CONTOUR, fillets included, rather than from a
+    flange-plus-web decomposition. Those two no longer agree: the contour
+    carries the four root fillets and so does db["A"], while a sum of
+    rectangles does not, and a composite beam whose compression is computed
+    one way and whose tension is computed the other does not balance."""
+    cons = db.get("_contours")
+    h = db.get("_h", 0.0)
     if z <= 0.0:
         return 0.0, 0.0
-    if z <= tf:                                        # inside the top flange
-        return b * z, z / 2.0
-    if z <= h - tf:                                    # into the web
-        a1 = b * tf; a2 = tw * (z - tf)
-        A = a1 + a2
-        return A, (a1 * tf / 2.0 + a2 * (tf + (z - tf) / 2.0)) / A
-    z = min(z, h)
-    a1 = b * tf; a2 = tw * (h - 2.0 * tf); a3 = b * (z - (h - tf))
-    A = a1 + a2 + a3
-    cz = (a1 * tf / 2.0 + a2 * (tf + (h - 2.0 * tf) / 2.0)
-          + a3 * ((h - tf) + (z - (h - tf)) / 2.0)) / A
-    return A, cz
+    if not cons:
+        b = db.get("_b", 0.0); tw = db.get("_tw", 0.0); tf = db.get("_tf", 0.0)
+        if z <= tf:
+            return b * z, z / 2.0
+        if z <= h - tf:
+            a1 = b * tf; a2 = tw * (z - tf)
+            A = a1 + a2
+            return A, (a1 * tf / 2.0 + a2 * (tf + (z - tf) / 2.0)) / A
+        z = min(z, h)
+        a1 = b * tf; a2 = tw * (h - 2.0 * tf); a3 = b * (z - (h - tf))
+        A = a1 + a2 + a3
+        cz = (a1 * tf / 2.0 + a2 * (tf + (h - 2.0 * tf) / 2.0)
+              + a3 * ((h - tf) + (z - (h - tf)) / 2.0)) / A
+        return A, cz
+    ytop = max(p[1] for c in cons for p in c)
+    z = min(float(z), h if h > 0.0 else 2.0 * ytop)
+    A, Q = _half_AQ(cons, 1, ytop - z, True)
+    if A <= 1e-12:
+        return 0.0, 0.0
+    # where a published area has replaced the contour's own, scale to it: the
+    # catalogue figure is the truth and the contour gives the distribution,
+    # and the part areas must still add up to db["A"] or a composite beam
+    # does not balance
+    cA = db.get("_cA", 0.0); gA = db.get("A", 0.0)
+    s = (gA / cA) if (cA > 1e-9 and gA > 1e-9) else 1.0
+    return A * s, z - Q / A      # Q is measured about the cut itself
 
 
 def _isec_depth_for_area(db, Ac):
     """Depth z from the top of an I-section at which the area above equals Ac
-    (the inverse of _isec_area_above), solved zone by zone."""
+    - the inverse of _isec_area_above.
+
+    Bisected on the real contour when there is one, because the area above a
+    cut is monotonic in the cut depth whatever shape the section is, so the
+    inverse needs no case analysis and stays exact once the fillets are in
+    it."""
     h = db.get("_h", 0.0); b = db.get("_b", 0.0)
     tw = db.get("_tw", 0.0); tf = db.get("_tf", 0.0)
     if Ac <= 0.0:
         return 0.0
+    if db.get("_contours") and h > 0.0:
+        lo, hi = 0.0, h
+        for _ in range(80):
+            mid = 0.5 * (lo + hi)
+            if _isec_area_above(db, mid)[0] < Ac:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
     Af = b * tf
     if Ac <= Af:
         return Ac / b if b > 0 else 0.0
@@ -4448,10 +4482,11 @@ def _poly_for(kind, d):
         return [(x - ox, y - oy) for (x, y) in pts]
 
     if kind == "I":
-        h, b, tw, tf = d["h"], d["b"], d["tw"], d["tf"]
-        x1, xw = b / 2.0, tw / 2.0; y1, yf = h / 2.0, h / 2.0 - tf
-        return [[(-x1, -y1), (x1, -y1), (x1, -yf), (xw, -yf), (xw, yf), (x1, yf),
-                 (x1, y1), (-x1, y1), (-x1, yf), (-xw, yf), (-xw, -yf), (-x1, -yf)]]
+        # the SAME outline the geometry builder uses, root fillets included,
+        # so the drawn member and the numbers the checks run on cannot
+        # describe two different sections
+        return [profiles.ibeam_points(d["h"], d["b"], d["tw"], d["tf"],
+                                      d.get("r", 0.0))]
     if kind == "U":
         h, b, tw, tf = d["h"], d["b"], d["tw"], d["tf"]
         return [recentre([(0, 0), (b, 0), (b, tf), (tw, tf),
@@ -4562,6 +4597,9 @@ def _section_db(name):
             xs = [p[0] for c in contours for p in c]
             ys = [p[1] for c in contours for p in c]
             hx = max(xs) - min(xs); hy = max(ys) - min(ys)
+            db["_contours"] = contours
+            db["_cA"] = A              # the contour's OWN area, before any
+            #                            published override replaces db["A"]
             db.update(A=A, Iz=Ixx, Iy=Iyy,
                       Wel_z=Ixx / (hy / 2.0), Wel_y=Iyy / (hx / 2.0),
                       Wpl_z=_plastic_modulus(contours, A, min(ys), max(ys), 1),
@@ -4701,8 +4739,12 @@ def _eff_area_I(db, fy):
     A = db.get("A", 0.0)
     if min(h, b, tw, tf) <= 0.0:
         return A, 1.0, 1.0
-    cf = (b - tw) / 2.0
-    cw = h - 2.0 * tf
+    # the plate widths are Table 5.2's: measured from the END of the root
+    # fillet, not from the web face. h - 2tf makes the web longer than it is
+    # and reduces it further than the code asks.
+    rr = float(db.get("_r", 0.0) or 0.0)
+    cf = (b - tw - 2.0 * rr) / 2.0
+    cw = h - 2.0 * tf - 2.0 * rr
     rf = _plate_rho(_plate_lambda(cf, tf, fy, _ksigma(1.0, False)), False, 1.0)
     rw = _plate_rho(_plate_lambda(cw, tw, fy, _ksigma(1.0, True)), True, 1.0)
     Aeff = A - 2.0 * (1.0 - rf) * cf * tf - (1.0 - rw) * cw * tw
@@ -4727,8 +4769,12 @@ def _eff_wel_I(db, fy):
     Ig = max(db.get("Iz", 0.0), db.get("Iy", 0.0))
     if min(h, b, tw, tf) <= 0.0 or A <= 0.0:
         return Wel, 1.0, 1.0, 0.0
-    cf = (b - tw) / 2.0
-    cw = h - 2.0 * tf
+    # the plate widths are Table 5.2's: measured from the END of the root
+    # fillet, not from the web face. h - 2tf makes the web longer than it is
+    # and reduces it further than the code asks.
+    rr = float(db.get("_r", 0.0) or 0.0)
+    cf = (b - tw - 2.0 * rr) / 2.0
+    cw = h - 2.0 * tf - 2.0 * rr
     rf = _plate_rho(_plate_lambda(cf, tf, fy, _ksigma(1.0, False)), False, 1.0)
     rw = _plate_rho(_plate_lambda(cw, tw, fy, _ksigma(-1.0, True)), True, -1.0)
     holes = []                      # (area, y above the gross centroid, own I)
@@ -4784,7 +4830,15 @@ def _classify(db, fy, N, Mmaj):
     # flange + web (I, channel, tee, box)
     if kind == "I":
         h, b, tw, tf = db["_h"], db["_b"], db["_tw"], db["_tf"]
-        cf = (b - tw) / 2.0; tfl = tf; cw = h - 2 * tf; twe = tw; internal = False
+        # Table 5.2 measures c from the END of the root fillet, not from the
+        # web face: web c = h - 2tf - 2r, flange outstand c = (b - tw - 2r)/2.
+        # Ignoring r makes both panels longer than they are and the section
+        # classify more slenderly than the code says it is - conservative,
+        # but wrong, and it can push a Class 1 section into Class 2 on a
+        # high-strength grade where the limits bite.
+        rr = float(db.get("_r", 0.0) or 0.0)
+        cf = (b - tw - 2.0 * rr) / 2.0; tfl = tf
+        cw = h - 2.0 * tf - 2.0 * rr; twe = tw; internal = False
     elif kind == "U":
         h, b, tw, tf = db["_h"], db["_b"], db["_tw"], db["_tf"]
         cf = b - tw; tfl = tf; cw = h - 2 * tf; twe = tw; internal = False
@@ -4803,16 +4857,28 @@ def _classify(db, fy, N, Mmaj):
     # web under N + bending: general alpha (plastic) / psi (elastic)
     rw = cw / twe
     a_shift = comp / (2.0 * fy * twe) if twe > 0 else 0.0
-    alpha = min(1.0, max(0.0, 0.5 + a_shift / cw)) if cw > 0 else 1.0
-    if alpha > 0.5:
-        l1 = 396 * eps / (13 * alpha - 1); l2 = 456 * eps / (13 * alpha - 1)
-    else:
-        l1 = 36 * eps / max(alpha, 1e-6); l2 = 41.5 * eps / max(alpha, 1e-6)
     Wz = db["Wel_z"] if db["Iz"] >= db["Iy"] else db["Wel_y"]
     sig_ax = N / A
     sig_b = abs(Mmaj) / Wz if Wz > 0 else 0.0
     s1 = sig_ax - sig_b
     psi = max(-3.0, min(1.0, (sig_ax + sig_b) / s1)) if abs(s1) > 1e-9 else -1.0
+    # alpha is the compressed fraction of the web under the PLASTIC
+    # distribution, and 0.5 + N/(2 cw tw fy) is that fraction for a section at
+    # its plastic N-M limit. With NO moment there is no such limit to be at:
+    # the section is uniformly compressed, the whole web with it, and alpha is
+    # 1. The formula instead returns 0.5 plus a little - a web half in
+    # tension under a load with no moment in it - which read an IPE 600
+    # column as Class 2 where c/t = 42.8 puts it in Class 4, the textbook
+    # case. So: uniform compression is its own regime, and the plastic shift
+    # applies when there is a moment for it to balance.
+    if sig_b <= 1e-12 and comp > 0.0:
+        alpha = 1.0
+    else:
+        alpha = (min(1.0, max(0.0, 0.5 + a_shift / cw)) if cw > 0 else 1.0)
+    if alpha > 0.5:
+        l1 = 396 * eps / (13 * alpha - 1); l2 = 456 * eps / (13 * alpha - 1)
+    else:
+        l1 = 36 * eps / max(alpha, 1e-6); l2 = 41.5 * eps / max(alpha, 1e-6)
     if psi > -1:
         l3 = 42 * eps / (0.67 + 0.33 * psi)
     else:

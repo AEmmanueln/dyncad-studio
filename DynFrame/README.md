@@ -20,19 +20,33 @@ macOS/Linux).
 ## What it adds
 
 **Frame Generator**
-- **Insert Frame** — the full placement panel, and the one to reach for.
-  It is **non-modal**, so the 3D view stays live: set the section once and
-  keep picking lines, watching the count, with **+** placing a run without
-  closing anything.
+- **Insert Frame** — the full placement panel, and the one to reach for. It
+  opens **docked in the Tasks pane**, beside the 3D view, which stays live:
+  set the section once and keep picking lines, watching the count, with
+  **+** placing a run without closing anything. (If the Tasks control is
+  busy it falls back to a floating window.) The layout follows a frame
+  generator's property panel row for row — preset, zoom, Input Geometry,
+  Frame Member, Orientation — with its own OK / Cancel / **+** at the
+  bottom rather than a standard button row.
   - **Preset** — save a whole setup under a name, reload it, or lift it
     straight off a member already in the model.
-  - **Placement** — *on edges* (a member along each selected line) or
-    *between points* (a member between each consecutive pair of picked
-    vertices).
+  - **Zoom** — fit / in / out, so you can get to the lines you want without
+    leaving the panel.
+  - **Placement** — a selection field that reads *Select Line* and becomes
+    *"7 lines → 4 members"* as you pick, in *on edges* mode (a member along
+    each line) or *between points* (a member between each consecutive pair
+    of picked vertices). It and **Align** are mutually exclusive, so only
+    one of them takes your picks at a time. A counter shows
+    *picked | members already in the model*, and the FreeCAD status bar
+    says what it wants.
+  - **Collapsible sections** with disclosure triangles, and **section
+    pictograms** on the category list.
   - **Frame Member** — **Category → Standard → Family → Size**, so you
     narrow by shape, then by the standard the section is rolled to, then by
     family: 7 categories, 13 families, 209 sizes, with every size reachable
-    (the catalogue refuses to build a tree that strands one). Plus
+    (the catalogue refuses to build a tree that strands one). The size list
+    drops the family prefix the combo above already shows — *80x80x5*, not
+    *SHS 80x80x5* — while the full name is what gets stored. Plus
     **Material** and **Appearance** ("As Material" colours by what it is
     made of; named finishes override).
   - **Merge Frame Members** — collinear members that meet end to end become
@@ -45,7 +59,12 @@ macOS/Linux).
     square tube at 45° anchored top-left sits on its corner), **Offset A**
     and **Offset B** across and up the section, a 9-point anchor grid, and
     **Align → Select Geometry**: point at an edge and the section turns to
-    face along it instead of working the angle out by hand.
+    face along it instead of working the angle out by hand. Each numeric
+    field carries the property-panel **▸** expander: measure the value off
+    the model (an edge's length, or its angle to the member) or take one
+    you used before. *Rotate Around Selected Point* greys out while Rotate
+    is 0 — with no rotation there is nothing for it to decide — and
+    **OK**/**+** stay dead until something is picked.
 - **Insert Frame Members** — the quick path: select straight sketch lines or
   model edges,
   pick a profile (two-step **family → size** picker), optionally rotate it

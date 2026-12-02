@@ -925,189 +925,373 @@ class InsertMembers:
 
 _IFPANEL = None
 
+# Insert Frame section headers, in the order the panel shows them
+_IF_SECTIONS = ("Input Geometry", "Frame Member", "Orientation")
 
-def _insert_frame_panel():
-    """The Insert Frame panel class, built on demand.
 
-    Defined inside a function like the other panels: at import time the Qt
-    classes can be stubs (the registration test exec's this module with
-    PySide mocked), and a stub cannot be subclassed."""
+def _size_short(name):
+    """A size as the picker should label it, with the family prefix dropped.
+
+    The family combo directly above already says SHS, so the size list reads
+    "80x80x5", not "SHS 80x80x5" - the same way a frame generator shows it.
+    The full name is what everything else in the workbench stores, so it is
+    carried as the item's data and never lost."""
+    s = str(name).strip()
+    i = s.find(" ")
+    if i <= 0 or not s[i + 1:].strip():
+        return s
+    return s[i + 1:].strip()
+
+
+def _if_cat_shape(cat):
+    """The pictogram to draw beside a category, as unit rectangles and rings
+    in a 0..1 box: ('rects', [(x, y, w, h), ...]) or ('ring', inset).
+
+    Separate from the drawing so the shapes can be checked without Qt."""
+    t = 0.18
+    if cat.startswith("I / H"):
+        return ("rects", [(0.1, 0.08, 0.8, t), (0.1, 1 - 0.08 - t, 0.8, t),
+                          (0.5 - t / 2, 0.08, t, 0.84)])
+    if cat.startswith("Channel"):
+        return ("rects", [(0.2, 0.08, 0.6, t), (0.2, 1 - 0.08 - t, 0.6, t),
+                          (0.2, 0.08, t, 0.84)])
+    if cat.startswith("Angle"):
+        return ("rects", [(0.15, 0.1, t, 0.8), (0.15, 0.9 - t, 0.7, t)])
+    if cat.startswith("Square"):
+        return ("rects", [(0.12, 0.12, 0.76, t), (0.12, 0.88 - t, 0.76, t),
+                          (0.12, 0.12, t, 0.76), (0.88 - t, 0.12, t, 0.76)])
+    if cat.startswith("Round tube"):
+        return ("ring", 0.12)
+    if cat.startswith("T section"):
+        return ("rects", [(0.1, 0.12, 0.8, t), (0.5 - t / 2, 0.12, t, 0.76)])
+    return ("rects", [(0.1, 0.4, 0.8, 0.2)])          # Bar
+
+
+def _if_icon(cat, px=18):
+    """The category pictogram as a QIcon, or None where Qt cannot draw one
+    (headless, or a stubbed Qt under test) - the combo then just shows text."""
+    try:
+        pm = QtGui.QPixmap(px, px)
+        pm.fill(QtGui.QColor(0, 0, 0, 0))
+        p = QtGui.QPainter(pm)
+        col = QtGui.QColor("#cc5500")
+        kind, data = _if_cat_shape(cat)
+        if kind == "ring":
+            p.setPen(QtGui.QPen(col, max(1.0, px * 0.16)))
+            p.setBrush(QtGui.QBrush())
+            d = data * px
+            p.drawEllipse(int(d), int(d), int(px - 2 * d), int(px - 2 * d))
+        else:
+            for (x, y, w, h) in data:
+                p.fillRect(int(x * px), int(y * px),
+                           max(1, int(w * px)), max(1, int(h * px)), col)
+        p.end()
+        return QtGui.QIcon(pm)
+    except Exception:
+        return None
+
+
+def _insert_frame_classes():
+    """(ui, task, dialog) for Insert Frame, built on demand.
+
+    Inside a function because at import time the Qt classes can be stubs -
+    the registration test exec's this module with PySide mocked, and a stub
+    cannot be subclassed."""
     try:
         from PySide import QtCore as QC
     except Exception:                                    # pragma: no cover
         from PySide2 import QtCore as QC
 
-    class InsertFramePanel(QW.QDialog):
-        """Frame placement with the 3D view still live.
+    class _IFUi(object):
+        """The panel's widgets and all its behaviour.
 
-        The panel is NON-MODAL on purpose. Picking the lines first and then
-        opening a dialog means every change of mind is a reopen; here you
-        set the section once and keep picking, watching the count, and Apply
-        places a run without closing. That is the whole point of a frame
-        generator and it is why this is a panel rather than another form."""
+        Separate from how it is shown: the same widget tree goes into the
+        docked Task panel (where it belongs, next to the 3D view, the way a
+        frame generator's property panel does) and into a floating window
+        if the Task control is not available."""
 
-        def __init__(self):
-            super(InsertFramePanel, self).__init__(_mw())
-            self.setWindowTitle("Insert Frame")
-            self.setModal(False)
-            try:
-                self.setWindowFlags(self.windowFlags() | QC.Qt.Tool)
-            except Exception:
-                pass
+        def __init__(self, on_close):
+            self._on_close = on_close
             self._mode = "edges"
-            self._picked = []          # [(p1, p2, source name, edge index)]
-            self._align_arm = False
+            self._picked = []        # [(p1, p2, source name, edge index)]
             self._total = 0
             self._loading = False
+            self._recent = {"rot": [], "offa": [], "offb": []}
+            self.root = QW.QWidget()
             self._build()
             self._reload_presets()
             self._cat_changed()
-            self._timer = QC.QTimer(self)
+            self._sync()
+            self._timer = QC.QTimer(self.root)
             self._timer.timeout.connect(self._poll)
-            self._timer.start(250)
+            self._timer.start(200)
 
-        # ---------- construction ----------
-        def _tb(self, text, tip, width=0):
-            b = QW.QPushButton(text); b.setToolTip(tip)
-            if width:
-                b.setMaximumWidth(width)
+        # ---------- small builders ----------
+        def _flat(self, text, tip, checkable=False):
+            b = QW.QPushButton(text)
+            b.setToolTip(tip)
+            if checkable:
+                b.setCheckable(True)
             return b
 
+        def _tool(self, text, tip, slot=None, width=26):
+            b = QW.QToolButton()
+            b.setText(text); b.setToolTip(tip)
+            try:
+                b.setFixedWidth(width)
+            except Exception:
+                pass
+            if slot is not None:
+                b.clicked.connect(slot)
+            return b
+
+        def _selector(self, prompt, tip):
+            """Inventor's selection field: a cursor glyph, a separator and the
+            prompt. Down means 'this is the selector picks go to'."""
+            b = QW.QPushButton("↖  /  " + prompt)
+            b.setToolTip(tip); b.setCheckable(True)
+            try:
+                b.setStyleSheet("text-align:left; padding:3px 6px;")
+            except Exception:
+                pass
+            b._prompt = prompt
+            return b
+
+        def _section(self, title, parent_layout):
+            """A collapsible section with a disclosure triangle, as the
+            property panel has."""
+            hdr = QW.QToolButton()
+            hdr.setText("▼  " + title)
+            hdr.setCheckable(True); hdr.setChecked(True)
+            try:
+                hdr.setStyleSheet("border:none; font-weight:600; "
+                                  "text-align:left; padding:4px 0px;")
+                hdr.setSizePolicy(QW.QSizePolicy.Expanding,
+                                  QW.QSizePolicy.Fixed)
+            except Exception:
+                pass
+            body = QW.QWidget()
+            line = QW.QFrame()
+            try:
+                line.setFrameShape(QW.QFrame.HLine)
+                line.setFrameShadow(QW.QFrame.Sunken)
+            except Exception:
+                pass
+
+            def toggle(on, hdr=hdr, body=body, title=title):
+                hdr.setText(("▼  " if on else "▶  ") + title)
+                body.setVisible(bool(on))
+            hdr.toggled.connect(toggle)
+            parent_layout.addWidget(hdr)
+            parent_layout.addWidget(line)
+            parent_layout.addWidget(body)
+            return body
+
+        def _value_row(self, spin, key, tip):
+            """A numeric field with the expander the property panel puts on
+            one: measure the value off the model, or take one you used
+            before, instead of only typing it."""
+            w = QW.QWidget(); h = QW.QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0); h.setSpacing(2)
+            h.addWidget(spin, 1)
+            btn = self._tool("▸", tip, None, 20)
+            btn.clicked.connect(lambda *a, k=key: self._value_menu(k, btn))
+            h.addWidget(btn)
+            return w
+
+        # ---------- layout ----------
         def _build(self):
-            lay = QW.QVBoxLayout(self)
+            lay = QW.QVBoxLayout(self.root)
+            lay.setSpacing(4)
             hdr = QW.QLabel("Insert Frame")
             try:
-                f = hdr.font(); f.setBold(True); hdr.setFont(f)
+                hdr.setStyleSheet("color:#1a6fb5; text-decoration:underline; "
+                                  "font-weight:600; padding-bottom:2px;")
             except Exception:
                 pass
             lay.addWidget(hdr)
 
             # ---- preset row ----
-            pr = QW.QHBoxLayout()
-            pr.addWidget(QW.QLabel("Preset"))
+            pr = QW.QHBoxLayout(); pr.setSpacing(3)
             self.preset = QW.QComboBox(); pr.addWidget(self.preset, 1)
-            self.b_save = self._tb("+", "Save these settings as a preset", 34)
-            self.b_pick = self._tb("Pick", "Copy the settings off a member "
-                                   "already in the model (select one first)", 56)
-            self.b_man = self._tb("Manage", "Delete a saved preset", 70)
+            self.b_save = self._tool("+", "Save these settings as a preset",
+                                     self._save_preset)
+            self.b_pick = self._tool("✒", "Copy the settings off a member "
+                                     "already in the model (select one first)",
+                                     self._pick_from_member)
+            self.b_man = self._tool("⚙", "Manage saved presets",
+                                    self._manage_presets)
             for b in (self.b_save, self.b_pick, self.b_man):
                 pr.addWidget(b)
             lay.addLayout(pr)
             self.preset.currentIndexChanged.connect(self._apply_preset)
-            self.b_save.clicked.connect(self._save_preset)
-            self.b_pick.clicked.connect(self._pick_from_member)
-            self.b_man.clicked.connect(self._manage_presets)
+
+            # ---- zoom row ----
+            zr = QW.QHBoxLayout(); zr.setSpacing(3)
+            zl = QW.QLabel("Zoom"); zl.setMinimumWidth(78); zr.addWidget(zl)
+            self.b_zfit = self._tool("⌕", "Fit the model in the view",
+                                     lambda *a: self._zoom("fit"))
+            self.b_zin = self._tool("⌕+", "Zoom in",
+                                    lambda *a: self._zoom("in"), 32)
+            self.b_zout = self._tool("⌕-", "Zoom out",
+                                     lambda *a: self._zoom("out"), 32)
+            for b in (self.b_zfit, self.b_zin, self.b_zout):
+                zr.addWidget(b)
+            zr.addStretch(1)
+            lay.addLayout(zr)
 
             # ---- Input Geometry ----
-            g = QW.QGroupBox("Input Geometry"); gv = QW.QVBoxLayout(g)
-            row = QW.QHBoxLayout()
-            row.addWidget(QW.QLabel("Placement"))
-            self.b_sel = self._tb("Select Line", "While this is down the panel "
-                                  "follows what you pick in the 3D view")
-            self.b_sel.setCheckable(True); self.b_sel.setChecked(True)
-            row.addWidget(self.b_sel, 1)
-            self.b_edge = self._tb("on edges", "A member along each selected "
-                                   "line or edge", 78)
-            self.b_pts = self._tb("between points", "A member between each "
-                                  "consecutive pair of selected points", 108)
+            body = self._section("Input Geometry", lay)
+            f = QW.QFormLayout(body); f.setContentsMargins(0, 2, 0, 6)
+            row = QW.QWidget(); rh = QW.QHBoxLayout(row)
+            rh.setContentsMargins(0, 0, 0, 0); rh.setSpacing(3)
+            self.sel_place = self._selector(
+                "Select Line", "Lines and edges you pick in the 3D view become "
+                "members. Click to make this the active selector.")
+            self.sel_place.setChecked(True)
+            self.sel_place.clicked.connect(
+                lambda *a: self._set_selector("place"))
+            rh.addWidget(self.sel_place, 1)
+            self.b_edge = self._tool("╱", "Insert members ON EDGES - one "
+                                     "member along each line picked", None, 24)
+            self.b_pts = self._tool("∴", "Insert members BETWEEN POINTS - "
+                                    "one member between each consecutive pair "
+                                    "of points picked", None, 24)
             for b in (self.b_edge, self.b_pts):
-                b.setCheckable(True); row.addWidget(b)
+                b.setCheckable(True); rh.addWidget(b)
             self.b_edge.setChecked(True)
             self.b_edge.clicked.connect(lambda *a: self._set_mode("edges"))
             self.b_pts.clicked.connect(lambda *a: self._set_mode("points"))
-            gv.addLayout(row)
-            self.count = QW.QLabel("Select a line, or drag a window.")
-            gv.addWidget(self.count)
-            lay.addWidget(g)
+            f.addRow("Placement", row)
 
             # ---- Frame Member ----
-            g = QW.QGroupBox("Frame Member"); gf = QW.QFormLayout(g)
+            body = self._section("Frame Member", lay)
+            f = QW.QFormLayout(body); f.setContentsMargins(0, 2, 0, 6)
             self.cat = QW.QComboBox(); self.std = QW.QComboBox()
             self.fam = QW.QComboBox(); self.size = QW.QComboBox()
             self.mat = QW.QComboBox(); self.app = QW.QComboBox()
-            self.cat.addItems(list(profiles.catalogue().keys()))
+            for c in profiles.catalogue().keys():
+                ic = _if_icon(c)
+                if ic is None:
+                    self.cat.addItem(c)
+                else:
+                    self.cat.addItem(ic, c)
             self.mat.addItems(sorted(MATERIALS.keys()))
             self.mat.setCurrentText(DEFAULT_MAT)
             self.app.addItems(list(APPEARANCE.keys()))
             self.cat.currentIndexChanged.connect(self._cat_changed)
             self.std.currentIndexChanged.connect(self._std_changed)
             self.fam.currentIndexChanged.connect(self._fam_changed)
-            gf.addRow("Category", self.cat)
-            gf.addRow("Standard", self.std)
-            gf.addRow("Family", self.fam)
-            gf.addRow("Size", self.size)
-            gf.addRow("Material", self.mat)
-            gf.addRow("Appearance", self.app)
+            f.addRow("Category", self.cat)
+            f.addRow("Standard", self.std)
+            f.addRow("Family", self.fam)
+            f.addRow("Size", self.size)
+            f.addRow("Material", self.mat)
+            f.addRow("Appearance", self.app)
             self.merge = QW.QCheckBox("Merge Frame Members")
             self.merge.setToolTip("Join collinear members that meet end to end "
                                   "into one, so a rail drawn as four sketch "
-                                  "lines comes out as one rail")
-            gf.addRow(self.merge)
-            lay.addWidget(g)
+                                  "lines leaves as one rail")
+            self.merge.stateChanged.connect(lambda *a: self._sync())
+            f.addRow("", self.merge)
 
             # ---- Orientation ----
-            g = QW.QGroupBox("Orientation"); gv = QW.QVBoxLayout(g)
-            gf = QW.QFormLayout()
+            body = self._section("Orientation", lay)
+            v = QW.QVBoxLayout(body); v.setContentsMargins(0, 2, 0, 6)
+            f = QW.QFormLayout(); f.setContentsMargins(0, 0, 0, 0)
             self.rot = QW.QDoubleSpinBox()
-            self.rot.setRange(-360.0, 360.0); self.rot.setSuffix("  deg")
-            self.rot.setDecimals(2)
-            gf.addRow("Rotate", self.rot)
-            gv.addLayout(gf)
+            self.rot.setRange(-360.0, 360.0); self.rot.setDecimals(2)
+            self.rot.setSuffix(" deg")
+            self.rot.valueChanged.connect(lambda *a: self._sync())
+            f.addRow("Rotate", self._value_row(
+                self.rot, "rot", "Measure an angle off the model, or reuse one"))
+            v.addLayout(f)
             self.rotpt = QW.QCheckBox("Rotate Around Selected Point")
             self.rotpt.setChecked(True)
             self.rotpt.setToolTip(
                 "On: the anchor point stays on the line and the section spins "
                 "about it.\nOff: the section spins about its own centre first "
                 "and is anchored after, so a square tube at 45 deg anchored "
-                "top-left sits on its corner.")
-            gv.addWidget(self.rotpt)
-            gf2 = QW.QFormLayout()
+                "top-left sits on its corner.\nGreyed while Rotate is 0 - "
+                "with no rotation there is nothing for it to decide.")
+            v.addWidget(self.rotpt)
+            f2 = QW.QFormLayout(); f2.setContentsMargins(0, 0, 0, 0)
             self.offa = QW.QDoubleSpinBox()
-            self.offa.setRange(-1e5, 1e5); self.offa.setSuffix("  mm")
-            self.offa.setDecimals(3)
+            self.offa.setRange(-1e5, 1e5); self.offa.setDecimals(3)
+            self.offa.setSuffix(" mm")
             self.offa.setToolTip("Across the section, along its local X")
             self.offb = QW.QDoubleSpinBox()
-            self.offb.setRange(-1e5, 1e5); self.offb.setSuffix("  mm")
-            self.offb.setDecimals(3)
+            self.offb.setRange(-1e5, 1e5); self.offb.setDecimals(3)
+            self.offb.setSuffix(" mm")
             self.offb.setToolTip("Up the section, along its local Y")
-            gf2.addRow("Offset A", self.offa)
-            gf2.addRow("Offset B", self.offb)
-            self.b_align = self._tb("Select Geometry", "Pick a straight edge; "
-                                    "the section turns to face along it")
-            self.b_align.setCheckable(True)
-            self.b_align.clicked.connect(self._arm_align)
-            gf2.addRow("Align", self.b_align)
-            gv.addLayout(gf2)
-            gv.addWidget(QW.QLabel("Anchor point (which point of the section "
-                                   "sits on the line):"))
-            grid = QW.QGridLayout(); grid.setHorizontalSpacing(18)
+            f2.addRow("Offset A", self._value_row(
+                self.offa, "offa", "Measure a length off the model, or reuse one"))
+            f2.addRow("Offset B", self._value_row(
+                self.offb, "offb", "Measure a length off the model, or reuse one"))
+            self.sel_align = self._selector(
+                "Select Geometry", "Pick a straight edge and the section turns "
+                "to face along it. Click to make this the active selector.")
+            self.sel_align.clicked.connect(
+                lambda *a: self._set_selector("align"))
+            f2.addRow("Align", self.sel_align)
+            v.addLayout(f2)
+            ap = QW.QWidget(); ah = QW.QHBoxLayout(ap)
+            ah.setContentsMargins(0, 0, 0, 0)
+            ah.addWidget(QW.QLabel("Alignment point"))
+            grid = QW.QGridLayout(); grid.setSpacing(1)
             self._radios = {}
-            bg = QW.QButtonGroup(self)
+            bg = QW.QButtonGroup(self.root)
             for r in range(3):
                 for c in range(3):
                     nm = ANCHOR_GRID[r][c]
-                    rb = QW.QRadioButton(nm)
+                    rb = QW.QToolButton()
+                    rb.setCheckable(True); rb.setText("·")
+                    rb.setToolTip(nm)
+                    try:
+                        rb.setFixedSize(16, 16)
+                    except Exception:
+                        pass
                     grid.addWidget(rb, r, c); bg.addButton(rb)
                     self._radios[nm] = rb
             self._radios["Center"].setChecked(True)
-            w = QW.QWidget(); w.setLayout(grid); gv.addWidget(w)
-            lay.addWidget(g)
+            gw = QW.QWidget(); gw.setLayout(grid)
+            ah.addWidget(gw); ah.addStretch(1)
+            v.addWidget(ap)
 
             # ---- buttons ----
-            br = QW.QHBoxLayout(); br.addStretch(1)
-            self.b_ok = self._tb("OK", "Insert and close")
-            self.b_cancel = self._tb("Cancel", "Close without inserting")
-            self.b_apply = self._tb("+", "Insert and stay open for the next "
-                                    "run", 34)
+            lay.addStretch(1)
+            br = QW.QHBoxLayout(); br.setSpacing(4)
+            br.addStretch(1)
+            self.b_ok = self._flat("OK", "Insert the members and close")
+            self.b_cancel = self._flat("Cancel", "Close without inserting")
+            self.b_apply = self._tool("+", "Insert and stay open for the next "
+                                      "run", lambda *a: self._insert(False))
             self.b_ok.clicked.connect(lambda *a: self._insert(True))
-            self.b_cancel.clicked.connect(self._close)
-            self.b_apply.clicked.connect(lambda *a: self._insert(False))
-            for b in (self.b_ok, self.b_cancel, self.b_apply):
-                br.addWidget(b)
+            self.b_cancel.clicked.connect(lambda *a: self._on_close())
+            br.addWidget(self.b_ok); br.addWidget(self.b_cancel)
+            br.addSpacing(8); br.addWidget(self.b_apply)
             lay.addLayout(br)
-            self.status = QW.QLabel("")
-            self.status.setWordWrap(True)
-            lay.addWidget(self.status)
+            foot = QW.QHBoxLayout()
+            self.status = QW.QLabel(""); self.status.setWordWrap(True)
+            self.counter = QW.QLabel("0 | 0")
+            self.counter.setToolTip("picked | frame members already in the model")
+            try:
+                self.counter.setStyleSheet("color:#888;")
+                self.status.setStyleSheet("color:#888;")
+            except Exception:
+                pass
+            foot.addWidget(self.status, 1); foot.addWidget(self.counter)
+            lay.addLayout(foot)
+
+        # ---------- view ----------
+        def _zoom(self, what):
+            try:
+                if what == "fit":
+                    FreeCADGui.SendMsgToActiveView("ViewFit"); return
+                FreeCADGui.runCommand(
+                    "Std_ViewZoomIn" if what == "in" else "Std_ViewZoomOut", 0)
+            except Exception:
+                pass
 
         # ---------- catalogue cascade ----------
         def _cat_changed(self, *a):
@@ -1132,10 +1316,19 @@ def _insert_frame_panel():
         def _fam_changed(self, *a):
             if self._loading:
                 return
+            self._fill_sizes()
+
+        def _fill_sizes(self):
             key = profiles.family_key(self.fam.currentText())
             self.size.clear()
-            self.size.addItems([nm for (nm, _b)
-                                in profiles.families().get(key, [])])
+            for (nm, _b) in profiles.families().get(key, []):
+                # shown without the family prefix, full name kept as data
+                self.size.addItem(_size_short(nm), nm)
+
+        def _size_name(self):
+            d = self.size.currentData() if hasattr(self.size, "currentData") \
+                else None
+            return d or self.size.currentText()
 
         def _select_size(self, size):
             """Open the four combos on the family that holds `size`."""
@@ -1144,25 +1337,39 @@ def _insert_frame_panel():
                 return False
             cat, std, fam = path
             self._loading = True
-            self.cat.setCurrentText(cat)
-            tree = profiles.catalogue().get(cat, {})
-            self.std.clear(); self.std.addItems(list(tree.keys()))
-            self.std.setCurrentText(std)
-            self.fam.clear()
-            self.fam.addItems([l for (l, _k) in tree.get(std, [])])
-            self.fam.setCurrentText(fam)
-            self._loading = False
-            self._fam_changed()
-            self.size.setCurrentText(size)
+            try:
+                self.cat.setCurrentText(cat)
+                tree = profiles.catalogue().get(cat, {})
+                self.std.clear(); self.std.addItems(list(tree.keys()))
+                self.std.setCurrentText(std)
+                self.fam.clear()
+                self.fam.addItems([l for (l, _k) in tree.get(std, [])])
+                self.fam.setCurrentText(fam)
+            finally:
+                self._loading = False
+            self._fill_sizes()
+            i = self.size.findData(size)
+            if i < 0:
+                i = self.size.findText(_size_short(size))
+            if i >= 0:
+                self.size.setCurrentIndex(i)
             return True
 
         # ---------- selection ----------
+        def _set_selector(self, which):
+            self.sel_place.setChecked(which == "place")
+            self.sel_align.setChecked(which == "align")
+            if which == "align":
+                self.status.setText("Pick the edge the section should face "
+                                    "along.")
+            self._sync()
+
         def _set_mode(self, mode):
             self._mode = mode
             self.b_edge.setChecked(mode == "edges")
             self.b_pts.setChecked(mode == "points")
             self._picked = []
-            self._update_count()
+            self._set_selector("place")
 
         def _sel_points(self):
             pts = []
@@ -1173,18 +1380,11 @@ def _insert_frame_panel():
                         pts.append(FreeCAD.Vector(sub.Point))
             return pts
 
-        def _arm_align(self, *a):
-            self._align_arm = bool(self.b_align.isChecked())
-            if self._align_arm:
-                self.status.setText("Pick the edge the section should face "
-                                    "along.")
-
         def _grab_align(self):
             if not self._picked:
-                self.status.setText("Pick the frame lines first - the angle "
-                                    "is measured against the member's own "
-                                    "axis.")
-                self.b_align.setChecked(False); self._align_arm = False
+                self.status.setText("Pick the frame lines first - the angle is "
+                                    "measured against the member's own axis.")
+                self._set_selector("place")
                 return
             edges = collect_edges()
             if not edges:
@@ -1193,48 +1393,146 @@ def _insert_frame_panel():
             p1, p2 = self._picked[0][0], self._picked[0][1]
             ang = _align_twist((p2.x - p1.x, p2.y - p1.y, p2.z - p1.z),
                                (eb.x - ea.x, eb.y - ea.y, eb.z - ea.z))
-            self.b_align.setChecked(False); self._align_arm = False
             if ang is None:
                 self.status.setText("That edge runs along the member, so there "
                                     "is no direction to face - pick another.")
                 return
             self.rot.setValue(ang)
             self.rotpt.setChecked(True)
+            self._set_selector("place")
             self.status.setText("Aligned: rotate %.2f deg." % ang)
 
         def _poll(self):
-            if not self.isVisible():
-                return
             try:
-                if self._align_arm:
+                if not self.root.isVisible():
+                    return
+                if self.sel_align.isChecked():
                     self._grab_align()
-                    return
-                if not self.b_sel.isChecked():
-                    return
-                if self._mode == "edges":
-                    self._picked = collect_edges()
-                else:
-                    self._picked = [(FreeCAD.Vector(*a), FreeCAD.Vector(*b),
-                                     "", 0) for (a, b) in _pairs_from_points(
-                                         [(p.x, p.y, p.z)
-                                          for p in self._sel_points()])]
+                elif self.sel_place.isChecked():
+                    if self._mode == "edges":
+                        self._picked = collect_edges()
+                    else:
+                        self._picked = [
+                            (FreeCAD.Vector(*a), FreeCAD.Vector(*b), "", 0)
+                            for (a, b) in _pairs_from_points(
+                                [(p.x, p.y, p.z) for p in self._sel_points()])]
             except Exception:
                 return
-            self._update_count()
+            self._sync()
 
-        def _update_count(self):
+        def _merged(self):
+            if not self.merge.isChecked():
+                return None
+            return _merge_runs([((a.x, a.y, a.z), (b.x, b.y, b.z))
+                                for (a, b, _s, _i) in self._picked])
+
+        def _sync(self):
+            """Keep every dependent control honest: what is enabled, what the
+            prompt says, and the counts."""
             n = len(self._picked)
-            if n == 0:
-                self.count.setText("Select a line, or drag a window.")
-            elif self._mode == "edges":
-                self.count.setText("%d line(s) picked%s" % (
-                    n, "  -  %d after merging" % len(_merge_runs(
-                        [((a.x, a.y, a.z), (b.x, b.y, b.z))
-                         for (a, b, _s, _i) in self._picked]))
-                    if self.merge.isChecked() else ""))
-            else:
-                self.count.setText("%d member(s) between the picked points"
-                                   % n)
+            try:
+                doc = FreeCAD.ActiveDocument
+                have = len([o for o in doc.Objects if is_member(o)]) if doc \
+                    else 0
+            except Exception:
+                have = 0
+            try:
+                self.counter.setText("%d | %d" % (n, have))
+                for b in (self.b_ok, self.b_apply):
+                    b.setEnabled(n > 0)
+                # with no rotation there is nothing for 'about which point' to
+                # decide, so it greys out - as it does in the panel this
+                # follows
+                self.rotpt.setEnabled(abs(self.rot.value()) > 1e-9)
+                if n == 0:
+                    self.sel_place.setText("↖  /  Select Line")
+                elif self._mode == "edges":
+                    m = self._merged()
+                    self.sel_place.setText(
+                        "↖  /  %d line%s%s" %
+                        (n, "" if n == 1 else "s",
+                         "  →  %d member(s)" % len(m) if m is not None
+                         else ""))
+                else:
+                    self.sel_place.setText(
+                        "↖  /  %d member%s between points"
+                        % (n, "" if n == 1 else "s"))
+                sb = _mw().statusBar() if _mw() is not None else None
+                if sb is not None:
+                    sb.showMessage("Select a line or drag a window" if n == 0
+                                   else "%d selected" % n)
+            except Exception:
+                pass
+
+        # ---------- value-field menu ----------
+        def _spin(self, key):
+            return {"rot": self.rot, "offa": self.offa,
+                    "offb": self.offb}[key]
+
+        def _value_menu(self, key, btn):
+            try:
+                m = QW.QMenu(self.root)
+                act_meas = m.addAction(
+                    "Measure the angle to a picked edge" if key == "rot"
+                    else "Measure the length of a picked edge")
+                m.addSeparator()
+                recents = []
+                for v in self._recent.get(key, []):
+                    recents.append((m.addAction("%g" % v), v))
+                if recents:
+                    m.addSeparator()
+                act_zero = m.addAction("Reset to 0")
+                chosen = m.exec_(btn.mapToGlobal(
+                    btn.rect().bottomLeft())) if hasattr(m, "exec_") \
+                    else m.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
+            except Exception as e:
+                self.status.setText("Could not open that menu (%s)." % e)
+                return
+            if chosen is None:
+                return
+            if chosen == act_zero:
+                self._spin(key).setValue(0.0); return
+            for (act, v) in recents:
+                if chosen == act:
+                    self._spin(key).setValue(float(v)); return
+            if chosen == act_meas:
+                self._measure(key)
+
+        def _measure(self, key):
+            edges = collect_edges()
+            if not edges:
+                self.status.setText("Select a straight edge in the 3D view "
+                                    "first, then measure.")
+                return
+            ea, eb, _s, _i = edges[0]
+            if key != "rot":
+                self._spin(key).setValue(ea.distanceToPoint(eb))
+                self.status.setText("Measured %.3f mm."
+                                    % ea.distanceToPoint(eb))
+                return
+            if not self._picked:
+                self.status.setText("Pick the frame lines first - an angle "
+                                    "needs the member's own axis to measure "
+                                    "against.")
+                return
+            p1, p2 = self._picked[0][0], self._picked[0][1]
+            ang = _align_twist((p2.x - p1.x, p2.y - p1.y, p2.z - p1.z),
+                               (eb.x - ea.x, eb.y - ea.y, eb.z - ea.z))
+            if ang is None:
+                self.status.setText("That edge runs along the member - no "
+                                    "angle to measure.")
+                return
+            self.rot.setValue(ang)
+            self.status.setText("Measured %.2f deg." % ang)
+
+        def _remember(self, key, v):
+            if abs(v) < 1e-12:
+                return
+            r = self._recent.setdefault(key, [])
+            if v in r:
+                r.remove(v)
+            r.insert(0, v)
+            del r[5:]
 
         # ---------- presets ----------
         def _cfg(self):
@@ -1245,7 +1543,7 @@ def _insert_frame_panel():
             return {"category": self.cat.currentText(),
                     "standard": self.std.currentText(),
                     "family": self.fam.currentText(),
-                    "size": self.size.currentText(),
+                    "size": self._size_name(),
                     "material": self.mat.currentText(),
                     "appearance": self.app.currentText(),
                     "merge": bool(self.merge.isChecked()),
@@ -1273,6 +1571,7 @@ def _insert_frame_panel():
                 self.offb.setValue(float(c["offb"]))
             rb = self._radios.get(c.get("align", "Center"))
             (rb or self._radios["Center"]).setChecked(True)
+            self._sync()
 
         def _reload_presets(self, keep=None):
             self.preset.blockSignals(True)
@@ -1289,15 +1588,13 @@ def _insert_frame_panel():
             if not nm or nm == "No Preset":
                 return
             try:
-                self._load_cfg(_preset_decode(
-                    _preset_param().GetString(nm, "")))
+                self._load_cfg(_preset_decode(_preset_param().GetString(nm, "")))
                 self.status.setText("Preset '%s' loaded." % nm)
             except Exception as e:
                 self.status.setText("Could not load that preset (%s)." % e)
 
         def _save_preset(self, *a):
-            nm, ok = get_text("Save preset", "Name:",
-                              self.size.currentText())
+            nm, ok = get_text("Save preset", "Name:", self._size_name())
             if not ok or not str(nm).strip():
                 return
             nm = str(nm).strip()
@@ -1312,8 +1609,8 @@ def _insert_frame_panel():
             names = _preset_names()
             if not names:
                 info("No presets saved yet. Set the section up the way you "
-                     "want it and press + next to the preset box."); return
-            nm, ok = get_item("Delete preset", "Preset to delete:", names)
+                     "want it and press + beside the preset box."); return
+            nm, ok = get_item("Manage presets", "Preset to delete:", names)
             if not ok:
                 return
             try:
@@ -1348,15 +1645,14 @@ def _insert_frame_panel():
                 err("No open document."); return
             segs = list(self._picked)
             if not segs:
-                self.status.setText("Nothing picked yet - select the lines "
-                                    "the members should run along.")
+                self.status.setText("Nothing picked yet - select the lines the "
+                                    "members should run along.")
                 return
             c = self._cfg()
             if not c["size"]:
                 self.status.setText("No size chosen."); return
-            if c["merge"]:
-                runs = _merge_runs([((a.x, a.y, a.z), (b.x, b.y, b.z))
-                                    for (a, b, _s, _i) in segs])
+            runs = self._merged()
+            if runs is not None:
                 segs = [(FreeCAD.Vector(*ra), FreeCAD.Vector(*rb),
                          segs[ch[0]][2] if len(ch) == 1 else "",
                          segs[ch[0]][3] if len(ch) == 1 else 0)
@@ -1366,9 +1662,8 @@ def _insert_frame_panel():
             grp = group(doc)
             n = 0
             for (p1, p2, src, idx) in segs:
-                m = make_member(doc, c["size"], p1, p2, c["twist"],
-                                c["align"], c["offa"], c["offb"],
-                                c["rotanchor"])
+                m = make_member(doc, c["size"], p1, p2, c["twist"], c["align"],
+                                c["offa"], c["offb"], c["rotanchor"])
                 if m is None:
                     continue
                 _set(m, "App::PropertyString", "Material", c["material"])
@@ -1388,48 +1683,92 @@ def _insert_frame_panel():
                 n += 1
             doc.commitTransaction()
             doc.recompute()
+            for k in ("rot", "offa", "offb"):
+                self._remember(k, float(self._spin(k).value()))
             self._total += n
             FreeCAD.Console.PrintMessage("DynFrame: inserted %d member(s)\n" % n)
             if close:
-                self._close()
-            else:
-                try:
-                    FreeCADGui.Selection.clearSelection()
-                except Exception:
-                    pass
-                self._picked = []
-                self._update_count()
-                self.status.setText("Inserted %d member(s) - %d this session. "
-                                    "Pick the next run." % (n, self._total))
+                self._on_close()
+                return
+            try:
+                FreeCADGui.Selection.clearSelection()
+            except Exception:
+                pass
+            self._picked = []
+            self._sync()
+            self.status.setText("Inserted %d member(s), %d this session. Pick "
+                                "the next run." % (n, self._total))
 
-        def _close(self):
+        def shutdown(self):
             try:
                 self._timer.stop()
             except Exception:
                 pass
-            self.close()
+            try:
+                sb = _mw().statusBar() if _mw() is not None else None
+                if sb is not None:
+                    sb.clearMessage()
+            except Exception:
+                pass
+
+    class _IFTask(object):
+        """Docked Task-panel host - where this belongs, beside the 3D view."""
+
+        def __init__(self):
+            self.ui = _IFUi(self._done)
+            self.form = self.ui.root
+
+        def _done(self):
+            self.ui.shutdown()
+            _close_task_dialog()
+
+        def getStandardButtons(self):
+            # no standard row: the panel carries its own OK / Cancel / +
+            return 0
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def accept(self):
+            self.ui.shutdown(); _close_task_dialog(); return True
+
+        def reject(self):
+            self.ui.shutdown(); _close_task_dialog(); return True
+
+    class _IFDialog(QW.QDialog):
+        """Floating fallback for when the Task panel is unavailable."""
+
+        def __init__(self):
+            super(_IFDialog, self).__init__(_mw())
+            self.setWindowTitle("Insert Frame")
+            self.setModal(False)
+            try:
+                self.setWindowFlags(self.windowFlags() | QC.Qt.Tool)
+            except Exception:
+                pass
+            self.ui = _IFUi(self.close)
+            lay = QW.QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.addWidget(self.ui.root)
 
         def closeEvent(self, ev):
+            self.ui.shutdown()
             try:
-                self._timer.stop()
-            except Exception:
-                pass
-            try:
-                super(InsertFramePanel, self).closeEvent(ev)
+                super(_IFDialog, self).closeEvent(ev)
             except Exception:
                 pass
 
-    return InsertFramePanel
+    return _IFUi, _IFTask, _IFDialog
 
 
 class InsertFrame:
     def GetResources(self):
         return {"Pixmap": _icon("insertframe"), "MenuText": "Insert Frame",
-                "ToolTip": "Frame placement with the 3D view still live: pick "
-                           "lines with the panel open, choose the section by "
+                "ToolTip": "Frame placement in a docked panel with the 3D view "
+                           "live: pick lines as you go, choose the section by "
                            "category / standard / family / size, set material, "
-                           "appearance, merge and orientation, and keep "
-                           "placing without reopening anything.",
+                           "appearance, merge and orientation, and keep placing "
+                           "without reopening anything.",
                 "Accel": "F, F"}
 
     def IsActive(self):
@@ -1438,14 +1777,26 @@ class InsertFrame:
     def Activated(self):
         global _IFPANEL
         try:
-            _IFPANEL = _insert_frame_panel()()
+            _ui, task_cls, dlg_cls = _insert_frame_classes()
+        except Exception as e:
+            import traceback
+            FreeCAD.Console.PrintError("DynFrame: Insert Frame failed\n"
+                                       + traceback.format_exc())
+            err("Could not build the Insert Frame panel (%s).\n\nSelect the "
+                "lines first and use 'Insert Frame Members' instead." % e)
+            return
+        if _cfd_dock(task_cls):
+            return                      # docked, like a property panel
+        try:
+            _IFPANEL = dlg_cls()
             _IFPANEL.show(); _IFPANEL.raise_()
         except Exception as e:
             import traceback
-            FreeCAD.Console.PrintError("DynFrame: Insert Frame panel failed\n"
+            FreeCAD.Console.PrintError("DynFrame: Insert Frame window failed\n"
                                        + traceback.format_exc())
             err("Could not open the Insert Frame panel (%s).\n\nSelect the "
                 "lines first and use 'Insert Frame Members' instead." % e)
+
 
 class ChangeProfile:
     def GetResources(self):

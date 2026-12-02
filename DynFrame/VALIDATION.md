@@ -212,7 +212,13 @@ the length and the cost becomes near-linear:
   target running along the member. Merging is checked on a four-line chain
   shuffled and half-reversed (one run), an L (two), a T (the through run
   merges, the branch does not), three collinear lines from one node (left as
-  drawn, not half-merged), and for idempotence.
+  drawn, not half-merged), and for idempotence. The panel itself is built
+  against a recording Qt stand-in in `tests/test_panel.py` — real about
+  state, permissive about drawing — which asserts the field rows come out
+  as *Placement, Category, Standard, Family, Size, Material, Appearance,
+  Rotate, Offset A, Offset B, Align* in that order, that the cascade works
+  both ways (picking CHS 88.9x4.0 walks all four combos back to it), that
+  the zoom row reaches the 3D view, and that the enabling rules hold.
 - **Equivalence is tested, not assumed**: the same model through both routes
   agrees to 9.4e-12 on frequencies and 1e-5 on mode shapes, with supported
   DOFs exactly zero in both. Banded buckling matches dense to 1.1e-12.

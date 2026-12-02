@@ -4869,6 +4869,41 @@ C.profiles.builder_for = _savedBF
 print("  rotate-about-anchor leaves the outline alone and twists the member; "
       "rotate-about-centre turns the outline first and twists by 0, so the "
       "anchor is measured on the rotated section")
+# the size list drops the family prefix the combo above already shows, and
+# the full name - which everything else in the workbench stores - rides along
+# as the item's data, so nothing downstream sees the short form
+_short = [("IPE 300", "300"), ("UB 203x133x25", "203x133x25"),
+          ("L 60x40x5", "60x40x5"), ("CHS 33.7x2.6", "33.7x2.6"),
+          ("SHS 80x80x5", "80x80x5"), ("Round D12", "D12"),
+          ("Flat 40x5", "40x5"), ("HEB 200", "200"),
+          ("Nospace", "Nospace"), ("Trailing ", "Trailing"), ("", "")]
+for _full, _want in _short:
+    assert C._size_short(_full) == _want, (_full, C._size_short(_full))
+# no family may end up with two sizes that read the same in the list
+for _k, _lst in _IFP.families().items():
+    _lab = [C._size_short(nm) for (nm, _b) in _lst]
+    assert len(set(_lab)) == len(_lab), (_k, _lab)
+print("  size labels drop the family prefix (%s -> %s) and stay unique "
+      "within every one of the %d families"
+      % ("SHS 80x80x5", C._size_short("SHS 80x80x5"), len(_IFP.families())))
+
+# every category gets a pictogram, drawn inside its box
+for _c in _IFP.catalogue().keys():
+    _kind, _d = C._if_cat_shape(_c)
+    assert _kind in ("rects", "ring"), (_c, _kind)
+    if _kind == "ring":
+        assert 0.0 < _d < 0.5, (_c, _d)
+        continue
+    assert _d, _c
+    for (_x, _y, _w, _h) in _d:
+        assert _w > 0 and _h > 0, (_c, _x, _y, _w, _h)
+        assert -1e-9 <= _x and _x + _w <= 1.0 + 1e-9, (_c, _x, _w)
+        assert -1e-9 <= _y and _y + _h <= 1.0 + 1e-9, (_c, _y, _h)
+print("  all %d categories have a section pictogram and every part of it "
+      "lies inside the icon box" % len(_IFP.catalogue()))
+
+# the widget tree itself is built and walked in tests/test_panel.py, which
+# needs a Qt stand-in far too permissive to let loose in this file
 print("insert frame OK")
 
 print("\nALL RUNTIME CHECKS PASSED")

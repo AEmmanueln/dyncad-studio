@@ -238,13 +238,18 @@ the length and the cost becomes near-linear:
   polished ones asserted shiny; `_apply_look` is driven against a view object
   that refuses transparency, to confirm it still sets the colour.
 - **Toolbar groups** — `tests/test_registration.py` asserts every one of the
-  14 dropdowns points at commands that actually exist (a group naming a dead
+  16 dropdowns points at commands that actually exist (a group naming a dead
   command renders as a broken dropdown, which the icon and class checks can't
   see, because a group writes `_icon(self.ICON)` rather than a literal), that
   no command is in two groups, that every group's icon file is present, that
   the toolbar stays at 30 buttons or fewer, and that all 99 commands are
   still reachable from a menu or a group — resolving the menu list variables,
-  including the ones built by adding lists together.
+  including the ones built by adding lists together. It also checks the
+  *names*: a dropdown's name is all a user sees of it until they open it, so
+  each must be present, capitalised, under 28 characters, distinct from every
+  other group's, carry a real tooltip, and hold at least two commands — a
+  one-command dropdown is not worth collapsing. The bars themselves must be
+  uniquely named for their stage of work rather than left as "Toolbar 3".
 - **Rolled sections carry their root fillets**, so A, I, W_el and W_pl match
   the catalogue rather than a sharp-cornered idealisation. Nine IPE/HEA/HEB
   sizes against published A, I and W_pl: **worst error 0.04 % on area, 0.04 %
@@ -263,11 +268,19 @@ the length and the cost becomes near-linear:
     in Class 4**. Uniform compression is now its own regime; the series
     IPE 200/300/400/500/550/600 gives class 1/2/3/3/4/4 against the
     33-38-42 ε limits exactly.
-  - **Not** fixed, and stated rather than buried: St-Venant **I_t** is still
-    the thin-walled sum of three rectangles, which for IPE 300 gives 15.6 cm⁴
-    against the catalogue's 20.1 — 23 % low, because fillet material carries
-    torsion the sum does not see. It is conservative for LTB (a lower I_t
-    lowers M_cr), and the warping constant I_w is exact to 0.0 %.
+- **Torsion constant, solved rather than summed.** The Prandtl stress
+  function is solved on the real section outline (∇²φ = −2, φ = 0 on the
+  boundary, I_t = 2∫φ dA) by finite volume with conjugate gradient, using
+  the *real* distance to the boundary wherever it falls between grid lines.
+  Validated first where the answer is **exact, not published**: a circle
+  against πd⁴/32 (−0.016 %), an ellipse against πa³b³/(a²+b²) (−0.017 %),
+  a square against 0.140577a⁴ (+0.010 %) and a 10:1 rectangle against
+  0.3123bt³ (+0.134 %). On rolled sections it then lands within **2.2 %** of
+  published I_t (IPE 200/300/400/600, HEA 200, HEB 200/300) where the
+  thin-walled (1/3)Σbt³ was **17–29 % low** — the suite asserts both, and
+  that the old sum really was the lower of the two. A closed SHS is checked
+  to keep Bredt's 4A²t/U untouched, and I_w was already exact. About 0.1 s
+  per section, cached.
 - **Section catalogue** — every family is reachable and none is listed twice
   under one standard; a family published under several (IPE is DIN 1025-5 and
   EN 10365 alike) is reachable under each. Every user-table row is validated

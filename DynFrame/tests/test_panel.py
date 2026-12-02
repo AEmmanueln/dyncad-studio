@@ -232,8 +232,12 @@ def _labels(w, out):
 
 
 labels = _labels(ui.root, [])
+# the frame generator's own rows, in its order, plus the alignment point -
+# which that panel sets by clicking the profile in the graphics window and
+# this one sets on a drawing of the section
 want = ["Placement", "Category", "Standard", "Family", "Size", "Material",
-        "Appearance", "Rotate", "Offset A", "Offset B", "Align"]
+        "Appearance", "Rotate", "Offset A", "Offset B", "Align",
+        "Alignment point"]
 assert labels == want, (labels, want)
 print("field rows, in order :", " | ".join(labels))
 
@@ -242,9 +246,12 @@ for nm in ("preset", "b_save", "b_pick", "b_man",
            "b_zfit", "b_zin", "b_zout", "sel_place", "b_edge",
            "b_pts", "cat", "std", "fam", "size", "mat", "app", "merge",
            "rot", "rotpt", "offa", "offb", "sel_align", "b_ok", "b_cancel",
-           "b_apply", "status", "counter"):
+           "b_apply", "status", "counter", "pad", "padlabel"):
     assert getattr(ui, nm, None) is not None, nm
-assert len(ui._radios) == 9 and ui._radios["Center"].isChecked()
+# the alignment point is shown ON the section now, not as nine blank dots
+assert ui.pad.sel == "Center"
+assert [n for row in ui.pad.NAMES for n in row] == \
+    [n for row in C.ANCHOR_GRID for n in row]
 # the zoom row drives the 3D view, so it must not silently do nothing
 _zoomed = []
 C.FreeCADGui.SendMsgToActiveView = lambda m: _zoomed.append(m)
@@ -323,13 +330,13 @@ print("selectors            : edges/points exclusive, and only one of "
 # ---- config out, config back in ----
 ui._select_size("IPE 300")
 ui.mat.setCurrentText("Steel S355")
-ui.app.setCurrentText("Galvanised")
+ui.app.setCurrentText("Steel - Galvanised")
 ui.rot.setValue(30.0); ui.offa.setValue(12.5); ui.offb.setValue(-4.0)
-ui._radios["Top-Left"].setChecked(True)
+ui.pad.set_sel("Top-Left")
 ui.merge.setChecked(True); ui.rotpt.setChecked(False)
 cfg = ui._cfg()
 assert cfg["size"] == "IPE 300" and cfg["material"] == "Steel S355"
-assert cfg["appearance"] == "Galvanised" and cfg["align"] == "Top-Left"
+assert cfg["appearance"] == "Steel - Galvanised" and cfg["align"] == "Top-Left"
 assert cfg["twist"] == 30.0 and cfg["offa"] == 12.5 and cfg["offb"] == -4.0
 assert cfg["merge"] is True and cfg["rotanchor"] is False
 ui._save_preset_name = "t"
@@ -343,7 +350,7 @@ assert ui._cfg()["size"] == "HEB 200" and ui._cfg()["align"] == "Center"
 ui.preset.setCurrentText("Portal column")
 assert ui._cfg()["size"] == "IPE 300", ui._cfg()
 print("presets              : saved, listed and reloaded - IPE 300, S355, "
-      "Galvanised, Top-Left, 30 deg, offsets 12.5 / -4.0, merge on")
+      "Steel - Galvanised, Top-Left, 30 deg, offsets 12.5 / -4.0, merge on")
 
 # ---- the other two hosts ----
 t = task_cls()

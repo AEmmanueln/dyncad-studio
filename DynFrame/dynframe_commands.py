@@ -786,25 +786,190 @@ MAT_COLOUR = {
     "Concrete C30/37": (0.72, 0.71, 0.68),
     "Concrete C35/45": (0.70, 0.69, 0.66),
 }
+# Appearance library: name -> (r, g, b, shininess 0..1, transparency 0..100).
+#
+# Colour alone does not tell polished steel from rusted steel - the difference
+# is the highlight. Each finish therefore carries a shininess, which goes to
+# the view object's material, and a transparency, which is what makes clear
+# polycarbonate and glass read as glass rather than as pale plastic.
+#
+# Honest about one thing: a renderer that works from a diffuse colour, a
+# shininess and a transparency cannot produce a TEXTURE. Diamond plate, knurl
+# and timber grain are approximated by their average colour and finish; they
+# will read as a smooth surface of about the right tone, not as a pattern.
+# The names say "(smooth)" where that is what you get.
 APPEARANCE = {
-    "As Material": None,
-    "Galvanised": (0.80, 0.82, 0.85),
-    "Primer red": (0.66, 0.26, 0.20),
-    "Painted blue": (0.18, 0.35, 0.62),
-    "Painted yellow": (0.88, 0.74, 0.14),
-    "Painted white": (0.92, 0.92, 0.90),
-    "Black": (0.18, 0.18, 0.19),
+    "As Material":            (0.00, 0.00, 0.00, 0.35, 0),   # colour from the
+    #                                                          material itself
+    # ---- aluminium ----
+    "Aluminium - Anodised Black": (0.16, 0.16, 0.18, 0.55, 0),
+    "Aluminium - Anodised Blue": (0.20, 0.33, 0.52, 0.55, 0),
+    "Aluminium - Anodised Clear": (0.80, 0.82, 0.84, 0.60, 0),
+    "Aluminium - Anodised Red": (0.56, 0.20, 0.20, 0.55, 0),
+    "Aluminium - Brushed":    (0.74, 0.76, 0.78, 0.40, 0),
+    "Aluminium - Cast":       (0.68, 0.69, 0.70, 0.20, 0),
+    "Aluminium - Diamond Plate (smooth)": (0.76, 0.78, 0.80, 0.55, 0),
+    "Aluminium - Polished":   (0.86, 0.88, 0.90, 0.92, 0),
+    # ---- steel and iron ----
+    "Steel - Brushed":        (0.66, 0.68, 0.70, 0.40, 0),
+    "Steel - Chrome":         (0.90, 0.92, 0.95, 0.97, 0),
+    "Steel - Galvanised":     (0.80, 0.82, 0.85, 0.45, 0),
+    "Steel - Galvanised Spangled": (0.76, 0.79, 0.83, 0.55, 0),
+    "Steel - Mill Finish":    (0.58, 0.60, 0.63, 0.25, 0),
+    "Steel - Oiled":          (0.42, 0.43, 0.45, 0.50, 0),
+    "Steel - Polished":       (0.82, 0.84, 0.87, 0.92, 0),
+    "Steel - Rust (heavy)":   (0.44, 0.22, 0.11, 0.03, 0),
+    "Steel - Rust (light)":   (0.58, 0.36, 0.22, 0.08, 0),
+    "Steel - Satin":          (0.62, 0.64, 0.66, 0.30, 0),
+    "Steel - Shot Blasted":   (0.56, 0.57, 0.58, 0.12, 0),
+    "Steel - Weathering (patina)": (0.40, 0.26, 0.19, 0.06, 0),
+    "Iron - Cast":            (0.33, 0.34, 0.35, 0.15, 0),
+    "Iron - Wrought":         (0.26, 0.26, 0.27, 0.20, 0),
+    "Stainless - Brushed":    (0.74, 0.76, 0.78, 0.45, 0),
+    "Stainless - Mirror":     (0.88, 0.90, 0.92, 0.97, 0),
+    "Stainless - Satin":      (0.78, 0.80, 0.82, 0.35, 0),
+    # ---- other metals ----
+    "Brass - Polished":       (0.83, 0.70, 0.35, 0.90, 0),
+    "Brass - Satin":          (0.74, 0.62, 0.32, 0.35, 0),
+    "Bronze - Oil Rubbed":    (0.35, 0.24, 0.16, 0.25, 0),
+    "Bronze - Polished":      (0.72, 0.50, 0.30, 0.85, 0),
+    "Copper - Patina":        (0.36, 0.66, 0.60, 0.10, 0),
+    "Copper - Polished":      (0.80, 0.45, 0.28, 0.90, 0),
+    "Gold - Polished":        (0.90, 0.74, 0.30, 0.95, 0),
+    "Lead":                   (0.42, 0.43, 0.46, 0.18, 0),
+    "Nickel - Polished":      (0.80, 0.79, 0.76, 0.90, 0),
+    "Titanium":               (0.64, 0.63, 0.62, 0.55, 0),
+    "Zinc":                   (0.74, 0.76, 0.78, 0.30, 0),
+    # ---- paint ----
+    "Paint - Gloss Black":    (0.10, 0.10, 0.11, 0.85, 0),
+    "Paint - Gloss Blue":     (0.13, 0.30, 0.60, 0.85, 0),
+    "Paint - Gloss Green":    (0.13, 0.43, 0.24, 0.85, 0),
+    "Paint - Gloss Grey":     (0.52, 0.54, 0.56, 0.85, 0),
+    "Paint - Gloss Orange":   (0.88, 0.45, 0.10, 0.85, 0),
+    "Paint - Gloss Red":      (0.70, 0.13, 0.13, 0.85, 0),
+    "Paint - Gloss White":    (0.94, 0.94, 0.93, 0.85, 0),
+    "Paint - Gloss Yellow":   (0.92, 0.78, 0.12, 0.85, 0),
+    "Paint - Matte Black":    (0.13, 0.13, 0.14, 0.05, 0),
+    "Paint - Matte Grey":     (0.48, 0.50, 0.52, 0.05, 0),
+    "Paint - Matte White":    (0.92, 0.92, 0.91, 0.05, 0),
+    "Paint - Powder Coat Black": (0.15, 0.15, 0.16, 0.30, 0),
+    "Paint - Powder Coat Grey": (0.50, 0.52, 0.54, 0.30, 0),
+    "Paint - Primer Red":     (0.66, 0.26, 0.20, 0.15, 0),
+    "Paint - Primer Grey":    (0.60, 0.61, 0.60, 0.15, 0),
+    "Paint - Satin Black":    (0.12, 0.12, 0.13, 0.40, 0),
+    "Paint - Satin Blue":     (0.16, 0.32, 0.58, 0.40, 0),
+    "Paint - Satin Green":    (0.16, 0.42, 0.26, 0.40, 0),
+    "Paint - Satin Red":      (0.68, 0.16, 0.16, 0.40, 0),
+    "Paint - Satin White":    (0.93, 0.93, 0.92, 0.40, 0),
+    "Paint - Safety Orange":  (0.95, 0.42, 0.05, 0.50, 0),
+    "Paint - Safety Yellow":  (0.96, 0.80, 0.05, 0.50, 0),
+    # ---- plastic and rubber ----
+    "Plastic - ABS Black":    (0.17, 0.17, 0.18, 0.35, 0),
+    "Plastic - ABS White":    (0.90, 0.90, 0.88, 0.35, 0),
+    "Plastic - Acrylic Clear": (0.92, 0.94, 0.95, 0.90, 78),
+    "Plastic - Nylon Natural": (0.88, 0.86, 0.80, 0.25, 0),
+    "Plastic - PLA":          (0.82, 0.82, 0.84, 0.30, 0),
+    "Plastic - Polycarbonate Clear": (0.90, 0.93, 0.95, 0.88, 80),
+    "Plastic - Polycarbonate Smoked": (0.42, 0.44, 0.46, 0.85, 58),
+    "Plastic - PTFE":         (0.95, 0.95, 0.94, 0.12, 0),
+    "Plastic - PVC Grey":     (0.62, 0.64, 0.64, 0.30, 0),
+    "Rubber - Black":         (0.12, 0.12, 0.12, 0.08, 0),
+    "Rubber - Blue":          (0.16, 0.26, 0.45, 0.08, 0),
+    "Rubber - Grey":          (0.42, 0.43, 0.44, 0.08, 0),
+    # ---- glass ----
+    "Glass - Clear":          (0.86, 0.92, 0.92, 0.95, 85),
+    "Glass - Frosted":        (0.88, 0.91, 0.91, 0.30, 55),
+    "Glass - Tinted Blue":    (0.52, 0.68, 0.78, 0.92, 70),
+    "Glass - Tinted Grey":    (0.55, 0.57, 0.58, 0.92, 70),
+    # ---- masonry and timber ----
+    "Concrete - Fair Faced":  (0.72, 0.71, 0.68, 0.10, 0),
+    "Concrete - Precast Smooth": (0.78, 0.77, 0.74, 0.14, 0),
+    "Concrete - Rough":       (0.66, 0.65, 0.62, 0.04, 0),
+    "Masonry - Brick Red (smooth)": (0.60, 0.33, 0.26, 0.06, 0),
+    "Masonry - Blockwork":    (0.70, 0.70, 0.68, 0.05, 0),
+    "Masonry - Stone":        (0.72, 0.70, 0.64, 0.08, 0),
+    "Timber - Birch (smooth)": (0.86, 0.76, 0.58, 0.20, 0),
+    "Timber - Oak (smooth)":  (0.69, 0.52, 0.32, 0.22, 0),
+    "Timber - Pine (smooth)": (0.82, 0.68, 0.46, 0.18, 0),
+    "Timber - Walnut (smooth)": (0.36, 0.24, 0.16, 0.25, 0),
+    # ---- plain colours, for when a finish is beside the point ----
+    "Colour - Black":         (0.08, 0.08, 0.09, 0.30, 0),
+    "Colour - Blue":          (0.18, 0.35, 0.62, 0.30, 0),
+    "Colour - Green":         (0.18, 0.50, 0.28, 0.30, 0),
+    "Colour - Grey":          (0.55, 0.57, 0.59, 0.30, 0),
+    "Colour - Orange":        (0.88, 0.48, 0.12, 0.30, 0),
+    "Colour - Red":           (0.72, 0.16, 0.16, 0.30, 0),
+    "Colour - White":         (0.95, 0.95, 0.94, 0.30, 0),
+    "Colour - Yellow":        (0.92, 0.80, 0.15, 0.30, 0),
 }
+
+APPEARANCE_CATEGORIES = ["As Material", "Aluminium", "Steel", "Iron",
+                         "Stainless", "Brass", "Bronze", "Copper", "Gold",
+                         "Lead", "Nickel", "Titanium", "Zinc", "Paint",
+                         "Plastic", "Rubber", "Glass", "Concrete", "Masonry",
+                         "Timber", "Colour"]
+
+
+def appearance_list():
+    """Every finish, grouped the way the library is written - the metals
+    together, the paints together - rather than one alphabetical wall."""
+    out = []
+    for cat in APPEARANCE_CATEGORIES:
+        for nm in APPEARANCE:
+            if nm == cat or nm.startswith(cat + " - "):
+                out.append(nm)
+    # anything a later edit adds under a category not listed above still shows
+    for nm in APPEARANCE:
+        if nm not in out:
+            out.append(nm)
+    return out
+
+
+def _appearance_look(appearance, material):
+    """(rgb, shininess, transparency) for a member's finish.
+
+    'As Material' takes its colour from what the member is made of and a
+    middling shininess; everything else overrides. An unknown finish falls
+    back to the material too, so a document written by a later release does
+    not come back grey."""
+    row = APPEARANCE.get(appearance)
+    if row is None or appearance == "As Material":
+        rgb = MAT_COLOUR.get(material, MAT_COLOUR["Steel S235"])
+        return rgb, 0.35, 0
+    return (row[0], row[1], row[2]), row[3], int(row[4])
 
 
 def _appearance_rgb(appearance, material):
-    """The colour a member should be drawn in. 'As Material' falls back to
-    mild steel for a material with no colour of its own, so an unknown
-    material still gets a sensible member rather than FreeCAD's default."""
-    c = APPEARANCE.get(appearance, None)
-    if c is not None:
-        return c
-    return MAT_COLOUR.get(material, MAT_COLOUR["Steel S235"])
+    """Just the colour - kept for callers that only set ShapeColor."""
+    return _appearance_look(appearance, material)[0]
+
+
+def _apply_look(obj, appearance, material):
+    """Put a finish on a member's view object: colour, highlight and
+    transparency. Each step is separate and guarded, because a FreeCAD build
+    that lacks one of them should still give the other two."""
+    rgb, shiny, transp = _appearance_look(appearance, material)
+    vo = getattr(obj, "ViewObject", None)
+    if vo is None:
+        return False
+    ok = False
+    try:
+        vo.ShapeColor = rgb; ok = True
+    except Exception:
+        pass
+    try:
+        vo.Transparency = int(transp)
+    except Exception:
+        pass
+    try:
+        m = vo.ShapeMaterial
+        m.DiffuseColor = rgb
+        m.Shininess = float(shiny)
+        m.SpecularColor = (float(shiny), float(shiny), float(shiny))
+        vo.ShapeMaterial = m
+    except Exception:
+        pass
+    return ok
 
 
 def _face_and_twist(profname, align, offx, offy, rot, about_anchor):
@@ -1036,6 +1201,64 @@ def _if_icon(cat, px=18):
         return None
 
 
+def _section_outline(name):
+    """The drawn outline of a section as [outer, hole...] in bbox-centred
+    coordinates - the frame apply_align works in, so the nine anchor points
+    on its bounding box land where the member actually goes.
+
+    The property maths centres contours on the CENTROID, which for a channel
+    or an angle is not the middle of the bounding box; drawing those would put
+    the anchors in the wrong place by the difference. Returns None when the
+    section is not in the library."""
+    try:
+        info_ = profiles.dims_for(name)
+    except Exception:
+        info_ = None
+    if info_ is None:
+        return None
+    kind, d = info_
+    if kind == "I":
+        cons = [profiles.ibeam_points(d["h"], d["b"], d["tw"], d["tf"],
+                                      d.get("r", 0.0))]
+    elif kind in ("CHS", "round"):
+        import math
+        D = d["d"]; n = 48
+        outer = [(D / 2.0 * math.cos(2 * math.pi * i / n),
+                  D / 2.0 * math.sin(2 * math.pi * i / n)) for i in range(n)]
+        cons = [outer]
+        if kind == "CHS":
+            di = D - 2.0 * d["t"]
+            cons.append([(di / 2.0 * math.cos(2 * math.pi * i / n),
+                          di / 2.0 * math.sin(2 * math.pi * i / n))
+                         for i in range(n)])
+    else:
+        cons = _poly_for(kind, d)
+    if not cons:
+        return None
+    xs = [p[0] for c in cons for p in c]; ys = [p[1] for c in cons for p in c]
+    ox = (min(xs) + max(xs)) / 2.0; oy = (min(ys) + max(ys)) / 2.0
+    return [[(x - ox, y - oy) for (x, y) in c] for c in cons]
+
+
+def _anchor_xy(contours, align, offa=0.0, offb=0.0):
+    """Where the member's centre-line falls on the section, for an anchor and
+    a pair of offsets.
+
+    apply_align moves the profile by (-ax + offa, -ay + offb), so the line -
+    which stays at the origin - ends up at (ax - offa, ay - offb) in the
+    section's own coordinates. Returns that, with the anchor's own point, so
+    a picture can show both."""
+    xs = [p[0] for c in contours for p in c]
+    ys = [p[1] for c in contours for p in c]
+    xmap = {"Left": min(xs), "Center": (min(xs) + max(xs)) / 2.0,
+            "Right": max(xs)}
+    ymap = {"Bottom": min(ys), "Middle": (min(ys) + max(ys)) / 2.0,
+            "Top": max(ys)}
+    parts = str(align or "Center").split("-")
+    yk, xk = (parts[0], parts[1]) if len(parts) == 2 else ("Middle", "Center")
+    ax = xmap.get(xk, xmap["Center"]); ay = ymap.get(yk, ymap["Middle"])
+    return (ax, ay), (ax - offa, ay - offb)
+
 def _placement_key(p1, p2, src, idx):
     """A stable identity for one placement.
 
@@ -1061,6 +1284,170 @@ def _insert_frame_classes():
         from PySide import QtCore as QC
     except Exception:                                    # pragma: no cover
         from PySide2 import QtCore as QC
+
+    class _AlignPad(QW.QWidget):
+        """The alignment point, shown ON the section it applies to.
+
+        Nine identical dots in a grid tell you nothing: not which one is
+        chosen, and not what choosing it does to a particular section. Here
+        the real outline is drawn with its bounding box, the nine anchors sit
+        on that box where apply_align actually reads them, and a crosshair
+        marks where the member's centre-line ends up once Offset A and B are
+        taken off. Click an anchor to pick it."""
+
+        NAMES = ANCHOR_GRID
+
+        def __init__(self, on_pick):
+            super(_AlignPad, self).__init__()
+            self._on_pick = on_pick
+            self.sel = "Center"
+            self.cons = None
+            self.offa = 0.0
+            self.offb = 0.0
+            try:
+                self.setMinimumSize(150, 120)
+                self.setToolTip("The point of the section that sits on the "
+                                "line. The crosshair is where the line ends "
+                                "up once Offset A and B are applied.")
+            except Exception:
+                pass
+
+        def set_section(self, name):
+            try:
+                self.cons = _section_outline(name)
+            except Exception:
+                self.cons = None
+            self._redraw()
+
+        def set_sel(self, name):
+            if name in [n for row in self.NAMES for n in row]:
+                self.sel = name
+                self._redraw()
+
+        def set_offsets(self, a, b):
+            self.offa = float(a); self.offb = float(b)
+            self._redraw()
+
+        def _redraw(self):
+            try:
+                self.update()
+            except Exception:
+                pass
+
+        # ---- geometry shared by painting and picking ----
+        def _frame(self):
+            """(scale, cx, cy, bbox) mapping section mm to widget pixels."""
+            try:
+                w = float(self.width()); h = float(self.height())
+            except Exception:
+                w = h = 0.0
+            if w < 10.0 or h < 10.0:
+                w, h = 150.0, 120.0
+            if not self.cons:
+                return None
+            xs = [p[0] for c in self.cons for p in c]
+            ys = [p[1] for c in self.cons for p in c]
+            bw = max(1e-6, max(xs) - min(xs)); bh = max(1e-6, max(ys) - min(ys))
+            pad = 20.0
+            s = min((w - 2 * pad) / bw, (h - 2 * pad) / bh)
+            return s, w / 2.0, h / 2.0, (min(xs), max(xs), min(ys), max(ys))
+
+        def _to_px(self, fr, x, y):
+            s, cx, cy, _bb = fr
+            return cx + x * s, cy - y * s         # widget y runs downwards
+
+        def _anchor_pts(self, fr):
+            _s, _cx, _cy, (x0, x1, y0, y1) = fr
+            xm = {"Left": x0, "Center": 0.5 * (x0 + x1), "Right": x1}
+            ym = {"Top": y1, "Middle": 0.5 * (y0 + y1), "Bottom": y0}
+            out = []
+            for row in self.NAMES:
+                for nm in row:
+                    parts = nm.split("-")
+                    yk, xk = (parts[0], parts[1]) if len(parts) == 2 \
+                        else ("Middle", "Center")
+                    out.append((nm, xm[xk], ym[yk]))
+            return out
+
+        def paintEvent(self, ev):
+            try:
+                self._paint()
+            except Exception:
+                pass
+
+        def _paint(self):
+            fr = self._frame()
+            p = QtGui.QPainter(self)
+            try:
+                p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            except Exception:
+                pass
+            if fr is None:
+                p.setPen(QtGui.QColor("#888"))
+                p.drawText(8, 20, "no section")
+                p.end(); return
+            # the section itself
+            fill = QtGui.QColor("#9aa0a6"); edge = QtGui.QColor("#5a5f66")
+            p.setPen(QtGui.QPen(edge, 1.2))
+            for i, c in enumerate(self.cons):
+                poly = QtGui.QPolygonF([QC.QPointF(*self._to_px(fr, x, y))
+                                        for (x, y) in c])
+                p.setBrush(QtGui.QBrush(fill if i == 0
+                                        else QtGui.QColor("#2b2b2b")))
+                p.drawPolygon(poly)
+            # its bounding box, which is what the anchors sit on
+            _s, _cx, _cy, (x0, x1, y0, y1) = fr
+            p.setBrush(QtGui.QBrush())
+            pen = QtGui.QPen(QtGui.QColor("#777"), 1.0)
+            try:
+                pen.setStyle(QC.Qt.DashLine)
+            except Exception:
+                pass
+            p.setPen(pen)
+            ax0, ay0 = self._to_px(fr, x0, y1)
+            ax1, ay1 = self._to_px(fr, x1, y0)
+            p.drawRect(QC.QRectF(ax0, ay0, ax1 - ax0, ay1 - ay0))
+            # the nine anchors
+            for (nm, x, y) in self._anchor_pts(fr):
+                px, py = self._to_px(fr, x, y)
+                on = (nm == self.sel)
+                p.setPen(QtGui.QPen(QtGui.QColor("#cc5500" if on else "#888"),
+                                    1.4))
+                p.setBrush(QtGui.QBrush(QtGui.QColor("#cc5500") if on
+                                        else QtGui.QBrush()))
+                r = 4.0 if on else 3.0
+                p.drawRect(QC.QRectF(px - r, py - r, 2 * r, 2 * r))
+            # and where the line actually runs, offsets included
+            (_ax, _ay), (lx, ly) = _anchor_xy(self.cons, self.sel,
+                                              self.offa, self.offb)
+            px, py = self._to_px(fr, lx, ly)
+            p.setBrush(QtGui.QBrush())
+            p.setPen(QtGui.QPen(QtGui.QColor("#2277cc"), 1.6))
+            p.drawLine(QC.QPointF(px - 8, py), QC.QPointF(px + 8, py))
+            p.drawLine(QC.QPointF(px, py - 8), QC.QPointF(px, py + 8))
+            p.drawEllipse(QC.QRectF(px - 3, py - 3, 6, 6))
+            p.end()
+
+        def mousePressEvent(self, ev):
+            try:
+                fr = self._frame()
+                if fr is None:
+                    return
+                pos = ev.position() if hasattr(ev, "position") else ev.pos()
+                mx, my = float(pos.x()), float(pos.y())
+                best = None; bd = 1e18
+                for (nm, x, y) in self._anchor_pts(fr):
+                    px, py = self._to_px(fr, x, y)
+                    d = (px - mx) ** 2 + (py - my) ** 2
+                    if d < bd:
+                        bd = d; best = nm
+                if best is not None and bd <= 24.0 ** 2:
+                    self.sel = best
+                    self._redraw()
+                    if self._on_pick is not None:
+                        self._on_pick(best)
+            except Exception:
+                pass
 
     class _IFUi(object):
         """The panel's widgets and all its behaviour.
@@ -1257,7 +1644,7 @@ def _insert_frame_classes():
                         pass
                 self.mat.addItems(_by.get(_c, []))
             self.mat.setCurrentText(DEFAULT_MAT)
-            self.app.addItems(list(APPEARANCE.keys()))
+            self.app.addItems(appearance_list())
             self.cat.currentIndexChanged.connect(self._cat_changed)
             self.std.currentIndexChanged.connect(self._std_changed)
             self.fam.currentIndexChanged.connect(self._fam_changed)
@@ -1314,28 +1701,16 @@ def _insert_frame_classes():
                 lambda *a: self._set_selector("align"))
             f2.addRow("Align", self.sel_align)
             v.addLayout(f2)
-            ap = QW.QWidget(); ah = QW.QHBoxLayout(ap)
-            ah.setContentsMargins(0, 0, 0, 0)
-            ah.addWidget(QW.QLabel("Alignment point"))
-            grid = QW.QGridLayout(); grid.setSpacing(1)
-            self._radios = {}
-            bg = QW.QButtonGroup(self.root)
-            for r in range(3):
-                for c in range(3):
-                    nm = ANCHOR_GRID[r][c]
-                    rb = QW.QToolButton()
-                    rb.setCheckable(True); rb.setText("·")
-                    rb.setToolTip(nm)
-                    try:
-                        rb.setFixedSize(16, 16)
-                    except Exception:
-                        pass
-                    grid.addWidget(rb, r, c); bg.addButton(rb)
-                    self._radios[nm] = rb
-            self._radios["Center"].setChecked(True)
-            gw = QW.QWidget(); gw.setLayout(grid)
-            ah.addWidget(gw); ah.addStretch(1)
-            v.addWidget(ap)
+            f3 = QW.QFormLayout(); f3.setContentsMargins(0, 0, 0, 0)
+            self.pad = _AlignPad(self._pad_picked)
+            f3.addRow("Alignment point", self.pad)
+            self.padlabel = QW.QLabel("Center")
+            try:
+                self.padlabel.setStyleSheet("color:#888;")
+            except Exception:
+                pass
+            f3.addRow("", self.padlabel)
+            v.addLayout(f3)
 
             # ---- buttons ----
             lay.addStretch(1)
@@ -1398,6 +1773,13 @@ def _insert_frame_classes():
             if self._loading:
                 return
             self._fill_sizes()
+
+        def _pad_refresh(self):
+            try:
+                self.pad.set_section(self._size_name())
+                self.pad.set_offsets(self.offa.value(), self.offb.value())
+            except Exception:
+                pass
 
         def _fill_sizes(self):
             key = profiles.family_key(self.fam.currentText())
@@ -1547,7 +1929,7 @@ def _insert_frame_classes():
             self._sig = sig
             return not first
 
-        def _make(self, p1, p2, src, idx, c, rgb):
+        def _make(self, p1, p2, src, idx, c, _unused=None):
             m = make_member(FreeCAD.ActiveDocument, c["size"], p1, p2,
                             c["twist"], c["align"], c["offa"], c["offb"],
                             c["rotanchor"])
@@ -1560,10 +1942,7 @@ def _insert_frame_classes():
                 # rebuilt from it; a merged run spans several, so it keeps none
                 _set(m, "App::PropertyString", "MemberSource", src)
                 _set(m, "App::PropertyInteger", "MemberSourceIndex", idx)
-            try:
-                m.ViewObject.ShapeColor = rgb
-            except Exception:
-                pass
+            _apply_look(m, c["appearance"], c["material"])
             group(FreeCAD.ActiveDocument).addObject(m)
             return m
 
@@ -1588,10 +1967,9 @@ def _insert_frame_classes():
                 self._rebuild_placed()
                 return
             doc.openTransaction("DynFrame: place member")
-            rgb = _appearance_rgb(c["appearance"], c["material"])
             for it in items:
                 self._placed[_placement_key(*it)] = self._make(
-                    it[0], it[1], it[2], it[3], c, rgb)
+                    it[0], it[1], it[2], it[3], c, None)
             doc.commitTransaction()
             doc.recompute()
 
@@ -1621,14 +1999,13 @@ def _insert_frame_classes():
             if not c["size"]:
                 return
             self._sig = repr(sorted(c.items()))
-            rgb = _appearance_rgb(c["appearance"], c["material"])
             doc.openTransaction("DynFrame: update placed members")
             self._drop_members(list(self._placed.keys()))
             runs = self._merged()
             if runs is None:
                 for it in self._picked:
                     self._placed[_placement_key(*it)] = self._make(
-                        it[0], it[1], it[2], it[3], c, rgb)
+                        it[0], it[1], it[2], it[3], c, None)
             else:
                 # a merged member belongs to the first pick of its run, which
                 # is also the key Remove finds from that line
@@ -1637,7 +2014,7 @@ def _insert_frame_classes():
                     one = len(ch) == 1
                     self._placed[_placement_key(*it)] = self._make(
                         FreeCAD.Vector(*ra), FreeCAD.Vector(*rb),
-                        it[2] if one else "", it[3] if one else 0, c, rgb)
+                        it[2] if one else "", it[3] if one else 0, c, None)
             doc.commitTransaction()
             doc.recompute()
 
@@ -1726,6 +2103,7 @@ def _insert_frame_classes():
             except Exception:
                 have = 0
             try:
+                self._pad_refresh()
                 self.counter.setText("%d | %d" % (placed, have))
                 for b in (self.b_ok, self.b_apply, self.b_rem, self.b_clr):
                     b.setEnabled(n > 0)
@@ -1827,11 +2205,12 @@ def _insert_frame_classes():
             del r[5:]
 
         # ---------- presets ----------
+        def _pad_picked(self, name):
+            self.padlabel.setText(name)
+            self._sync()
+
         def _cfg(self):
-            align = "Center"
-            for nm, rb in self._radios.items():
-                if rb.isChecked():
-                    align = nm; break
+            align = getattr(self.pad, "sel", "Center")
             return {"category": self.cat.currentText(),
                     "standard": self.std.currentText(),
                     "family": self.fam.currentText(),
@@ -1861,8 +2240,8 @@ def _insert_frame_classes():
                 self.offa.setValue(float(c["offa"]))
             if "offb" in c:
                 self.offb.setValue(float(c["offb"]))
-            rb = self._radios.get(c.get("align", "Center"))
-            (rb or self._radios["Center"]).setChecked(True)
+            self.pad.set_sel(c.get("align", "Center"))
+            self.padlabel.setText(getattr(self.pad, "sel", "Center"))
             self._sync()
 
         def _reload_presets(self, keep=None):

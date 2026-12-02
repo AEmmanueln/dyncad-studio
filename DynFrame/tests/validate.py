@@ -4849,18 +4849,71 @@ assert C._pairs_from_points([(0, 0, 0)]) == [] and C._pairs_from_points([]) == [
 print("  points mode pairs consecutive picks and drops a repeated pick "
       "rather than making a zero-length member")
 
-# appearance
+# ---- appearance ----
+# colour alone does not tell polished steel from rusted steel; each finish
+# carries a highlight and a transparency too
 assert C._appearance_rgb("As Material", "Stainless 304") == \
     C.MAT_COLOUR["Stainless 304"]
 assert C._appearance_rgb("As Material", "Unobtanium") == \
     C.MAT_COLOUR["Steel S235"]
-assert C._appearance_rgb("Painted blue", "Stainless 304") == \
-    C.APPEARANCE["Painted blue"]
+assert C._appearance_rgb("no such finish", "Stainless 304") == \
+    C.MAT_COLOUR["Stainless 304"]            # a later release's finish
+_rgbP, _shP, _trP = C._appearance_look("Paint - Gloss Blue", "Stainless 304")
+assert _rgbP == C.APPEARANCE["Paint - Gloss Blue"][:3]
+assert _shP == 0.85 and _trP == 0
+for _nm, _row in C.APPEARANCE.items():
+    assert len(_row) == 5, _nm
+    assert all(0.0 <= x <= 1.0 for x in _row[:4]), _nm
+    assert 0 <= _row[4] <= 100, _nm
 assert all(len(v) == 3 and all(0.0 <= x <= 1.0 for x in v)
-           for v in list(C.MAT_COLOUR.values())
-           + [v for v in C.APPEARANCE.values() if v is not None])
-print("  appearance: 'As Material' follows the material (unknown falls back "
-      "to mild steel), a named finish overrides it, every colour in range")
+           for v in C.MAT_COLOUR.values())
+# the finishes that should read as glass are the ones that are transparent,
+# and the polished ones are the ones with a highlight
+assert C._appearance_look("Glass - Clear", "x")[2] >= 80
+assert C._appearance_look("Glass - Frosted", "x")[1] < 0.4
+assert C._appearance_look("Steel - Polished", "x")[1] > 0.9
+assert C._appearance_look("Steel - Rust (heavy)", "x")[1] < 0.1
+assert C._appearance_look("Steel - Rust (heavy)", "x")[0][0] > \
+    C._appearance_look("Steel - Rust (heavy)", "x")[0][2]      # orange-brown
+# every finish is reachable from the grouped list, exactly once
+_al = C.appearance_list()
+assert sorted(_al) == sorted(C.APPEARANCE.keys()), set(C.APPEARANCE) ^ set(_al)
+assert len(_al) == len(set(_al))
+assert _al[0] == "As Material"
+print("  %d finishes in %d groups, each with a colour, a highlight and a "
+      "transparency: clear glass is %d%% transparent, frosted glass dulls "
+      "the highlight to %.2f, polished steel keeps %.2f and heavy rust %.2f"
+      % (len(C.APPEARANCE), len(C.APPEARANCE_CATEGORIES),
+         C._appearance_look("Glass - Clear", "x")[2],
+         C._appearance_look("Glass - Frosted", "x")[1],
+         C._appearance_look("Steel - Polished", "x")[1],
+         C._appearance_look("Steel - Rust (heavy)", "x")[1]))
+
+
+# _apply_look must set what it can and survive a view object that cannot
+class _VO:
+    def __init__(s, fail=()): s.fail = fail; s.set = {}
+    def __setattr__(s, k, v):
+        if k in ("fail", "set"):
+            object.__setattr__(s, k, v); return
+        if k in s.fail:
+            raise AttributeError(k)
+        s.set[k] = v
+
+
+class _Ob:
+    def __init__(s, vo): s.ViewObject = vo
+
+
+_vo = _VO(); C._apply_look(_Ob(_vo), "Glass - Clear", "Steel S235")
+assert _vo.set["ShapeColor"] == C.APPEARANCE["Glass - Clear"][:3]
+assert _vo.set["Transparency"] == 85
+_vo2 = _VO(fail=("Transparency",))
+assert C._apply_look(_Ob(_vo2), "Steel - Polished", "Steel S235") is True
+assert "ShapeColor" in _vo2.set and "Transparency" not in _vo2.set
+assert C._apply_look(type("N", (), {})(), "Steel - Polished", "x") is False
+print("  ...applied step by step, so a build that cannot do transparency "
+      "still gets the colour")
 
 # presets round-trip, and junk decodes to nothing rather than raising
 _pc = {"category": "Bar", "standard": "EN", "family": "EN 10058 - flat bar",
@@ -4961,6 +5014,60 @@ assert not C._edge_is_straight(_E(5.0), _a0, _a0)            # zero chord
 print("  a 90-degree arc of R=1000 (length %.1f, chord %.1f) is refused as a "
       "straight member, and an edge with no length to report is accepted"
       % (_arcL, _chord))
+# ---- the alignment point, against the geometry it describes ----
+# The nine anchors sit on the section's BOUNDING BOX, which is where
+# apply_align reads them, and the line ends up at the anchor less the two
+# offsets. Checked against apply_align itself, not against a second opinion.
+class _FaceBB:
+    def __init__(s, x0, x1, y0, y1):
+        s.BoundBox = type("B", (), {"XMin": x0, "XMax": x1,
+                                    "YMin": y0, "YMax": y1})()
+        s.moved = None
+    def copy(s): return s
+    def translate(s, v): s.moved = (v.x, v.y, v.z)
+
+
+_OUT = C._section_outline("IPE 300")
+assert _OUT is not None and len(_OUT) == 1
+_xs = [p[0] for c in _OUT for p in c]; _ys = [p[1] for c in _OUT for p in c]
+assert abs((max(_xs) - min(_xs)) - 150.0) < 0.2        # bbox is b x h
+assert abs((max(_ys) - min(_ys)) - 300.0) < 0.2
+assert abs(max(_xs) + min(_xs)) < 1e-6                 # and bbox-CENTRED
+assert abs(max(_ys) + min(_ys)) < 1e-6
+# a channel is NOT symmetric about its centroid, so the outline has to be
+# centred on the bounding box or the anchors land off the section
+_OU = C._section_outline("UPN 200")
+_uxs = [p[0] for c in _OU for p in c]
+assert abs(max(_uxs) + min(_uxs)) < 1e-6, (min(_uxs), max(_uxs))
+_OC = C._section_outline("CHS 88.9x4.0")
+assert len(_OC) == 2                                   # outer and bore
+assert C._section_outline("not a section") is None
+print("  the pad draws the real outline, bbox-centred: IPE 300 is %.0f x %.0f, "
+      "a UPN is centred on its box and not its centroid, a CHS has its bore"
+      % (max(_xs) - min(_xs), max(_ys) - min(_ys)))
+
+for _nm in [n for row in C.ANCHOR_GRID for n in row] + ["Center"]:
+    (_ax, _ay), (_lx, _ly) = C._anchor_xy(_OUT, _nm, 0.0, 0.0)
+    _f = _FaceBB(min(_xs), max(_xs), min(_ys), max(_ys))
+    C.apply_align(_f, _nm, 0.0, 0.0)
+    # apply_align moves the profile by -anchor, so the anchor the pad shows
+    # must be exactly the negative of that move
+    assert abs(_f.moved[0] + _ax) < 1e-9, (_nm, _f.moved, _ax)
+    assert abs(_f.moved[1] + _ay) < 1e-9, (_nm, _f.moved, _ay)
+    assert (_lx, _ly) == (_ax, _ay)        # no offsets -> line on the anchor
+# Top-Left on an IPE 300 is its top-left corner, and the offsets move the
+# LINE, so the crosshair goes the other way
+(_a2, _l2) = C._anchor_xy(_OUT, "Top-Left", 7.0, -3.0)[0:2]
+assert abs(_a2[0] + 75.0) < 0.2 and abs(_a2[1] - 150.0) < 0.2, _a2
+assert abs(_l2[0] - (_a2[0] - 7.0)) < 1e-9
+assert abs(_l2[1] - (_a2[1] + 3.0)) < 1e-9
+_f = _FaceBB(min(_xs), max(_xs), min(_ys), max(_ys))
+C.apply_align(_f, "Top-Left", 7.0, -3.0)
+assert abs(_f.moved[0] - (75.0 + 7.0)) < 0.2, _f.moved
+print("  and every one of the nine agrees with apply_align exactly: Top-Left "
+      "is the corner at (%.0f, %.0f), and Offset A=7 / B=-3 puts the line at "
+      "(%.0f, %.0f)" % (_a2[0], _a2[1], _l2[0], _l2[1]))
+print("alignment point OK")
 print("insert frame OK")
 
 # =====================================================================

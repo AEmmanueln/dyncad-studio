@@ -227,7 +227,16 @@ the length and the cost becomes near-linear:
   what is already standing; Cancel takes everything back and OK keeps it. The
   straight-edge filter is checked on a 90° arc of radius 1000 (length 1570.8,
   chord 1414.2), which is refused rather than placed as a 1414 mm straight
-  member.
+  member. The **alignment point** is checked against the placement code
+  itself: for all nine anchors the point the pad draws is exactly the
+  negative of the translation `apply_align` applies, the outline is confirmed
+  bounding-box-centred (a channel is not symmetric about its centroid, so
+  centring on that would put the anchors off the section), and the offsets
+  are confirmed to move the line rather than the section. All **93
+  appearances** are range-checked on colour, highlight and transparency, with
+  the finishes that should read as glass asserted transparent and the
+  polished ones asserted shiny; `_apply_look` is driven against a view object
+  that refuses transparency, to confirm it still sets the colour.
 - **Rolled sections carry their root fillets**, so A, I, W_el and W_pl match
   the catalogue rather than a sharp-cornered idealisation. Nine IPE/HEA/HEB
   sizes against published A, I and W_pl: **worst error 0.04 % on area, 0.04 %

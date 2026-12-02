@@ -64,8 +64,18 @@ macOS/Linux).
     or that lists a family twice under one standard. The size list
     drops the family prefix the combo above already shows — *80x80x5*, not
     *SHS 80x80x5* — while the full name is what gets stored. Plus
-    **Material** and **Appearance** ("As Material" colours by what it is
-    made of; named finishes override).
+    **Material** and **Appearance**: 93 finishes in 21 groups — polished,
+    brushed, satin, mill, shot-blasted, oiled, galvanised, chrome, anodised,
+    light and heavy rust, weathering patina, brass/bronze/copper/gold/nickel/
+    titanium/zinc, gloss / satin / matte / powder-coat / primer / safety
+    paints, ABS, acrylic, nylon, PLA, clear and smoked polycarbonate, PTFE,
+    rubber, clear / frosted / tinted glass, fair-faced and precast concrete,
+    brick, blockwork, stone, timber and plain colours. Each carries a
+    **colour, a highlight and a transparency**, because colour alone cannot
+    tell polished steel from rusted steel, so clear glass reads as glass.
+    *Textures are approximated*: diamond plate, knurl and timber grain come
+    out as a smooth surface of about the right tone, and their names say
+    "(smooth)".
   - **Merge Frame Members** — collinear members that meet end to end become
     one, so a rail drawn as four sketch lines leaves as one rail instead of
     four butted pieces and a wrong cut list. A branch at a node does not
@@ -76,7 +86,16 @@ macOS/Linux).
     square tube at 45° anchored top-left sits on its corner), **Offset A**
     and **Offset B** across and up the section, a 9-point anchor grid, and
     **Align → Select Geometry**: point at an edge and the section turns to
-    face along it instead of working the angle out by hand. Each numeric
+    face along it instead of working the angle out by hand.
+  - **The alignment point is shown on the section.** Nine blank dots in a
+    grid tell you nothing — not which is chosen, and not what choosing it does
+    to *this* section. The panel draws the real outline with its bounding box,
+    puts the nine anchors on that box where the placement code actually reads
+    them, and marks with a crosshair where the member's centre-line ends up
+    once Offset A and B are taken off. Click an anchor to pick it. (The
+    mapping itself was already right: every one of the nine is checked
+    against the placement code, so Top-Left on an IPE 300 is the corner at
+    (−75, 150) and Offset A=7 / B=−3 moves the line to (−82, 153).) Each numeric
     field carries the property-panel **▸** expander: measure the value off
     the model (an edge's length, or its angle to the member) or take one
     you used before. *Rotate Around Selected Point* greys out while Rotate

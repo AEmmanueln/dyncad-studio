@@ -496,6 +496,11 @@ spreadsheets at the root.
   have.) The factors are stored on the members, and Steel Code Check has a
   *Buckling length factors: From Buckling Lengths (per member)* setting that
   uses them; anything the search did not reach keeps the typed value.
+  Measured on a 55-bay portal building (389 members, 8 modes): **7.6 s,
+  78 MB**, 224 members given factors, k_y 1.32–2.84 and k_z 0.99–2.02. The
+  same frame at 20 bays (144 members) gives 1.32–2.81 / 0.99–2.02, so
+  lengthening the building barely moves a typical frame's buckling lengths —
+  as it should not.
 - **Large models** — the eigen analyses (modal, buckling, response spectrum,
   harmonic) use a **banded solver**: reverse Cuthill-McKee renumbering, a
   banded Cholesky, and Lanczos or subspace iteration driven by it. A

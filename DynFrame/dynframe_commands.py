@@ -7881,7 +7881,20 @@ def _kfac_from_ncr(E, I, Ncr, L):
     return math.pi * math.sqrt(E * I / Ncr) / L
 
 
-def _buckle_shares(phi, subel, fine, nbars):
+def _buckle_prep(subel, fine):
+    """The transform and the geometric stiffness of every sub-element, built
+    once and reused for every mode. Neither depends on the mode, and
+    rebuilding them per mode was most of the cost of reading the shares."""
+    out = []
+    for (a, bi, b) in subel:
+        T, L = _beam_T(fine[a], fine[bi])
+        out.append((T, _beam_kg_local(b["N"], L),
+                    list(range(6 * a, 6 * a + 6))
+                    + list(range(6 * bi, 6 * bi + 6)), b["idx"]))
+    return out
+
+
+def _buckle_shares(phi, subel, fine, nbars, prep=None):
     """Each member's share of the destabilising work phi^T Kg phi in one mode,
     split by the plane the member bends in.
 
@@ -7910,14 +7923,12 @@ def _buckle_shares(phi, subel, fine, nbars):
     gz = np.ix_(iz, iz); gy = np.ix_(iy, iy)
     pz = [0.0] * nbars; py = [0.0] * nbars
     tot = 0.0
-    for (a, bi, b) in subel:
-        T, L = _beam_T(fine[a], fine[bi])
-        d = np.concatenate([phi[6 * a:6 * a + 6], phi[6 * bi:6 * bi + 6]])
-        dl = T @ d
-        kg = _beam_kg_local(b["N"], L)
+    for (T, kg, dofs, idx) in (prep if prep is not None
+                               else _buckle_prep(subel, fine)):
+        dl = T @ np.asarray(phi)[dofs]
         wz = float(dl[iz] @ kg[gz] @ dl[iz])
         wy = float(dl[iy] @ kg[gy] @ dl[iy])
-        pz[b["idx"]] += wz; py[b["idx"]] += wy
+        pz[idx] += wz; py[idx] += wy
         tot += wz + wy
     if abs(tot) < 1e-30:
         return [0.0] * nbars, [0.0] * nbars
@@ -8082,7 +8093,8 @@ class BucklingLengths:
                      ** 0.5 for i in range(len(fine))) or 1.0
             Phi[:, m] = p / pk
 
-        shares = [_buckle_shares(Phi[:, m], subel, fine, len(bardata))
+        prep = _buckle_prep(subel, fine)
+        shares = [_buckle_shares(Phi[:, m], subel, fine, len(bardata), prep)
                   for m in range(nm)]        # (about local z, about local y)
 
         doc.openTransaction("DynFrame: buckling lengths")

@@ -72,6 +72,30 @@ macOS/Linux).
   edge. Members use a **stable orientation frame**, so I-beams / angles /
   channels no longer roll or flip randomly. Each member stores its
   *skeleton* (centre-line), profile and twist, so later edits stay robust.
+- **Materials** — 87 materials in 10 groups: structural steels (S235…S690QL,
+  weathering, galvanised, rebar, strand), stainless (1.4301/1.4401/1.4404,
+  lean and standard duplex, ferritic), cast and wrought iron, aluminium
+  (6060/6061/6082/5083/5754/7075/2024), other metals (copper, brass, bronze,
+  titanium, magnesium, zinc, lead, nickel alloy), concrete C20/25…C50/60 plus
+  plain and lightweight, masonry, timber and panels (C16…D40, GL24h…GL32h,
+  LVL, CLT, plywood, OSB), plastics (PLA, PETG, ABS, ASA, nylon, acrylic,
+  PC, PET, HDPE, LDPE, PP, uPVC, PTFE, POM, PEEK, TPU, glass-filled nylon)
+  and composites/glass. Each carries E, ν, strength, density and thermal
+  expansion; **G is derived from E and ν, never typed**, and **density is
+  entered in kg/m³** and converted in one place.
+  - *What `strength` means follows the material*: yield for steel, 0.2 %
+    proof for stainless and aluminium, f_ck for concrete, f_k for masonry,
+    f_m,k for timber, tensile yield for plastics, characteristic bending for
+    glass. The dedicated EC2 / EC5 / EC6 / EC9 commands do each material
+    properly; the frame solver uses E, G and ρ, which mean the same thing
+    for all of them.
+  - *Plastics and composites vary widely* with grade, temperature, moisture
+    and — for anything printed — print direction and infill. Those rows are a
+    starting point for a prototype, not design values, and a printed part is
+    not isotropic.
+  - *Air and other fluids are not here*: a fluid has no shear modulus or
+    yield. They live in the CFD fluid library with the viscosity they are
+    needed for.
 - **Change Profile** — swap the profile/twist of selected members in place.
 - **Lengthen / Shorten** — extend (+) or shorten (-) members at each end.
 - **Trim / Notch (to members)** — cut the first selected member against the

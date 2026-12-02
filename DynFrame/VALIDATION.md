@@ -219,6 +219,16 @@ the length and the cost becomes near-linear:
   Rotate, Offset A, Offset B, Align* in that order, that the cascade works
   both ways (picking CHS 88.9x4.0 walks all four combos back to it), that
   the zoom row reaches the 3D view, and that the enabling rules hold.
+- **Materials** — every one of the 87 densities is converted back to kg/m³
+  and required to be physical (370–11340 across the table), every E, G and
+  strength positive, every ν below 0.5, and G checked against E/2(1+ν) —
+  E/16 for timber, which gives C24 688 MPa against EN 338's 690, and E/2.4
+  for concrete. Mass per metre is checked against hand figures: SHS 100x100x6
+  comes out 17.71 kg/m on 2256 mm² (100²−88², by hand) and a 300×300 C30/37
+  column 225.0 kg/m (0.09 m² × 2500). **This caught a real bug**: the three
+  concretes carried 2.5e-9 kg/mm³ where steel carried 7.85e-6, so every
+  concrete member was a thousand times too light — no self weight and no
+  seismic mass. Densities are now written in kg/m³ and converted once.
 - **Equivalence is tested, not assumed**: the same model through both routes
   agrees to 9.4e-12 on frequencies and 1e-5 on mode shapes, with supported
   DOFs exactly zero in both. Banded buckling matches dense to 1.1e-12.

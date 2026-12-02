@@ -4906,4 +4906,107 @@ print("  all %d categories have a section pictogram and every part of it "
 # needs a Qt stand-in far too permissive to let loose in this file
 print("insert frame OK")
 
+# =====================================================================
+# Material library: units, derived moduli, and the density regression
+# =====================================================================
+print("\n== Material library ==")
+print("  %d materials in %d categories: %s"
+      % (len(C.MATERIAL_DB), len(C.MATERIAL_CATEGORIES),
+         ", ".join(C.MATERIAL_CATEGORIES)))
+_bycat = C.materials_by_category()
+assert sum(len(v) for v in _bycat.values()) == len(C.MATERIAL_DB)
+assert set(_bycat.keys()) == set(C.MATERIAL_CATEGORIES)
+assert all(v for v in _bycat.values())
+assert set(C.MATERIALS.keys()) == set(C.MATERIAL_DB.keys())
+assert C.DEFAULT_MAT in C.MATERIALS
+# _material is monkeypatched earlier in this file, so test the real one
+import dynframe_commands as _CM
+assert _CM.MATERIALS.get("no such material", _CM.MATERIALS[_CM.DEFAULT_MAT]) \
+    == _CM.MATERIALS[_CM.DEFAULT_MAT]
+
+# ---- the bug this table is shaped to prevent ----
+# Density is stored in kg/mm3; the three concretes used to carry 2.5e-9 where
+# steel carried 7.85e-6, i.e. 2.5 kg/m3 instead of 2500 - a thousand times too
+# light, so a concrete frame had no self weight and no seismic mass worth the
+# name. Converting back to kg/m3 and demanding a physical number catches that
+# class of error for every row, present and future.
+for _nm, (_E, _G, _f, _rho) in C.MATERIALS.items():
+    _kgm3 = _rho * 1e9
+    assert 300.0 <= _kgm3 <= 12000.0, (_nm, _kgm3)
+    assert _E > 0.0 and _G > 0.0 and _f > 0.0, (_nm, _E, _G, _f)
+    _info = C.MATERIAL_INFO[_nm]
+    assert abs(_info["rho"] - _kgm3) < 1e-6, (_nm, _info["rho"], _kgm3)
+    assert 0.0 <= _info["nu"] < 0.5, (_nm, _info["nu"])
+print("  every density converts back to a physical kg/m3 (%.0f..%.0f across "
+      "the table), every E, G and strength positive, every nu below 0.5"
+      % (min(v[3] * 1e9 for v in C.MATERIALS.values()),
+         max(v[3] * 1e9 for v in C.MATERIALS.values())))
+
+# ---- mass per metre, which is where a density error would show ----
+# A rolled I-section is modelled with sharp corners (see the section-DB check
+# above: IPE 300 comes out 5188 mm2 against the catalogue's 5381), so its mass
+# per metre is light by the four root fillets - about 3.6 %. The density is
+# right; the AREA is idealised. Both numbers are printed so neither hides.
+_ipe = C._section_db("IPE 300")
+_mass = _ipe["A"] * C.MATERIALS["Steel S355"][3] * 1e3      # kg per metre
+assert abs(_mass - _ipe["A"] * 7.85e-6 * 1e3) < 1e-9
+print("  IPE 300 in S355: %.2f kg/m from the sharp-corner area; the "
+      "catalogue says 42.2, the %.1f %% difference being the root fillets "
+      "the profile builder leaves out, NOT the density"
+      % (_mass, 100.0 * (42.2 - _mass) / 42.2))
+assert abs(_mass - 40.73) < 0.1, _mass
+# a shape with no fillets to lose has to land exactly
+_shs = C._section_db("SHS 100x100x6")
+_m2 = _shs["A"] * C.MATERIALS["Steel S355"][3] * 1e3
+_a2 = 100.0 * 100.0 - 88.0 * 88.0          # sharp-cornered, by hand
+print("  SHS 100x100x6: %.2f kg/m on an area of %.0f mm2, hand-checked as "
+      "100x100 - 88x88 = %.0f" % (_m2, _shs["A"], _a2))
+assert abs(_shs["A"] - _a2) < 1.0, (_shs["A"], _a2)
+assert abs(_m2 - _a2 * 7.85e-6 * 1e3) < 0.02, _m2
+_conc = 300.0 * 300.0 * C.MATERIALS["Concrete C30/37"][3] * 1e3
+print("  300x300 C30/37 column: %.1f kg/m (0.09 m2 x 2500 = 225) - it used "
+      "to come out at 0.2" % _conc)
+assert abs(_conc - 225.0) < 0.5, _conc
+# and the self-weight line load the solver actually applies
+_w = _shs["A"] * C.MATERIALS["Steel S355"][3] * C.GRAV            # N/mm
+print("  ...and the SHS self weight the solver applies is %.4f N/mm "
+      "(%.2f kg/m x 9.81 = %.4f)" % (_w, _m2, _m2 * 9.81 / 1000.0))
+assert abs(_w - _m2 * 9.81 / 1000.0) < 1e-6, _w
+
+# ---- G is derived, never typed ----
+for _nm, _row in C.MATERIAL_DB.items():
+    _E, _nu, _f, _rho, _a, _cat, _note = _row
+    _want = _E / 16.0 if _cat == "Timber & panels" else _E / (2.0 * (1.0 + _nu))
+    assert abs(C.MATERIALS[_nm][1] - _want) < 1e-9, (_nm, C.MATERIALS[_nm][1])
+assert abs(C.MATERIALS["Timber C24"][1] - 687.5) < 0.1      # EN 338 gives 690
+assert abs(C.MATERIALS["Concrete C30/37"][1]
+           - C.MATERIAL_DB["Concrete C30/37"][0] / 2.4) < 1e-9
+print("  G is derived from E and nu everywhere (C24 -> %.0f MPa against "
+      "EN 338's 690; concrete -> E/2.4 for nu = 0.2)"
+      % C.MATERIALS["Timber C24"][1])
+
+# ---- the rows that were already there keep their values ----
+for _nm, _want in (("Steel S235", (210000.0, 80769.23, 235.0, 7.85e-6)),
+                   ("Steel S275", (210000.0, 80769.23, 275.0, 7.85e-6)),
+                   ("Steel S355", (210000.0, 80769.23, 355.0, 7.85e-6)),
+                   ("Stainless 304", (193000.0, 74230.8, 215.0, 7.90e-6)),
+                   ("Aluminium 6061-T6", (70000.0, 26315.8, 240.0, 2.70e-6)),
+                   ("Concrete C25/30", (31476.0, 13115.0, 25.0, 2.50e-6))):
+    _got = C.MATERIALS[_nm]
+    for _i in range(4):
+        assert abs(_got[_i] - _want[_i]) <= abs(_want[_i]) * 2e-4, \
+            (_nm, _i, _got[_i], _want[_i])
+print("  the original six rows are unchanged in E, strength and density - "
+      "except concrete, whose density is now 2500 kg/m3 and not 2.5")
+
+# ---- air is deliberately NOT a structural material ----
+assert not any("ir (" in n or n == "Air" for n in C.MATERIALS), \
+    [n for n in C.MATERIALS if "Air" in n]
+import dynframe_cfd_materials as _CFDM
+assert any(f["key"] == "air" for f in _CFDM.FLUIDS)
+print("  air and the other fluids stay in the CFD fluid library, with the "
+      "viscosity they are actually needed for - a fluid has no shear modulus "
+      "or yield and would make nonsense of a frame")
+print("materials OK")
+
 print("\nALL RUNTIME CHECKS PASSED")

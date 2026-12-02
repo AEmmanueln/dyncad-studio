@@ -1176,7 +1176,14 @@ def _insert_frame_classes():
                     self.cat.addItem(c)
                 else:
                     self.cat.addItem(ic, c)
-            self.mat.addItems(sorted(MATERIALS.keys()))
+            _by = materials_by_category()
+            for _c in MATERIAL_CATEGORIES:
+                if self.mat.count():
+                    try:
+                        self.mat.insertSeparator(self.mat.count())
+                    except Exception:
+                        pass
+                self.mat.addItems(_by.get(_c, []))
             self.mat.setCurrentText(DEFAULT_MAT)
             self.app.addItems(list(APPEARANCE.keys()))
             self.cat.currentIndexChanged.connect(self._cat_changed)
@@ -4768,20 +4775,272 @@ def _ec3_torsion(T_Ed, It, tw, tf, Az, fy, gM0=1.0):
 
 
 # ── materials (name -> E, G, Fy, density) in N/mm^2 and kg/mm^3 ──────
-MATERIALS = {
-    "Steel S235": (210000.0, 80769.0, 235.0, 7.85e-6),
-    "Steel S275": (210000.0, 80769.0, 275.0, 7.85e-6),
-    "Steel S355": (210000.0, 80769.0, 355.0, 7.85e-6),
-    "Stainless 304": (193000.0, 74000.0, 215.0, 7.90e-6),
-    "Aluminium 6061-T6": (70000.0, 26000.0, 240.0, 2.70e-6),
-    # concrete: E_cm per EN 1992-1-1, nu = 0.2 (G = E/2.4), rho ~ 2500 kg/m^3.
-    # the "Fy" slot carries fck (for a rough elastic stress check); proper RC
-    # design is the EC2 plate-reinforcement command.
-    "Concrete C25/30": (31476.0, 13115.0, 25.0, 2.5e-9),
-    "Concrete C30/37": (32837.0, 13682.0, 30.0, 2.5e-9),
-    "Concrete C35/45": (34077.0, 14199.0, 35.0, 2.5e-9),
+# Structural material library.
+#
+# One master table, in the units an engineer reads off a data sheet:
+#   E     Young's modulus                     [MPa = N/mm2]
+#   nu    Poisson's ratio                     [-]      (G is derived, never typed)
+#   f     the strength the checks compare against [MPa] - see below
+#   rho   density                             [kg/m3]  (converted once, below)
+#   a     coefficient of thermal expansion    [1e-6/K]
+#
+# Density is entered in kg/m3 ON PURPOSE. The solver wants kg/mm3, which is
+# 1e-9 of that, and a table written straight in kg/mm3 is a table of numbers
+# nobody can eyeball: the three concretes used to carry 2.5e-9 where steel
+# carried 7.85e-6, making every concrete member a THOUSAND times too light -
+# no self weight to speak of and a seismic mass that was not there. Writing
+# 2500 next to 7850 makes that impossible to miss, and the conversion happens
+# in exactly one place.
+#
+# What `f` means depends on the material, because that is what the codes do:
+#   steel        yield strength fy                      (EN 1993)
+#   stainless    0.2 % proof strength f0.2              (EN 1993-1-4)
+#   aluminium    0.2 % proof strength fo                (EN 1999)
+#   cast iron    tensile strength (brittle - no yield)
+#   concrete     characteristic cylinder strength fck   (EN 1992)
+#   masonry      characteristic compressive strength fk (EN 1996)
+#   timber       characteristic bending strength fm,k   (EN 338 / EN 14080)
+#   plastics     tensile strength at yield
+#   glass        characteristic bending strength
+# so a steel utilisation and a concrete one are not the same quantity. The
+# dedicated EC2 / EC5 / EC6 / EC9 commands do each material properly; the
+# frame solver uses E, G and rho, which are the same idea for all of them.
+#
+# Timber G is E/16, per EN 338 (C24: 11000/16 = 688 against the standard's
+# 690). Concrete G is E/2.4, i.e. nu = 0.2.
+#
+# A WARNING worth repeating: plastic and composite figures move a long way
+# with grade, temperature, moisture and - for anything 3D printed - print
+# direction and infill. A printed part is not isotropic and its layer bond is
+# the weak direction. Treat those rows as a starting point for a prototype,
+# not as design values.
+#
+# Air and other fluids are NOT here: a fluid has no shear modulus or yield and
+# would make nonsense of a frame. They live in the CFD fluid library
+# (dynframe_cfd_materials.FLUIDS), with viscosity, which is what they are
+# needed for. Building-physics layers (conductivity, vapour resistance) are in
+# THERMAL_MATERIALS further down.
+MATERIAL_DB = {
+    # ---- structural steel: EN 10025-2 / -6, EN 10210 ----
+    "Steel S235":            (210000, 0.30, 235.0, 7850, 12.0, "Steel", ""),
+    "Steel S275":            (210000, 0.30, 275.0, 7850, 12.0, "Steel", ""),
+    "Steel S355":            (210000, 0.30, 355.0, 7850, 12.0, "Steel", ""),
+    "Steel S420":            (210000, 0.30, 420.0, 7850, 12.0, "Steel", ""),
+    "Steel S460":            (210000, 0.30, 460.0, 7850, 12.0, "Steel", ""),
+    "Steel S690QL":          (210000, 0.30, 690.0, 7850, 12.0, "Steel",
+                              "Quenched and tempered; EN 1993-1-12 applies"),
+    "Steel S355J2W (weathering)": (210000, 0.30, 355.0, 7850, 12.0, "Steel",
+                                   "Corten-type; forms its own patina"),
+    "Mild steel (generic)":  (210000, 0.30, 250.0, 7850, 12.0, "Steel",
+                              "Unspecified mild steel - use a graded row for "
+                              "design"),
+    "Galvanised steel S275": (210000, 0.30, 275.0, 7850, 12.0, "Steel",
+                              "Hot-dip zinc coating: protection only, the "
+                              "steel properties are unchanged"),
+    "Reinforcement B500B":   (200000, 0.30, 500.0, 7850, 10.0, "Steel",
+                              "EN 1992-1-1 takes Es = 200 GPa for rebar"),
+    "Prestressing Y1860S7":  (195000, 0.30, 1600.0, 7850, 10.0, "Steel",
+                              "f is fp0,1k; Ep = 195 GPa for strand"),
+    # ---- stainless: EN 1993-1-4 (annealed, 0.2 % proof) ----
+    "Stainless 304":         (193000, 0.30, 215.0, 7900, 16.0,
+                              "Stainless steel",
+                              "Kept at the long-standing E = 193 GPa; "
+                              "EN 1993-1-4 uses 200 GPa (see 1.4301)"),
+    "Stainless 1.4301 (304)": (200000, 0.30, 230.0, 7900, 16.0,
+                               "Stainless steel", "Austenitic"),
+    "Stainless 1.4401 (316)": (200000, 0.30, 240.0, 8000, 16.0,
+                               "Stainless steel", "Austenitic, Mo-bearing"),
+    "Stainless 1.4404 (316L)": (200000, 0.30, 220.0, 8000, 16.0,
+                                "Stainless steel", "Low carbon"),
+    "Stainless 1.4162 (LDX 2101)": (200000, 0.30, 480.0, 7700, 13.0,
+                                    "Stainless steel", "Lean duplex"),
+    "Stainless 1.4462 (2205)": (200000, 0.30, 500.0, 7800, 13.0,
+                                "Stainless steel", "Duplex"),
+    "Stainless 1.4016 (430)": (220000, 0.30, 260.0, 7700, 10.0,
+                               "Stainless steel", "Ferritic"),
+    # ---- cast and wrought iron ----
+    "Grey cast iron EN-GJL-250": (110000, 0.26, 250.0, 7200, 10.5,
+                                  "Cast & wrought iron",
+                                  "Brittle: f is TENSILE strength, and the "
+                                  "compressive strength is several times it"),
+    "Ductile iron EN-GJS-500-7": (169000, 0.275, 320.0, 7100, 11.5,
+                                  "Cast & wrought iron", "Spheroidal graphite"),
+    "Wrought iron":          (190000, 0.30, 210.0, 7700, 12.0,
+                              "Cast & wrought iron",
+                              "Historic material - verify by testing before "
+                              "relying on any figure here"),
+    # ---- aluminium: EN 1999 (0.2 % proof fo) ----
+    "Aluminium 6061-T6":     (70000, 0.33, 240.0, 2700, 23.0, "Aluminium", ""),
+    "Aluminium 6060-T6":     (70000, 0.33, 140.0, 2700, 23.0, "Aluminium", ""),
+    "Aluminium 6082-T6":     (70000, 0.33, 260.0, 2700, 23.0, "Aluminium", ""),
+    "Aluminium 5083-H111":   (70000, 0.33, 125.0, 2660, 24.0, "Aluminium",
+                              "Marine grade"),
+    "Aluminium 5754-H22":    (70000, 0.33, 130.0, 2660, 24.0, "Aluminium", ""),
+    "Aluminium 7075-T6":     (71700, 0.33, 500.0, 2810, 23.5, "Aluminium",
+                              "Aerospace alloy, poor weldability"),
+    "Aluminium 2024-T3":     (73100, 0.33, 345.0, 2780, 23.0, "Aluminium", ""),
+    # ---- other metals ----
+    "Copper (annealed)":     (117000, 0.34, 70.0, 8960, 17.0, "Other metals", ""),
+    "Brass CuZn37":          (100000, 0.33, 200.0, 8440, 20.0, "Other metals", ""),
+    "Bronze CuSn8":          (110000, 0.34, 150.0, 8800, 18.0, "Other metals", ""),
+    "Titanium Ti-6Al-4V":    (114000, 0.34, 880.0, 4430, 8.6, "Other metals", ""),
+    "Titanium (grade 2)":    (105000, 0.34, 275.0, 4510, 8.6, "Other metals", ""),
+    "Magnesium AZ31B":       (45000, 0.35, 200.0, 1770, 26.0, "Other metals", ""),
+    "Zinc":                  (90000, 0.25, 100.0, 7140, 30.0, "Other metals", ""),
+    "Lead":                  (16000, 0.44, 8.0, 11340, 29.0, "Other metals",
+                              "Creeps badly under sustained load"),
+    "Nickel alloy 625":      (207000, 0.31, 415.0, 8440, 12.8, "Other metals", ""),
+    # ---- concrete: EN 1992-1-1 Table 3.1 (Ecm), nu = 0.2, reinforced 2500 ----
+    "Concrete C20/25":       (30000, 0.20, 20.0, 2500, 10.0, "Concrete", ""),
+    "Concrete C25/30":       (31476, 0.20, 25.0, 2500, 10.0, "Concrete", ""),
+    "Concrete C30/37":       (32837, 0.20, 30.0, 2500, 10.0, "Concrete", ""),
+    "Concrete C35/45":       (34077, 0.20, 35.0, 2500, 10.0, "Concrete", ""),
+    "Concrete C40/50":       (35220, 0.20, 40.0, 2500, 10.0, "Concrete", ""),
+    "Concrete C45/55":       (36283, 0.20, 45.0, 2500, 10.0, "Concrete", ""),
+    "Concrete C50/60":       (37278, 0.20, 50.0, 2500, 10.0, "Concrete", ""),
+    "Concrete C12/15 (plain)": (27000, 0.20, 12.0, 2400, 10.0, "Concrete",
+                                "Unreinforced: 2400 kg/m3, no bar"),
+    "Lightweight concrete LC25/28": (19000, 0.20, 25.0, 1800, 8.0, "Concrete",
+                                     "Density class 1.8"),
+    # ---- masonry: EN 1996, E ~ 1000 fk ----
+    "Clay brick masonry fk=6":  (6000, 0.25, 6.0, 1900, 6.0, "Masonry", ""),
+    "Clay brick masonry fk=10": (10000, 0.25, 10.0, 2000, 6.0, "Masonry", ""),
+    "Concrete block fk=5":      (5000, 0.25, 5.0, 2000, 8.0, "Masonry", ""),
+    "AAC block fk=3":           (2250, 0.25, 3.0, 600, 8.0, "Masonry",
+                                 "Autoclaved aerated"),
+    # ---- timber and panels: EN 338 / EN 14080, G = E/16 ----
+    "Timber C16":            (8000, 0.00, 16.0, 370, 5.0, "Timber & panels",
+                              "Softwood, EN 338"),
+    "Timber C24":            (11000, 0.00, 24.0, 420, 5.0, "Timber & panels",
+                              "Softwood, EN 338"),
+    "Timber C30":            (12000, 0.00, 30.0, 460, 5.0, "Timber & panels",
+                              "Softwood, EN 338"),
+    "Timber D30 (hardwood)": (10000, 0.00, 30.0, 640, 5.0, "Timber & panels",
+                              "Hardwood, EN 338"),
+    "Timber D40 (hardwood)": (13000, 0.00, 40.0, 700, 5.0, "Timber & panels",
+                              "Hardwood, EN 338"),
+    "Glulam GL24h":          (11500, 0.00, 24.0, 420, 5.0, "Timber & panels",
+                              "EN 14080"),
+    "Glulam GL28h":          (12600, 0.00, 28.0, 460, 5.0, "Timber & panels",
+                              "EN 14080"),
+    "Glulam GL32h":          (14200, 0.00, 32.0, 490, 5.0, "Timber & panels",
+                              "EN 14080"),
+    "LVL (Kerto-S type)":    (13800, 0.00, 44.0, 510, 5.0, "Timber & panels",
+                              "Along the grain"),
+    "CLT (C24 lamellae)":    (11000, 0.00, 24.0, 470, 5.0, "Timber & panels",
+                              "Strongly orthotropic - a beam element cannot "
+                              "represent the cross layers"),
+    "Plywood (structural)":  (8000, 0.00, 20.0, 600, 5.0, "Timber & panels", ""),
+    "OSB/3":                 (3800, 0.00, 18.0, 600, 5.0, "Timber & panels", ""),
+    # ---- plastics: GRADE-DEPENDENT, see the warning above ----
+    "PLA":                   (3500, 0.36, 50.0, 1240, 70.0, "Plastic",
+                              "3D printing: weakest across layers, and it "
+                              "softens around 60 C"),
+    "PETG":                  (2100, 0.38, 50.0, 1270, 70.0, "Plastic",
+                              "3D printing: tougher and less brittle than PLA"),
+    "ABS":                   (2200, 0.35, 40.0, 1040, 90.0, "Plastic",
+                              "3D printing: warps, but holds heat better"),
+    "ASA":                   (2200, 0.35, 42.0, 1070, 85.0, "Plastic",
+                              "ABS-like, UV stable - outdoor parts"),
+    "Nylon PA6 (dry)":       (2000, 0.39, 70.0, 1140, 80.0, "Plastic",
+                              "Absorbs moisture: E and strength fall sharply "
+                              "when conditioned"),
+    "Nylon PA12 (SLS)":      (1700, 0.39, 48.0, 1010, 90.0, "Plastic", ""),
+    "Acrylic PMMA":          (3200, 0.37, 70.0, 1180, 70.0, "Plastic",
+                              "Brittle, notch sensitive"),
+    "Polycarbonate PC":      (2400, 0.37, 62.0, 1200, 65.0, "Plastic",
+                              "Tough and impact resistant"),
+    "PET":                   (2800, 0.38, 55.0, 1380, 70.0, "Plastic", ""),
+    "HDPE":                  (1000, 0.42, 26.0, 960, 120.0, "Plastic",
+                              "Creeps under sustained load"),
+    "LDPE":                  (250, 0.42, 10.0, 920, 200.0, "Plastic", ""),
+    "Polypropylene PP":      (1500, 0.42, 33.0, 905, 100.0, "Plastic", ""),
+    "PVC (rigid uPVC)":      (3000, 0.38, 50.0, 1400, 70.0, "Plastic", ""),
+    "PTFE":                  (500, 0.46, 23.0, 2200, 130.0, "Plastic",
+                              "Very low friction, cold-flows"),
+    "POM (acetal)":          (2800, 0.35, 65.0, 1410, 110.0, "Plastic",
+                              "Good for gears and bearings"),
+    "PEEK":                  (3700, 0.38, 97.0, 1300, 47.0, "Plastic",
+                              "High temperature engineering polymer"),
+    "TPU 95A":               (70, 0.48, 8.0, 1200, 150.0, "Plastic",
+                              "Elastomer: large-strain behaviour is not linear "
+                              "elastic, so a frame solve is indicative only"),
+    "Nylon + 30 % glass":    (6500, 0.35, 110.0, 1360, 30.0, "Plastic", ""),
+    # ---- composites and glass ----
+    "CFRP (UD, along fibre)": (135000, 0.30, 1500.0, 1600, 0.0,
+                               "Composite & glass",
+                               "Only along the fibre: across it E is about a "
+                               "tenth of this. An isotropic beam element "
+                               "cannot represent that - use it for a first "
+                               "sizing of an axially loaded member only"),
+    "CFRP (quasi-isotropic)": (50000, 0.31, 450.0, 1550, 2.0,
+                               "Composite & glass", ""),
+    "GFRP (UD, along fibre)": (40000, 0.28, 800.0, 1900, 7.0,
+                               "Composite & glass", "Along the fibre only"),
+    "GFRP pultruded profile": (23000, 0.28, 240.0, 1850, 8.0,
+                               "Composite & glass",
+                               "Typical pultruded structural profile"),
+    "Glass (annealed float)": (70000, 0.23, 45.0, 2500, 9.0,
+                               "Composite & glass",
+                               "f is characteristic BENDING strength; glass "
+                               "fails brittlely from surface flaws"),
+    "Glass (toughened)":     (70000, 0.23, 120.0, 2500, 9.0,
+                              "Composite & glass", ""),
+    "Rubber (EPDM)":         (5, 0.49, 7.0, 1100, 160.0, "Composite & glass",
+                              "Near incompressible and far from linear - for "
+                              "bearing pads use a dedicated model"),
 }
+
+# The solver's view: name -> (E, G, f, rho in kg/mm3). Derived, never typed:
+# G comes from E and nu (E/2.4 for concrete's nu = 0.2 and E/16 for timber,
+# which is what EN 338 gives), and the density conversion happens here once.
+MATERIALS = {}
+MATERIAL_INFO = {}
+
+
+def _build_materials():
+    for nm, (E, nu, f, rho, a, cat, note) in MATERIAL_DB.items():
+        if cat == "Timber & panels":
+            G = E / 16.0                     # EN 338 G0,mean
+        else:
+            G = E / (2.0 * (1.0 + nu))
+        MATERIALS[nm] = (float(E), float(G), float(f), float(rho) * 1e-9)
+        MATERIAL_INFO[nm] = {"E": float(E), "G": float(G), "nu": float(nu),
+                             "f": float(f), "rho": float(rho),
+                             "alpha": float(a) * 1e-6, "category": cat,
+                             "note": note}
+
+
+_build_materials()
 DEFAULT_MAT = "Steel S235"
+MATERIAL_CATEGORIES = []
+for _nm in MATERIAL_DB:
+    _c = MATERIAL_DB[_nm][5]
+    if _c not in MATERIAL_CATEGORIES:
+        MATERIAL_CATEGORIES.append(_c)
+
+
+def material_list():
+    """Every material name, grouped by category in table order.
+
+    87 names sorted alphabetically is a wall to read; grouped, the steels sit
+    together and the plastics sit together, which is how anyone actually
+    looks for one. MATERIALS is already built in table order, so the plain
+    list() of its keys is grouped too - this is here for callers that would
+    otherwise reach for sorted()."""
+    out = []
+    by = materials_by_category()
+    for c in MATERIAL_CATEGORIES:
+        out.extend(by.get(c, []))
+    return out
+
+
+def materials_by_category():
+    """{category: [names]}, in table order - for a grouped material picker."""
+    out = {}
+    for nm, row in MATERIAL_DB.items():
+        out.setdefault(row[5], []).append(nm)
+    return out
 
 
 def _material(name):
@@ -5914,8 +6173,10 @@ class EditTables:
         info("Created 'Nodes' and 'Bars' spreadsheets with an example portal.\n\n"
              "Edit them (node coordinates; bar NodeI/NodeJ/Section/Material), then "
              "run 'Build from Tables'.\n\nSections must be names from the library "
-             "(e.g. IPE 200, HEB 160, SHS 80x80x5). Materials: %s."
-             % ", ".join(MATERIALS.keys()))
+             "(e.g. IPE 200, HEB 160, SHS 80x80x5). Materials: any of the "
+             "%d names in the library - %s - e.g. %s."
+             % (len(MATERIALS), ", ".join(MATERIAL_CATEGORIES),
+                ", ".join(list(MATERIALS.keys())[:3])))
 
 
 class BuildFromTables:

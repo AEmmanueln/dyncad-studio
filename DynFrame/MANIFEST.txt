@@ -1,4 +1,5 @@
 CFD_with_OpenFOAM.md
+INSTALL.md
 Init.py
 InitGui.py
 LICENSE
@@ -115,4 +116,6 @@ icons/warping.svg
 icons/weld.svg
 icons/wind.svg
 tools/cfdof_setup.py
+tools/install_portable.py
+tools/pack_portable.py
 update_dynframe.py

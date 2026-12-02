@@ -81,4 +81,31 @@ _orphan=[c for (c,_k) in _regs if c not in _gui]
 assert not _orphan, "registered but in no toolbar/menu: %s"%_orphan
 print("integrity: %d commands, %d icons, all classed / iconed / reachable"
       %(len(_regs), len(_icons)))
+# ---- the updater ships exactly what the repository tracks ----
+# MANIFEST.txt is the list update_dynframe.py downloads. Regenerating it
+# before staging new files silently omits them, so a fresh install is
+# missing code while every other check still passes. Catch that here.
+import subprocess
+_man = os.path.join(DF, "MANIFEST.txt")
+if os.path.isfile(_man):
+    _listed = sorted(l.strip() for l in open(_man, encoding="utf-8")
+                     if l.strip())
+    _g = subprocess.run(["git", "ls-files", "DynFrame"],
+                        cwd=os.path.dirname(DF), capture_output=True,
+                        text=True)
+    if _g.returncode == 0 and _g.stdout.strip():
+        _tracked = sorted(
+            l[len("DynFrame/"):] for l in _g.stdout.split("\n")
+            if l.startswith("DynFrame/")
+            and not l.startswith("DynFrame/tests/")
+            and l not in ("DynFrame/MANIFEST.txt", "DynFrame/.gitignore"))
+        _missing = [f for f in _tracked if f not in _listed]
+        _extra = [f for f in _listed if f not in _tracked]
+        assert not _missing, ("MANIFEST.txt is missing tracked file(s) - the "
+                              "updater would ship an incomplete install: %s"
+                              % _missing)
+        assert not _extra, ("MANIFEST.txt lists file(s) that are not tracked "
+                            "- the updater would 404 on them: %s" % _extra)
+        print("manifest: %d files, matches git exactly" % len(_listed))
+
 print("PASS: InitGui registers and initializes under FreeCAD-style exec")

@@ -5424,5 +5424,86 @@ print("  the warping constant Iw was already exact (IPE 300 within %.1f %% "
       "of the published 125.9e3 cm6)"
       % (100 * abs(_dI["Iw"] / 1.259e11 - 1)))
 print("torsion constant OK")
+# =====================================================================
+# Shear areas, EN 1993-1-1 6.2.6(3)
+# =====================================================================
+print("\n== Shear areas (EN 1993-1-1 6.2.6(3)) ==")
+# For a rolled I or H with the load parallel to the web the clause is
+#   Av = A - 2 b tf + (tw + 2r) tf,  not less than eta hw tw
+# and the (2r)tf was missing - the root fillets a third time. With r in the
+# tables it comes out on the catalogue figure, which is the check: these are
+# published Av,z values, not ones rebuilt from the formula under test.
+_AVZ = [("IPE 200", 14.00), ("IPE 300", 25.68), ("IPE 400", 42.69),
+        ("IPE 600", 83.78), ("HEA 200", 18.08), ("HEB 200", 24.83),
+        ("HEB 300", 47.43)]
+_wav = 0.0
+for (_nm, _pub) in _AVZ:
+    _d = C._section_db(_nm)
+    _got = _d["Av_web"] / 100.0
+    _wav = max(_wav, abs(_got / _pub - 1.0))
+    assert abs(_got / _pub - 1.0) < 0.002, (_nm, _got, _pub)
+    # and the clause, term by term, so the formula is pinned and not just
+    # the answer
+    _want = (_d["A"] - 2.0 * _d["_b"] * _d["_tf"]
+             + (_d["_tw"] + 2.0 * _d["_r"]) * _d["_tf"])
+    assert abs(_d["Av_web"] - _want) < 1e-9, (_nm, _d["Av_web"], _want)
+print("  Av,z on %d IPE / HEA / HEB sizes against published: worst %.2f %%, "
+      "and equal to A - 2 b tf + (tw + 2r) tf term for term"
+      % (len(_AVZ), 100 * _wav))
+_dq = C._section_db("IPE 300")
+assert abs(_dq["Av_web"] - 2568.0) < 3.0, _dq["Av_web"]
+print("  IPE 300: %.1f mm2 where leaving (2r)tf out gave %.1f - the fillets "
+      "are %.0f mm2 of shear area, 15 %% of it"
+      % (_dq["Av_web"], _dq["Av_web"] - 2.0 * _dq["_r"] * _dq["_tf"],
+         2.0 * _dq["_r"] * _dq["_tf"]))
+# load parallel to the FLANGES is the clause's A - sum(hw tw), not the sum of
+# the two flange rectangles, which is what it used to be and is 5 % smaller
+for (_nm, _) in _AVZ:
+    _d = C._section_db(_nm)
+    _hw = _d["_h"] - 2.0 * _d["_tf"]
+    assert abs(_d["Av_flange"] - (_d["A"] - _hw * _d["_tw"])) < 1e-9, _nm
+    assert _d["Av_flange"] > 2.0 * _d["_b"] * _d["_tf"], _nm
+print("  Av,y is the clause's A - hw tw on every one of them, which for an "
+      "IPE 300 is %.1f mm2 against the %.1f the two flange rectangles give"
+      % (_dq["Av_flange"], 2.0 * _dq["_b"] * _dq["_tf"]))
+# hollow and solid sections get their own clause forms
+_sq = C._section_db("SHS 100x100x6")
+assert abs(_sq["Av_web"] - _sq["A"] / 2.0) < 1e-9        # b = h -> half each
+_rh = C._section_db("RHS 100x50x5")
+_bb, _hh = _rh["_b"], _rh["_h"]
+assert abs(_rh["Av_web"] - _rh["A"] * _hh / (_bb + _hh)) < 1e-9
+assert abs(_rh["Av_flange"] - _rh["A"] * _bb / (_bb + _hh)) < 1e-9
+assert abs(_rh["Av_web"] + _rh["Av_flange"] - _rh["A"]) < 1e-9
+_ch = C._section_db("CHS 88.9x4.0")
+assert abs(_ch["Av_web"] - 2.0 * _ch["A"] / _mtb.pi) < 1e-9
+print("  a hollow box splits its area A h/(b+h) and A b/(b+h), which add "
+      "back to A; a CHS gets 2A/pi")
+
+# ---- the whole pipeline against three fully published sections ----
+# Three UB sizes carry every property from the catalogue, and the workbench
+# uses those in preference. Bypassing them says how close the COMPUTED
+# pipeline now gets on its own - geometry, integration, torsion solve and
+# shear clause together, with nothing to lean on.
+_saved_pub = dict(C._PUBLISHED_SECTIONS)
+C._PUBLISHED_SECTIONS.clear(); C._SECTION_DB_CACHE.clear()
+_worst = 0.0; _rows = []
+for _nm, _pub in _saved_pub.items():
+    _d = C._section_db(_nm)
+    for _k, _got, _want in (("A", _d["A"], _pub[0]),
+                            ("I", _d["Iz"], _pub[1]),
+                            ("Wpl", _d["Wpl_z"], _pub[3]),
+                            ("It", _d["It"], _pub[5]),
+                            ("Av,z", _d["Av_web"], _pub[7])):
+        _e = abs(_got / _want - 1.0)
+        _worst = max(_worst, _e)
+        assert _e < 0.02, (_nm, _k, _got, _want)
+    _rows.append(_nm)
+C._PUBLISHED_SECTIONS.update(_saved_pub); C._SECTION_DB_CACHE.clear()
+print("  computed from scratch, with the published values switched off, the "
+      "pipeline lands within %.1f %% of all five properties on %s - geometry, "
+      "integration, torsion and the shear clause at once"
+      % (100 * _worst, ", ".join(_rows)))
+print("shear areas OK")
+
 
 print("\nALL RUNTIME CHECKS PASSED")

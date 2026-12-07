@@ -5157,16 +5157,48 @@ def _section_db(name):
         for k, v in d.items():
             db["_" + k] = v
         db["hb"] = (d.get("h", 1.0) / d.get("b", 1.0)) if kind in ("I", "U") else 1.0
-        # EN 1993-1-1 6.2.6 shear areas for a rolled I/H section (root radii
-        # omitted -> conservative). Av_web carries the shear parallel to the web
-        # (accompanies major-axis bending); Av_flange the shear parallel to the
-        # flanges (minor-axis bending).
+        # EN 1993-1-1 6.2.6(3) shear areas. Av_web carries shear parallel to
+        # the web (accompanies major-axis bending); Av_flange the shear
+        # parallel to the flanges (minor-axis bending).
+        #
+        # Both were wrong for a rolled I. The web area left out the (2r)tf
+        # the clause includes - the root fillets again - and the flange area
+        # used the sum of the two flange rectangles instead of the clause's
+        # A - hw tw. With r in the tables both come out exactly: an IPE 300
+        # gives Av,z = 2568.0 mm2 and Av,y = 3402.9 against the catalogue's
+        # 25.68 and 34.03 cm2.
+        _h = d.get("h", 0.0); _b = d.get("b", 0.0)
+        _tw = d.get("tw", 0.0); _tf = d.get("tf", 0.0)
+        _r = float(d.get("r", 0.0) or 0.0)
+        _t = d.get("t", 0.0)
         if kind == "I":
-            _h = d.get("h", 0.0); _b = d.get("b", 0.0)
-            _tw = d.get("tw", 0.0); _tf = d.get("tf", 0.0)
-            db["Av_web"] = max(db["A"] - 2.0 * _b * _tf + _tw * _tf,
-                               (_h - 2.0 * _tf) * _tw)
-            db["Av_flange"] = 2.0 * _b * _tf
+            _hw = _h - 2.0 * _tf
+            db["Av_web"] = max(db["A"] - 2.0 * _b * _tf + (_tw + 2.0 * _r) * _tf,
+                               _hw * _tw)        # eta = 1.0, the safe bound
+            db["Av_flange"] = db["A"] - _hw * _tw
+        elif kind == "U":
+            # a rolled channel has ONE fillet per flange, so (tw + r) tf
+            _hw = _h - 2.0 * _tf
+            db["Av_web"] = max(db["A"] - 2.0 * _b * _tf + (_tw + _r) * _tf,
+                               _hw * _tw)
+            db["Av_flange"] = db["A"] - _hw * _tw
+        elif kind == "T":
+            db["Av_web"] = max(db["A"] - _b * _t + (_t + 2.0 * _r) * _t / 2.0,
+                               (_h - _t) * _t)
+            db["Av_flange"] = db["A"] - (_h - _t) * _t
+        elif kind == "box":
+            # a welded or hollow box carries shear in the two webs in
+            # proportion to the side it is parallel to
+            _bb = d.get("b", 1.0); _hh = d.get("h", 1.0)
+            _s = max(_bb + _hh, 1e-9)
+            db["Av_web"] = db["A"] * _hh / _s
+            db["Av_flange"] = db["A"] * _bb / _s
+        elif kind == "CHS":
+            db["Av_web"] = db["Av_flange"] = 2.0 * db["A"] / math.pi
+        elif kind == "round":
+            db["Av_web"] = db["Av_flange"] = 0.9 * db["A"]
+        elif kind == "flat":
+            db["Av_web"] = db["Av_flange"] = db["A"] * 5.0 / 6.0
     if db is not None and name in _PUBLISHED_SECTIONS:
         A, Istr, Iwk, Wpls, Wplw, It, Afl, Aweb = _PUBLISHED_SECTIONS[name]
         h = db.get("_h", db.get("hy", 1.0)); b = db.get("_b", db.get("hx", 1.0))

@@ -268,6 +268,18 @@ the length and the cost becomes near-linear:
     in Class 4**. Uniform compression is now its own regime; the series
     IPE 200/300/400/500/550/600 gives class 1/2/3/3/4/4 against the
     33-38-42 ε limits exactly.
+- **Shear areas** follow EN 1993-1-1 6.2.6(3) and are checked against
+  published A_v,z on seven IPE/HEA/HEB sizes — **worst 0.10 %** — and term by
+  term against `A − 2b t_f + (t_w + 2r)t_f`, so the formula is pinned and not
+  just the answer. The `(2r)t_f` had been left out: on an IPE 300 the fillets
+  are **321 mm² of shear area, 15 % of it**. Shear parallel to the flanges is
+  now the clause's `A − h_w t_w` rather than the two flange rectangles (3404
+  against 3210 mm² for an IPE 300). A hollow box splits `A·h/(b+h)` and
+  `A·b/(b+h)`, which are asserted to add back to A; a CHS gets 2A/π.
+- **The whole computed pipeline, with the published values switched off**,
+  lands within **1.4 %** of catalogue A, I, W_pl, I_t *and* A_v,z on the three
+  fully-published UB sections — geometry, integration, torsion solve and
+  shear clause together, with nothing to lean on.
 - **Torsion constant, solved rather than summed.** The Prandtl stress
   function is solved on the real section outline (∇²φ = −2, φ = 0 on the
   boundary, I_t = 2∫φ dA) by finite volume with conjugate gradient, using

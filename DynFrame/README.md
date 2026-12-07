@@ -129,6 +129,33 @@ was and every accelerator is untouched.
   **0.1 % of the catalogue** across IPE, HEA, HEB and UB. The same radius
   feeds **Table 5.2** (web c = h − 2t_f − 2r, the *d* catalogues print) and
   **EN 1993-1-5** effective widths.
+  - *Classification in pure compression* was wrong too: α came from the axial
+    force alone, so a uniformly compressed web read α ≈ 0.845 instead of 1 and
+    an **IPE 600 column classified Class 2 where c/t = 42.8 puts it in Class
+    4**. Uniform compression is its own regime now, and
+    IPE 200/300/400/500/550/600 gives class 1/2/3/3/4/4 against the
+    33-38-42ε limits exactly.
+- **The torsion constant is solved, not summed.** The thin-walled (1/3)Σbt³
+  runs **17–29 % low** on a rolled open section, because fillet material at
+  the web/flange junction carries torsion three separate rectangles cannot
+  see. Rather than a literature formula with a fitted junction polynomial,
+  DynFrame solves the Prandtl stress function (∇²φ = −2, φ = 0 on the
+  boundary, I_t = 2∫φ dA) by finite volume with conjugate gradient, using the
+  *real* distance to the boundary wherever it falls between grid lines.
+  Checked where the answer is exact — a circle against πd⁴/32 and an ellipse
+  against πa³b³/(a²+b²), both to **0.02 %** — it lands **within 2.2 %** of
+  published I_t across IPE, HEA and HEB, where summing rectangles was out by
+  29 %. About 0.1 s per section, cached, and it works off the outline so
+  user-defined sections get it too. Closed sections keep Bredt's 4A²t/U,
+  which is already exact for them. This feeds M_cr for lateral-torsional
+  buckling and the 6.2.7 torsion check, both of which were ~20 % conservative.
+- **Shear areas** follow EN 1993-1-1 6.2.6(3). The `(2r)t_f` term was missing
+  from the web shear area — on an IPE 300 the fillets are **321 mm² of shear
+  area, 15 % of it** — and the flange shear area used the two flange
+  rectangles instead of the clause's `A − h_w t_w`. Both are fixed, and
+  A_v,z now matches published values to **0.10 %**. Channels, tees, hollow
+  boxes, CHS, round and flat sections had no shear area at all and fell back
+  to half the gross area; they have their clause forms now.
 - **Custom Section** — add a size by its dimensions: shape (I, channel,
   angle, box, CHS, tee, flat, round), name, category/standard/family, and the
   dimensions in mm. It joins the library **permanently** — written to

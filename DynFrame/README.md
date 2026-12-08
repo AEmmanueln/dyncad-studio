@@ -43,6 +43,33 @@ that float around for springs are a minefield of unit conventions.
   curve, stress at the upper inner edge, and series/parallel stacking. Its
   character is set by h₀/t: below √2 it stiffens all the way to flat, above
   it the curve turns over and the spring snaps through.
+- **Shaft** — a stepped shaft on two bearings, solved as a beam with the
+  exact Hermitian stiffness of each step, so moments come off the element
+  end forces and satisfy equilibrium rather than being integrated.
+  Deflection, slope at each bearing, bending, torsion and von Mises at every
+  station. Reads a `ShaftInput` sheet of SEG / BEARING / FORCE / TORQUE rows.
+- **Spur Gear Pair** — involute geometry throughout: working pressure angle
+  and centre distance of a shifted pair from inv(α_w) = inv(α) +
+  2(x₁+x₂)tanα/(z₁+z₂), contact ratio from the path of contact, undercut
+  limits, tip shortening. **No form-factor table**: root thickness comes from
+  the involute and the tooth is treated as the cantilever it is, and contact
+  is the Hertz line solution at the pitch point. Where a small gear's root
+  circle falls *inside* its base circle the section is taken at the base
+  circle and the command says so — below it there is no involute, only the
+  cutter's trochoid.
+- **Disc Cam** — six motion laws, profile and pitch curve, pressure angle and
+  radius of curvature with the undercut check. A cam is chosen by its
+  *acceleration*, and the summary makes the trade visible: parabolic peaks at
+  40.5 m/s² where 4-5-6-7 peaks at 76.1, and only cycloidal and the
+  polynomials start *and* finish at zero.
+- **Bolted Connection (preload, VDI 2230)** — a preloaded bolt carries a
+  *share* of the external load, and the share is the point: Φ = δ_P/(δ_S+δ_P).
+  The member compliance is found by **integrating the pressure cone**, not
+  transcribing a closed form; the torque constants are written out as the
+  helix and the 60° flank they are.
+- **Clevis Pin (EN 1993-1-8 3.13)** — shear, bearing and bending with the
+  clause's interaction. Bending usually governs, because the clause spreads
+  the load over the plate thicknesses: M = F(b + 4c + 2a)/8.
 - **Bearing Life (ISO 281)** — L10 = (C/P)^p, p = 3 for a ball and 10/3 for
   a roller, life in hours, static safety. The **reliability factor a1 is
   derived** from the Weibull slope of 1.5 rather than looked up, and
@@ -161,6 +188,16 @@ was and every accelerator is untouched.
     you used before. *Rotate Around Selected Point* greys out while Rotate
     is 0 — with no rotation there is nothing for it to decide — and
     **OK**/**+** stay dead until something is picked.
+- **Insert End Cap** — cap plates on member ends, following the section or
+  as a rectangular plate with an overhang; separate solids, so they appear in
+  the bill of materials on their own.
+- **Corner Joint** — butt two members at a corner: the first runs through,
+  the second is **extended to reach it** and cut to its face. Not a miter —
+  one member stays whole, which is stronger and easier to make.
+- **Frame Member Info** — length, section, material, mass, end coordinates,
+  inclination, plan angle and twist for the selected members (or all), with
+  totals by section. Mass uses each member's own material, so a mixed frame
+  totals correctly.
 - **Insert Frame Members** — the quick path: select straight sketch lines or
   model edges,
   pick a profile (two-step **family → size** picker), optionally rotate it

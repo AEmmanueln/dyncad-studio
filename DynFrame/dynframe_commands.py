@@ -21901,6 +21901,476 @@ def _oring_gland(cord, sq, id_ring, groove_id, nseal=1):
     fill = Aring / (depth * width) if (depth * width) > 0 else 0.0
     return depth, width, cord * sq, stretch, fill
 
+# ── involute gear geometry ─────────────────────────────────────────
+# All of this is the involute, and the involute is exact: everything below
+# follows from inv(a) = tan(a) - a and the fact that the tooth thickness at
+# any radius is fixed once it is fixed at one. No form-factor table is used.
+def _inv(a):
+    """Involute function inv(a) = tan(a) - a, a in radians."""
+    import math
+    return math.tan(a) - a
+
+
+def _inv_inverse(v, tol=1e-14, it=60):
+    """The angle whose involute is v, by Newton. d(inv)/da = tan^2(a), which
+    is zero at a = 0, so the iteration starts away from it."""
+    import math
+    if v <= 0.0:
+        return 0.0
+    a = (3.0 * v) ** (1.0 / 3.0)          # the series inverse, as a start
+    for _ in range(it):
+        t = math.tan(a)
+        f = t - a - v
+        d = t * t
+        if d < 1e-18:
+            break
+        step = f / d
+        a -= step
+        if abs(step) < tol:
+            break
+    return a
+
+
+def _gear_pair(m, z1, z2, alpha_deg=20.0, x1=0.0, x2=0.0, ha=1.0, c=0.25):
+    """Geometry of an external spur gear pair.
+
+    Returns a dict of the diameters, the working pressure angle and centre
+    distance, the contact ratio and the undercut limits. With no profile
+    shift the working angle is the cutting angle and the centre distance is
+    m(z1+z2)/2; with shift the pair has to open up, and by exactly how much
+    follows from the involute:
+
+        inv(aw) = inv(a) + 2 (x1 + x2) tan(a)/(z1 + z2)
+
+    The contact ratio is the length of the path of contact over the base
+    pitch. Below 1 the teeth let go before the next pair takes over and the
+    drive hammers; most spur pairs are between 1.4 and 1.8."""
+    import math
+    if m <= 0 or z1 < 1 or z2 < 1:
+        return None
+    a = math.radians(alpha_deg)
+    d1 = m * z1; d2 = m * z2
+    db1 = d1 * math.cos(a); db2 = d2 * math.cos(a)
+    inv_aw = _inv(a) + 2.0 * (x1 + x2) * math.tan(a) / (z1 + z2)
+    aw = _inv_inverse(inv_aw)
+    a0 = (d1 + d2) / 2.0                        # reference centre distance
+    awd = a0 * math.cos(a) / math.cos(aw)       # working centre distance
+    y = (awd - a0) / m                          # centre distance modification
+    k = (x1 + x2) - y                           # tip shortening
+    da1 = d1 + 2.0 * m * (ha + x1 - k)
+    da2 = d2 + 2.0 * m * (ha + x2 - k)
+    df1 = d1 - 2.0 * m * (ha + c - x1)
+    df2 = d2 - 2.0 * m * (ha + c - x2)
+    pb = math.pi * m * math.cos(a)              # base pitch
+    g1 = math.sqrt(max(0.0, (da1 / 2.0) ** 2 - (db1 / 2.0) ** 2))
+    g2 = math.sqrt(max(0.0, (da2 / 2.0) ** 2 - (db2 / 2.0) ** 2))
+    gl = g1 + g2 - awd * math.sin(aw)           # path of contact
+    eps = gl / pb if pb > 0 else 0.0
+    zmin = 2.0 * ha / (math.sin(a) ** 2)        # teeth without undercut, x=0
+    xmin1 = ha - z1 * math.sin(a) ** 2 / 2.0    # shift needed to avoid it
+    xmin2 = ha - z2 * math.sin(a) ** 2 / 2.0
+    return {"d1": d1, "d2": d2, "db1": db1, "db2": db2,
+            "da1": da1, "da2": da2, "df1": df1, "df2": df2,
+            "alpha": a, "alpha_w": aw, "a0": a0, "aw": awd, "y": y, "k": k,
+            "pb": pb, "path": gl, "eps": eps, "zmin": zmin,
+            "xmin1": xmin1, "xmin2": xmin2, "u": float(z2) / float(z1)}
+
+
+def _gear_tooth_thickness(m, z, alpha, x, dy):
+    """Tooth thickness on the circle of diameter dy, by the involute.
+
+    At the reference circle the thickness is m(pi/2 + 2 x tan a). Carrying
+    it to another radius is pure involute geometry:
+        s_y = d_y ( s/d + inv(a) - inv(a_y) ),  cos(a_y) = db/d_y
+    Returns None for a radius inside the base circle, where there is no
+    involute to speak of."""
+    import math
+    d = m * z
+    db = d * math.cos(alpha)
+    if dy < db or dy <= 0:
+        return None
+    s = m * (math.pi / 2.0 + 2.0 * x * math.tan(alpha))
+    ay = math.acos(min(1.0, db / dy))
+    return dy * (s / d + _inv(alpha) - _inv(ay))
+
+
+def _gear_bending(Ft, b, m, z, alpha, x, dfill, Kf=1.6):
+    """Tooth root bending stress, from the real tooth section rather than a
+    form-factor table.
+
+    The tooth is a cantilever: the tangential force acts at the tip and the
+    section that breaks is at the root, so
+
+        sigma = Kf * 6 F h / (b s^2)
+
+    with s the tooth thickness there and h the height to the tip.
+
+    One honest limitation. On a small gear the ROOT CIRCLE falls INSIDE the
+    base circle - a 20-tooth 20-degree gear has its root at 0.875 d and its
+    base at 0.940 d - and below the base circle there is no involute at all:
+    the flank there is the trochoid the cutter leaves, which depends on the
+    cutter and not on the gear. Rather than extrapolate an involute where
+    none exists, the section is taken at the base circle in that case. The
+    tooth is thinner there than at the true root, so the stress comes out
+    HIGH, which is the safe direction to be wrong in.
+
+    Kf is the fillet stress concentration, which does depend on the cutter's
+    tip radius and is left as an input - 1.5 to 1.8 covers most cut gears.
+    Returns (stress, thickness, height, diameter used, whether it was
+    clipped to the base circle)."""
+    import math
+    d = m * z
+    db = d * math.cos(alpha)
+    dcrit = dfill
+    clipped = False
+    if dfill < db:
+        dcrit = db
+        clipped = True
+    s = _gear_tooth_thickness(m, z, alpha, x, dcrit)
+    if s is None or s <= 0:
+        return None
+    da = d + 2.0 * m * (1.0 + x)
+    h = (da - dcrit) / 2.0
+    if h <= 0 or b <= 0:
+        return None
+    return Kf * 6.0 * Ft * h / (b * s * s), s, h, dcrit, clipped
+
+
+def _gear_contact(Ft, b, d1, u, alpha_w, E1, nu1, E2, nu2):
+    """Hertzian contact pressure at the pitch point.
+
+    The two flanks there are cylinders of radius d sin(aw)/2, so this is the
+    line-contact solution and nothing more: no zone factor, no elasticity
+    factor, no table. The normal force is Ft/cos(aw) and it is shared over
+    the face width."""
+    import math
+    if b <= 0 or d1 <= 0:
+        return None
+    r1 = d1 * math.sin(alpha_w) / 2.0
+    r2 = d1 * u * math.sin(alpha_w) / 2.0
+    Fn = Ft / math.cos(alpha_w)
+    return _hertz_line(Fn / b, r1, r2, E1, nu1, E2, nu2)
+
+# ── cam motion laws and profile ────────────────────────────────────
+# A cam is chosen by its ACCELERATION, not its lift. Every law below moves
+# the follower the same distance in the same angle; what separates them is
+# what happens at the ends. Constant velocity has infinite acceleration
+# there, constant acceleration has finite acceleration but infinite jerk,
+# simple harmonic has an acceleration step, and only the cycloidal and the
+# polynomials start and finish with zero acceleration - which is why those
+# are the ones that run quietly at speed.
+_CAM_LAWS = ("Constant velocity", "Constant acceleration (parabolic)",
+             "Simple harmonic", "Cycloidal", "Polynomial 3-4-5",
+             "Polynomial 4-5-6-7")
+
+
+def _cam_motion(law, tau, h, beta):
+    """(s, v, a, j) at normalised cam angle tau in [0, 1] for a rise h over
+    cam angle beta (radians). v, a and j are per radian of cam angle, so
+    multiplying by the cam's angular velocity to its power gives time
+    derivatives."""
+    import math
+    t = min(1.0, max(0.0, float(tau)))
+    b = beta if beta > 0 else 1.0
+    if law.startswith("Constant velocity"):
+        return h * t, h / b, 0.0, 0.0
+    if law.startswith("Constant acceleration"):
+        if t <= 0.5:
+            return (2.0 * h * t * t, 4.0 * h * t / b, 4.0 * h / b ** 2, 0.0)
+        u = 1.0 - t
+        return (h * (1.0 - 2.0 * u * u), 4.0 * h * u / b,
+                -4.0 * h / b ** 2, 0.0)
+    if law.startswith("Simple harmonic"):
+        c = math.cos(math.pi * t); s_ = math.sin(math.pi * t)
+        return (h / 2.0 * (1.0 - c), math.pi * h / (2.0 * b) * s_,
+                math.pi ** 2 * h / (2.0 * b ** 2) * c,
+                -math.pi ** 3 * h / (2.0 * b ** 3) * s_)
+    if law.startswith("Cycloidal"):
+        w = 2.0 * math.pi * t
+        return (h * (t - math.sin(w) / (2.0 * math.pi)),
+                h / b * (1.0 - math.cos(w)),
+                2.0 * math.pi * h / b ** 2 * math.sin(w),
+                4.0 * math.pi ** 2 * h / b ** 3 * math.cos(w))
+    if law.startswith("Polynomial 3-4-5"):
+        return (h * (10 * t ** 3 - 15 * t ** 4 + 6 * t ** 5),
+                h / b * (30 * t ** 2 - 60 * t ** 3 + 30 * t ** 4),
+                h / b ** 2 * (60 * t - 180 * t ** 2 + 120 * t ** 3),
+                h / b ** 3 * (60 - 360 * t + 360 * t ** 2))
+    if law.startswith("Polynomial 4-5-6-7"):
+        return (h * (35 * t ** 4 - 84 * t ** 5 + 70 * t ** 6 - 20 * t ** 7),
+                h / b * (140 * t ** 3 - 420 * t ** 4 + 420 * t ** 5
+                         - 140 * t ** 6),
+                h / b ** 2 * (420 * t ** 2 - 1680 * t ** 3 + 2100 * t ** 4
+                              - 840 * t ** 5),
+                h / b ** 3 * (840 * t - 5040 * t ** 2 + 8400 * t ** 3
+                              - 4200 * t ** 4))
+    return h * t, h / b, 0.0, 0.0
+
+
+def _cam_pressure_angle(s, dsdth, Rb, Rr, e):
+    """Pressure angle of a translating roller follower, radians.
+
+        tan(phi) = (ds/dtheta - e) / (s0 + s),   s0 = sqrt((Rb+Rr)^2 - e^2)
+
+    It is the angle between where the cam pushes and where the follower can
+    go, so all of the side load on the guide is in it. Past about 30 degrees
+    a translating follower starts to jam."""
+    import math
+    r = (Rb + Rr) ** 2 - e * e
+    if r <= 0.0:
+        return None
+    s0 = math.sqrt(r)
+    return math.atan2(dsdth - e, s0 + s)
+
+
+def _cam_curvature(s, dsdth, d2sdth2, Rb, Rr, e):
+    """Radius of curvature of the PITCH curve, by the polar formula
+    rho = (r^2 + r'^2)^1.5 / (r^2 + 2 r'^2 - r r''). Undercut when it falls
+    to the roller radius: the cutter cannot reach into a curve tighter than
+    itself, so the flank gets eaten away."""
+    import math
+    rr = (Rb + Rr) ** 2 - e * e
+    if rr <= 0.0:
+        return None
+    r = math.sqrt(rr) + s
+    den = r * r + 2.0 * dsdth * dsdth - r * d2sdth2
+    if abs(den) < 1e-12:
+        return float("inf")
+    return (r * r + dsdth * dsdth) ** 1.5 / den
+
+
+def _cam_profile(law, h, beta, Rb, Rr, e, nseg=180):
+    """The cam's pitch curve and its cut profile, as lists of (x, y), plus
+    the worst pressure angle and the smallest radius of curvature over the
+    rise."""
+    import math
+    pts = []; cut = []; phimax = 0.0; rhomin = float("inf")
+    rr = (Rb + Rr) ** 2 - e * e
+    if rr <= 0.0:
+        return None
+    s0 = math.sqrt(rr)
+    for i in range(nseg + 1):
+        tau = i / float(nseg)
+        th = beta * tau
+        s, v, a, _j = _cam_motion(law, tau, h, beta)
+        ph = _cam_pressure_angle(s, v, Rb, Rr, e)
+        rho = _cam_curvature(s, v, a, Rb, Rr, e)
+        if ph is not None:
+            phimax = max(phimax, abs(ph))
+        if rho is not None and rho > 0:
+            rhomin = min(rhomin, rho)
+        # pitch curve, cam rotating under a follower fixed in space
+        R = s0 + s
+        x = R * math.sin(th) + e * math.cos(th)
+        y = R * math.cos(th) - e * math.sin(th)
+        pts.append((x, y))
+        n = math.hypot(x, y) or 1.0
+        cut.append((x * (1.0 - Rr / n), y * (1.0 - Rr / n)))
+    return pts, cut, phimax, rhomin
+
+# ── shaft: a planar beam with a stepped section ────────────────────
+def _shaft_nodes(segs, extra, tol=1e-6):
+    """Node positions along a stepped shaft: every change of section, every
+    support and every load, merged and sorted. Segments are
+    (length, outer diameter, bore)."""
+    x = 0.0
+    xs = [0.0]
+    for (L, _do, _di) in segs:
+        x += L
+        xs.append(x)
+    for e in extra:
+        xs.append(float(e))
+    xs = sorted(set(round(v, 9) for v in xs if -tol <= v <= x + tol))
+    return [v for v in xs if 0.0 - tol <= v <= x + tol], x
+
+
+def _shaft_props(segs, xm):
+    """(outer diameter, bore) of the segment containing xm."""
+    x = 0.0
+    for (L, do, di) in segs:
+        if xm <= x + L + 1e-9:
+            return do, di
+        x += L
+    return segs[-1][1], segs[-1][2]
+
+
+def _shaft_solve(segs, supports, loads, E):
+    """Planar bending of a stepped shaft.
+
+    Two degrees of freedom per node, deflection and slope, with the exact
+    Hermitian beam stiffness for each piece - the same element the frame
+    solver uses, reduced to one plane. `supports` are x positions held in
+    deflection (a bearing restrains deflection, not slope). `loads` are
+    (x, transverse force, moment).
+
+    Returns (node x, deflection, slope, bending moment, shear) with the
+    moment and shear read back from the element end forces, so they
+    satisfy equilibrium by construction rather than by integration."""
+    import numpy as np
+    xs, Ltot = _shaft_nodes(segs, [s for s in supports]
+                            + [l[0] for l in loads])
+    n = len(xs)
+    if n < 2:
+        return None
+    ndof = 2 * n
+    K = np.zeros((ndof, ndof))
+    EIs = []
+    for i in range(n - 1):
+        a, b = xs[i], xs[i + 1]
+        L = b - a
+        if L <= 0:
+            EIs.append(0.0); continue
+        do, di = _shaft_props(segs, 0.5 * (a + b))
+        I = np.pi * (do ** 4 - di ** 4) / 64.0
+        EI = E * I
+        EIs.append(EI)
+        k = EI / L ** 3 * np.array([
+            [12.0, 6.0 * L, -12.0, 6.0 * L],
+            [6.0 * L, 4.0 * L * L, -6.0 * L, 2.0 * L * L],
+            [-12.0, -6.0 * L, 12.0, -6.0 * L],
+            [6.0 * L, 2.0 * L * L, -6.0 * L, 4.0 * L * L]])
+        d = [2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3]
+        K[np.ix_(d, d)] += k
+    F = np.zeros(ndof)
+    for (xl, P, M) in loads:
+        j = min(range(n), key=lambda q: abs(xs[q] - xl))
+        F[2 * j] += P
+        F[2 * j + 1] += M
+    fixed = set()
+    for sx in supports:
+        j = min(range(n), key=lambda q: abs(xs[q] - sx))
+        fixed.add(2 * j)
+    if len(fixed) < 2:
+        return None                 # a shaft on one bearing is a mechanism
+    free = [d for d in range(ndof) if d not in fixed]
+    u = np.zeros(ndof)
+    try:
+        u[free] = np.linalg.solve(K[np.ix_(free, free)], F[free])
+    except Exception:
+        return None
+    Mo = np.zeros(n); V = np.zeros(n - 1)
+    for i in range(n - 1):
+        L = xs[i + 1] - xs[i]
+        if L <= 0 or EIs[i] <= 0:
+            continue
+        EI = EIs[i]
+        d = np.array([u[2 * i], u[2 * i + 1], u[2 * i + 2], u[2 * i + 3]])
+        k = EI / L ** 3 * np.array([
+            [12.0, 6.0 * L, -12.0, 6.0 * L],
+            [6.0 * L, 4.0 * L * L, -6.0 * L, 2.0 * L * L],
+            [-12.0, -6.0 * L, 12.0, -6.0 * L],
+            [6.0 * L, 2.0 * L * L, -6.0 * L, 4.0 * L * L]])
+        f = k @ d
+        V[i] = f[0]
+        Mo[i] = max(Mo[i], abs(f[1]))
+        Mo[i + 1] = max(Mo[i + 1], abs(f[3]))
+    return xs, u[0::2], u[1::2], Mo, V
+
+
+def _shaft_stress(M, T, do, di, kt=1.0):
+    """(bending stress, torsional stress, von Mises) at a section.
+
+    For a shaft the von Mises combination of bending and torsion is
+    sqrt(sigma^2 + 3 tau^2); kt is the stress concentration at a shoulder,
+    groove or keyway and multiplies the bending term."""
+    import math
+    if do <= 0:
+        return None
+    W = math.pi * (do ** 4 - di ** 4) / (32.0 * do)
+    Wp = 2.0 * W
+    sig = kt * M / W if W > 0 else 0.0
+    tau = T / Wp if Wp > 0 else 0.0
+    return sig, tau, math.sqrt(sig * sig + 3.0 * tau * tau)
+
+
+# ── bolt preload (VDI 2230) ────────────────────────────────────────
+def _thread_geom(d, P):
+    """(pitch diameter d2, minor diameter d3, stress area As) of an ISO
+    metric thread. d2 = d - 0.6495 P and d3 = d - 1.2269 P are the 60 degree
+    profile written out: 0.6495 is 3*sqrt(3)/8 and 1.2269 is 17*sqrt(3)/24.
+    The stress area uses the mean of the two, which is the convention."""
+    import math
+    d2 = d - 0.6495 * P
+    d3 = d - 1.2269 * P
+    As = math.pi / 4.0 * ((d2 + d3) / 2.0) ** 2
+    return d2, d3, As
+
+
+def _bolt_compliance(lk, d, As, E, Ahead=None):
+    """Axial compliance of the bolt, mm/N. The shank and the engaged thread
+    are springs in series; the head and the nut each contribute about 0.4 d
+    of nominal section, which is the usual allowance for the material that
+    deforms outside the clamped length."""
+    import math
+    An = math.pi * d * d / 4.0
+    Ah = Ahead if Ahead else An
+    return (0.4 * d / (E * Ah) + lk / (E * As) + 0.4 * d / (E * An))
+
+
+def _member_compliance(lk, dh, dw, E, phi_deg=30.0, nstep=400):
+    """Compliance of the clamped members, by integrating the PRESSURE CONE.
+
+    The load spreads from under the head at an angle, so the area carrying
+    it grows with depth: A(x) = pi/4 [(dw + 2 x tan(phi))^2 - dh^2]. Two
+    cones meet at the mid-plane. Integrating 1/(E A) along them is the
+    compliance - done numerically here rather than with the closed form, so
+    there is no transcription to get wrong."""
+    import math
+    if lk <= 0 or dw <= dh:
+        return None
+    tp = math.tan(math.radians(phi_deg))
+    half = lk / 2.0
+    s = 0.0
+    for i in range(nstep):
+        x = half * (i + 0.5) / nstep
+        A = math.pi / 4.0 * ((dw + 2.0 * x * tp) ** 2 - dh * dh)
+        if A <= 0:
+            return None
+        s += (half / nstep) / (E * A)
+    return 2.0 * s
+
+
+def _bolt_torque(FM, P, d2, muG, DKm, muK):
+    """(total tightening torque, thread torque) for a preload FM.
+
+        MA = FM [ P/(2 pi) + d2 muG /(2 cos(30 deg)) ] + FM muK DKm/2
+
+    The first bracket is the helix, the second the thread-flank friction
+    raised by the 60 degree profile (1/cos 30 = 1.1547, so d2 muG * 0.5774),
+    and the last term the friction under the head. Those are the 0.16 P and
+    0.58 d2 of the usual formula, written out."""
+    import math
+    MG = FM * (P / (2.0 * math.pi) + 0.5 * d2 * muG / math.cos(math.radians(30.0)))
+    MK = FM * muK * DKm / 2.0
+    return MG + MK, MG
+
+
+# ── pin connection (EN 1993-1-8 3.13) ──────────────────────────────
+def _pin_check(F, d, t_single, t_double, fup, fyp, fy_plate, a, b, c,
+               gM0=1.0, gM2=1.25):
+    """Shear, bearing and bending of a pin, and the clause's interaction.
+
+    The bending moment is the clause's own idealisation,
+    M = F(b + 4c + 2a)/8, which spreads the load over the plate thicknesses
+    rather than treating it as a point. Returns a dict of resistances and
+    utilisations."""
+    import math
+    A = math.pi * d * d / 4.0
+    Fv = 2.0 * 0.6 * A * fup / gM2            # double shear
+    Fb1 = 1.5 * t_single * d * fy_plate / gM0
+    Fb2 = 1.5 * t_double * d * fy_plate / gM0
+    Wel = math.pi * d ** 3 / 32.0
+    MRd = 1.5 * Wel * fyp / gM0
+    MEd = F * (b + 4.0 * c + 2.0 * a) / 8.0
+    uv = F / Fv if Fv > 0 else 0.0
+    ub = max(F / Fb1 if Fb1 > 0 else 0.0,
+             (F / 2.0) / Fb2 if Fb2 > 0 else 0.0)
+    um = MEd / MRd if MRd > 0 else 0.0
+    return {"A": A, "FvRd": Fv, "Fb_single": Fb1, "Fb_double": Fb2,
+            "Wel": Wel, "MRd": MRd, "MEd": MEd,
+            "u_shear": uv, "u_bearing": ub, "u_bending": um,
+            "u_combined": um * um + uv * uv}
+
 # ── tolerance stack-up ─────────────────────────────────────────────
 # Three ways of adding tolerances, which disagree on purpose.
 #
@@ -23078,6 +23548,867 @@ class ORingGroove:
                 stretch, 3.14159265 * vals["cord"] ** 2 / 4.0,
                 ("\n\n" + "\n".join(msgs)) if msgs else ""))
 
+class ShaftDesign:
+    def GetResources(self):
+        return {"Pixmap": _icon("shaft"), "MenuText": "Shaft",
+                "ToolTip": "Bending, torsion, deflection and slope of a "
+                           "stepped shaft on two bearings, with the von "
+                           "Mises stress at every step.", "Accel": "M, H"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        import math
+        doc = FreeCAD.ActiveDocument
+        sh = doc.getObject("ShaftInput") if doc else None
+        if sh is None and doc is not None:
+            doc.openTransaction("DynFrame: shaft")
+            sh = doc.addObject("Spreadsheet::Sheet", "ShaftInput")
+            sh.Label = "ShaftInput"
+            for c, h in zip("ABCD", ["Kind", "x or length (mm)",
+                                     "Dia / force / torque", "Bore (mm)"]):
+                sh.set("%s1" % c, h)
+            for i, row in enumerate(
+                    [("SEG", 60, 40, 0), ("SEG", 120, 50, 0),
+                     ("SEG", 60, 40, 0), ("BEARING", 20, 0, 0),
+                     ("BEARING", 220, 0, 0), ("FORCE", 120, -4000, 0),
+                     ("TORQUE", 120, 350000, 0)], start=2):
+                for c, v in zip("ABCD", row):
+                    sh.set("%s%d" % (c, i), str(v))
+            _grp(doc, RES_GROUP).addObject(sh)
+            doc.commitTransaction(); doc.recompute()
+            info("Created a 'ShaftInput' sheet with an example shaft.\n\n"
+                 "Rows are SEG (length, outside diameter, bore), BEARING (x "
+                 "position), FORCE (x, transverse force in N - negative is "
+                 "downwards) and TORQUE (x, N.mm). Edit it and run this "
+                 "again.\n\nSEG rows are laid end to end from x = 0; the "
+                 "others are placed at the x you give.")
+            return
+        segs = []; bearings = []; loads = []; torques = []
+        for r in _sheet_rows(sh):
+            if not r or not str(r[0]).strip():
+                continue
+            kind = str(r[0]).strip().upper()
+            try:
+                v1 = float(r[1]); v2 = float(r[2]) if len(r) > 2 and str(r[2]).strip() else 0.0
+                v3 = float(r[3]) if len(r) > 3 and str(r[3]).strip() else 0.0
+            except (ValueError, IndexError):
+                continue
+            if kind.startswith("SEG"):
+                segs.append((v1, v2, v3))
+            elif kind.startswith("BEAR"):
+                bearings.append(v1)
+            elif kind.startswith("FORCE"):
+                loads.append((v1, v2, 0.0))
+            elif kind.startswith("TORQ"):
+                torques.append((v1, v2))
+        if len(segs) < 1 or len(bearings) < 2:
+            info("The shaft needs at least one SEG row and two BEARING "
+                 "rows - a shaft on one bearing is a mechanism, not a "
+                 "shaft."); return
+        vals = form_dialog("Shaft", [
+            {"key": "_i", "kind": "info", "default":
+             "%d segment(s), %d bearing(s), %d transverse load(s), %d "
+             "torque(s) read from the sheet.\n\nThe shaft is solved as a "
+             "beam with the exact Hermitian stiffness of each step, so the "
+             "moments come off the element end forces and satisfy "
+             "equilibrium by construction. Bending and torsion are combined "
+             "as sqrt(sigma^2 + 3 tau^2)."
+             % (len(segs), len(bearings), len(loads), len(torques))},
+            {"key": "E", "label": "E (N/mm2)", "kind": "float",
+             "default": 206000.0},
+            {"key": "fy", "label": "Yield strength (N/mm2)", "kind": "float",
+             "default": 400.0},
+            {"key": "kt", "label": "Stress concentration at steps",
+             "kind": "float", "default": 1.6, "decimals": 2},
+            {"key": "slope", "label": "Permissible slope at a bearing (mrad)",
+             "kind": "float", "default": 1.0, "decimals": 3},
+        ])
+        if not vals:
+            return
+        res = _shaft_solve(segs, bearings, loads, vals["E"])
+        if res is None:
+            err("The shaft could not be solved - check that the bearings "
+                "are at different positions inside its length."); return
+        xs, w, th, Mo, V = res
+        Ttot = sum(t for (_x, t) in torques)
+        rows = []; worst = 0.0; wx = 0.0
+        for i, x in enumerate(xs):
+            do, di = _shaft_props(segs, min(x + 1e-6, xs[-1]))
+            # torque carried at x: the sum of what is applied before it
+            Tx = sum(t for (tx, t) in torques if tx <= x + 1e-9)
+            st = _shaft_stress(Mo[i], abs(Tx), do, di, vals["kt"])
+            if st is None:
+                continue
+            sig, tau, sv = st
+            if sv > worst:
+                worst = sv; wx = x
+            rows.append((x, do, w[i], th[i] * 1e3, Mo[i], Tx, sig, tau, sv))
+        wmax = max(abs(v) for v in w) if len(w) else 0.0
+        bs = []
+        for bx in bearings:
+            j = min(range(len(xs)), key=lambda q: abs(xs[q] - bx))
+            bs.append((bx, abs(th[j]) * 1e3))
+        msgs = []
+        if worst > vals["fy"]:
+            msgs.append("Peak von Mises %.0f N/mm2 at x = %.1f is over "
+                        "yield." % (worst, wx))
+        for (bx, sl) in bs:
+            if sl > vals["slope"]:
+                msgs.append("Slope at the bearing at x = %.0f is %.3f mrad, "
+                            "over the %.3f allowed - a ball bearing will not "
+                            "take much more than 1 mrad without losing life."
+                            % (bx, sl, vals["slope"]))
+        _sheet_out(doc, "ShaftResult",
+                   "SHAFT - %d steps, %d bearings, total torque %.0f N.mm"
+                   % (len(segs), len(bearings), Ttot),
+                   ["x (mm)", "Dia", "Deflection", "Slope (mrad)",
+                    "Moment", "Torque", "Bending", "Torsion", "von Mises"],
+                   rows)
+        doc.recompute()
+        info("Shaft\n\n"
+             "Length %.1f mm over %d steps, bearings at %s\n"
+             "Peak deflection %.4f mm; peak von Mises %.0f N/mm2 at "
+             "x = %.1f (kt = %.2f) against %.0f yield -> utilisation %.2f\n"
+             "Slope at the bearings: %s mrad\n\n"
+             "Moments come off the element end forces, so they satisfy "
+             "equilibrium rather than being integrated.%s"
+             % (xs[-1], len(segs),
+                ", ".join("%.0f" % b for b in bearings), wmax, worst, wx,
+                vals["kt"], vals["fy"], worst / max(vals["fy"], 1e-9),
+                ", ".join("%.3f" % s for (_b, s) in bs),
+                ("\n\n" + "\n".join(msgs)) if msgs else
+                "\n\nNo warnings."))
+
+
+class SpurGearPair:
+    def GetResources(self):
+        return {"Pixmap": _icon("gear"), "MenuText": "Spur Gear Pair",
+                "ToolTip": "Involute geometry, contact ratio, undercut, "
+                           "profile shift, root bending and Hertzian "
+                           "contact stress.", "Accel": "M, G"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        import math
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Spur Gear Pair", [
+            {"key": "_i", "kind": "info", "default":
+             "Everything here follows from the involute. The working "
+             "pressure angle of a shifted pair comes from\n"
+             "   inv(aw) = inv(a) + 2(x1+x2) tan(a)/(z1+z2)\n"
+             "and the centre distance from that. The contact ratio is the "
+             "path of contact over the base pitch - below 1 the teeth let "
+             "go before the next pair takes over.\n\nNo form-factor table is "
+             "used: the root thickness is taken from the involute and the "
+             "tooth treated as the cantilever it is. The contact stress is "
+             "the Hertz line solution at the pitch point."},
+            {"key": "m", "label": "Module m (mm)", "kind": "float",
+             "default": 3.0, "decimals": 3},
+            {"key": "z1", "label": "Teeth, pinion", "kind": "int",
+             "default": 20, "min": 6, "max": 400},
+            {"key": "z2", "label": "Teeth, wheel", "kind": "int",
+             "default": 40, "min": 6, "max": 400},
+            {"key": "alpha", "label": "Pressure angle (deg)", "kind": "float",
+             "default": 20.0, "decimals": 2},
+            {"key": "x1", "label": "Profile shift x1", "kind": "float",
+             "default": 0.0, "decimals": 3},
+            {"key": "x2", "label": "Profile shift x2", "kind": "float",
+             "default": 0.0, "decimals": 3},
+            {"key": "b", "label": "Face width b (mm)", "kind": "float",
+             "default": 30.0},
+            {"key": "T", "label": "Pinion torque (N.m)", "kind": "float",
+             "default": 150.0},
+            {"key": "Kf", "label": "Root fillet stress concentration",
+             "kind": "float", "default": 1.6, "decimals": 2},
+            {"key": "E", "label": "E of both gears (N/mm2)", "kind": "float",
+             "default": 206000.0},
+        ])
+        if not vals:
+            return
+        G = _gear_pair(vals["m"], int(vals["z1"]), int(vals["z2"]),
+                       vals["alpha"], vals["x1"], vals["x2"])
+        if G is None:
+            err("Check the module and tooth numbers."); return
+        Ft = 2.0 * vals["T"] * 1e3 / G["d1"]
+        Fr = Ft * math.tan(G["alpha_w"])
+        bend1 = _gear_bending(Ft, vals["b"], vals["m"], int(vals["z1"]),
+                              G["alpha"], vals["x1"], G["df1"], vals["Kf"])
+        bend2 = _gear_bending(Ft, vals["b"], vals["m"], int(vals["z2"]),
+                              G["alpha"], vals["x2"], G["df2"], vals["Kf"])
+        hz = _gear_contact(Ft, vals["b"], G["d1"], G["u"], G["alpha_w"],
+                           vals["E"], 0.3, vals["E"], 0.3)
+        msgs = []
+        if G["eps"] < 1.2:
+            msgs.append("Contact ratio %.3f: below about 1.2 the drive gets "
+                        "noisy, and below 1 the teeth let go before the next "
+                        "pair takes over." % G["eps"])
+        if int(vals["z1"]) < G["zmin"] and vals["x1"] < G["xmin1"]:
+            msgs.append("The pinion has %d teeth where %.1f is the undercut "
+                        "limit at this pressure angle. It needs a shift of "
+                        "at least %.3f; it has %.3f."
+                        % (int(vals["z1"]), G["zmin"], G["xmin1"], vals["x1"]))
+        if abs(G["k"]) > 1e-9:
+            msgs.append("The tips are shortened by k = %.4f module to keep "
+                        "the tip clearance at the opened-up centre distance."
+                        % G["k"])
+        rows = [("Module", vals["m"], "mm"),
+                ("Teeth z1 / z2", "%d / %d" % (int(vals["z1"]),
+                                               int(vals["z2"])), "-"),
+                ("Ratio u", G["u"], "-"),
+                ("Pressure angle", vals["alpha"], "deg"),
+                ("Working pressure angle", math.degrees(G["alpha_w"]), "deg"),
+                ("Reference centre distance", G["a0"], "mm"),
+                ("Working centre distance", G["aw"], "mm"),
+                ("Reference diameter d1 / d2", "%.3f / %.3f"
+                 % (G["d1"], G["d2"]), "mm"),
+                ("Base diameter", "%.3f / %.3f" % (G["db1"], G["db2"]), "mm"),
+                ("Tip diameter", "%.3f / %.3f" % (G["da1"], G["da2"]), "mm"),
+                ("Root diameter", "%.3f / %.3f" % (G["df1"], G["df2"]), "mm"),
+                ("Base pitch", G["pb"], "mm"),
+                ("Path of contact", G["path"], "mm"),
+                ("Contact ratio", G["eps"], "-"),
+                ("Undercut limit (teeth)", G["zmin"], "-"),
+                ("Tangential force Ft", Ft, "N"),
+                ("Radial force Fr", Fr, "N")]
+        for (lab, bd) in (("pinion", bend1), ("wheel", bend2)):
+            if not bd:
+                continue
+            rows += [("Critical section, %s" % lab, bd[3],
+                      "mm (base circle)" if bd[4] else "mm (root circle)"),
+                     ("Thickness there, %s" % lab, bd[1], "mm"),
+                     ("Root bending, %s" % lab, bd[0], "N/mm2")]
+        if (bend1 and bend1[4]) or (bend2 and bend2[4]):
+            msgs.append("The root circle falls inside the base circle, "
+                        "where the flank is the cutter's trochoid and not "
+                        "an involute. The section is taken at the base "
+                        "circle instead, which is thinner than the real "
+                        "root - so the bending stress is on the high side.")
+        if hz:
+            rows += [("Hertz contact pressure", hz[0], "N/mm2"),
+                     ("Contact half width", hz[1], "mm")]
+        if doc is not None:
+            _sheet_out(doc, "SpurGearPair",
+                       "SPUR GEAR PAIR m=%g z=%d/%d alpha=%g x=%g/%g"
+                       % (vals["m"], int(vals["z1"]), int(vals["z2"]),
+                          vals["alpha"], vals["x1"], vals["x2"]),
+                       ["Quantity", "Value", "Unit"], rows)
+            doc.recompute()
+        info("Spur gear pair\n\n"
+             "m = %g, z = %d/%d, ratio %.4f\n"
+             "Working pressure angle %.4f deg, centre distance %.4f mm "
+             "(reference %.4f)\n"
+             "Contact ratio %.4f over a %.3f mm path of contact\n\n"
+             "Ft = %.0f N, Fr = %.0f N\n"
+             "Root bending %.0f / %.0f N/mm2 on the real root section "
+             "(Kf = %.2f)\n"
+             "Hertz contact %.0f N/mm2 over a %.4f mm half-width%s"
+             % (vals["m"], int(vals["z1"]), int(vals["z2"]), G["u"],
+                math.degrees(G["alpha_w"]), G["aw"], G["a0"], G["eps"],
+                G["path"], Ft, Fr,
+                bend1[0] if bend1 else 0.0, bend2[0] if bend2 else 0.0,
+                vals["Kf"], hz[0] if hz else 0.0, hz[1] if hz else 0.0,
+                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+
+
+class DiscCam:
+    def GetResources(self):
+        return {"Pixmap": _icon("cam"), "MenuText": "Disc Cam",
+                "ToolTip": "Cam profile from a motion law, with the pressure "
+                           "angle and the undercut check.", "Accel": "M, C"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        import math
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Disc Cam", [
+            {"key": "_i", "kind": "info", "default":
+             "A cam is chosen by its ACCELERATION, not its lift. All the "
+             "laws below move the follower the same distance in the same "
+             "angle; what separates them is the ends. Constant velocity has "
+             "infinite acceleration there, constant acceleration has "
+             "infinite jerk, simple harmonic has an acceleration step - and "
+             "only the cycloidal and the polynomials start and finish at "
+             "zero, which is why they run quietly.\n\nThe smoother laws pay "
+             "for it in peak acceleration, and the summary says by how "
+             "much."},
+            {"key": "law", "label": "Motion law", "kind": "combo",
+             "options": list(_CAM_LAWS), "default": "Cycloidal"},
+            {"key": "h", "label": "Rise h (mm)", "kind": "float",
+             "default": 25.0},
+            {"key": "beta", "label": "Rise angle (deg)", "kind": "float",
+             "default": 90.0},
+            {"key": "Rb", "label": "Base circle radius (mm)", "kind": "float",
+             "default": 40.0},
+            {"key": "Rr", "label": "Roller radius (mm)", "kind": "float",
+             "default": 10.0},
+            {"key": "e", "label": "Follower offset (mm)", "kind": "float",
+             "default": 0.0},
+            {"key": "rpm", "label": "Cam speed (rev/min)", "kind": "float",
+             "default": 300.0},
+            {"key": "mass", "label": "Follower mass (kg)", "kind": "float",
+             "default": 2.0},
+            {"key": "phimax", "label": "Permissible pressure angle (deg)",
+             "kind": "float", "default": 30.0},
+        ])
+        if not vals:
+            return
+        beta = math.radians(max(1.0, vals["beta"]))
+        prof = _cam_profile(vals["law"], vals["h"], beta, vals["Rb"],
+                            vals["Rr"], vals["e"])
+        if prof is None:
+            err("The offset is larger than the base plus roller radius - "
+                "the follower cannot reach the cam."); return
+        pts, cut, phimax, rhomin = prof
+        w = 2.0 * math.pi * vals["rpm"] / 60.0            # rad/s
+        rows = []
+        amax = 0.0; vmax = 0.0; jmax = 0.0
+        for i in range(0, 37):
+            tau = i / 36.0
+            s, v, a, j = _cam_motion(vals["law"], tau, vals["h"], beta)
+            vt = v * w / 1000.0                            # m/s
+            at = a * w * w / 1000.0                        # m/s2
+            jt = j * w ** 3 / 1000.0
+            vmax = max(vmax, abs(vt)); amax = max(amax, abs(at))
+            jmax = max(jmax, abs(jt))
+            ph = _cam_pressure_angle(s, v, vals["Rb"], vals["Rr"], vals["e"])
+            rows.append((math.degrees(beta * tau), s, vt, at,
+                         math.degrees(ph) if ph is not None else 0.0))
+        Fin = vals["mass"] * amax
+        msgs = []
+        if math.degrees(phimax) > vals["phimax"]:
+            msgs.append("Peak pressure angle %.1f deg is over the %.0f "
+                        "allowed. A bigger base circle is the cure - it is "
+                        "the only one that always works."
+                        % (math.degrees(phimax), vals["phimax"]))
+        if rhomin <= vals["Rr"]:
+            msgs.append("UNDERCUT: the pitch curve gets down to a radius of "
+                        "%.2f mm where the roller is %.2f. The cutter cannot "
+                        "reach into a curve tighter than itself and the "
+                        "flank will be eaten away." % (rhomin, vals["Rr"]))
+        elif rhomin < 1.5 * vals["Rr"]:
+            msgs.append("Minimum radius of curvature %.2f mm against a %.2f "
+                        "roller - close to undercutting, and the contact "
+                        "stress there will be high." % (rhomin, vals["Rr"]))
+        if vals["law"].startswith("Constant velocity"):
+            msgs.append("Constant velocity means an infinite acceleration at "
+                        "each end: it only works if the rise is blended into "
+                        "the dwells.")
+        if vals["law"].startswith("Constant acceleration"):
+            msgs.append("Constant acceleration steps at the middle and at "
+                        "both ends, so the jerk is infinite there - audible "
+                        "at any speed.")
+        if doc is not None:
+            _sheet_out(doc, "CamMotion",
+                       "DISC CAM - %s, rise %g mm over %g deg at %g rpm"
+                       % (vals["law"], vals["h"], vals["beta"], vals["rpm"]),
+                       ["Cam angle (deg)", "Lift (mm)", "Velocity (m/s)",
+                        "Acceleration (m/s2)", "Pressure angle (deg)"], rows)
+            _sheet_out(doc, "CamProfile",
+                       "CAM PROFILE - pitch curve and cut profile (mm)",
+                       ["Pitch x", "Pitch y", "Cut x", "Cut y"],
+                       [(p[0], p[1], c[0], c[1])
+                        for (p, c) in zip(pts, cut)])
+            doc.recompute()
+        info("Disc cam - %s\n\n"
+             "Rise %g mm over %g deg at %g rpm\n"
+             "Peak velocity %.3f m/s, peak acceleration %.1f m/s2, peak "
+             "jerk %.0f m/s3\n"
+             "Inertia force on a %.2f kg follower: %.0f N\n\n"
+             "Peak pressure angle %.2f deg (limit %.0f)\n"
+             "Minimum radius of curvature %.2f mm against a %.2f mm "
+             "roller%s"
+             % (vals["law"], vals["h"], vals["beta"], vals["rpm"],
+                vmax, amax, jmax, vals["mass"], Fin,
+                math.degrees(phimax), vals["phimax"], rhomin, vals["Rr"],
+                ("\n\n" + "\n".join(msgs)) if msgs else
+                "\n\nNo warnings."))
+
+
+class BoltPreload:
+    _GRADES = {"8.8": (640.0, 800.0), "10.9": (900.0, 1000.0),
+               "12.9": (1080.0, 1200.0), "A2-70": (450.0, 700.0),
+               "A4-80": (600.0, 800.0)}
+    _THREADS = {"M6 x 1.0": (6.0, 1.0), "M8 x 1.25": (8.0, 1.25),
+                "M10 x 1.5": (10.0, 1.5), "M12 x 1.75": (12.0, 1.75),
+                "M16 x 2.0": (16.0, 2.0), "M20 x 2.5": (20.0, 2.5),
+                "M24 x 3.0": (24.0, 3.0), "M30 x 3.5": (30.0, 3.5),
+                "M36 x 4.0": (36.0, 4.0)}
+
+    def GetResources(self):
+        return {"Pixmap": _icon("preload"),
+                "MenuText": "Bolted Connection (preload, VDI 2230)",
+                "ToolTip": "Preload, tightening torque, load factor and "
+                           "the share of an external load that reaches the "
+                           "bolt.", "Accel": "F, B"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        import math
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Bolted Connection - preload (VDI 2230)", [
+            {"key": "_i", "kind": "info", "default":
+             "A preloaded bolt does not carry the external load; it carries "
+             "a SHARE of it, and the share is the point. The bolt and the "
+             "clamped members are springs in parallel, so\n"
+             "   Phi = deltaP/(deltaS + deltaP)\n"
+             "and only Phi of the external load reaches the bolt. For a "
+             "steel joint Phi is usually 0.1 to 0.2 - which is why a "
+             "properly preloaded bolt barely feels a fluctuating load, and "
+             "why losing the preload is what kills it.\n\nThe member "
+             "compliance is found by integrating the pressure cone rather "
+             "than by a closed form, so there is no formula to transcribe "
+             "wrongly. The torque constants are written out as the helix "
+             "and the 60 degree flank they are."},
+            {"key": "th", "label": "Thread", "kind": "combo",
+             "options": list(self._THREADS.keys()), "default": "M12 x 1.75"},
+            {"key": "gr", "label": "Property class", "kind": "combo",
+             "options": list(self._GRADES.keys()), "default": "10.9"},
+            {"key": "lk", "label": "Clamped length lk (mm)", "kind": "float",
+             "default": 40.0},
+            {"key": "dh", "label": "Hole diameter (mm)", "kind": "float",
+             "default": 13.0},
+            {"key": "dw", "label": "Bearing diameter under the head (mm)",
+             "kind": "float", "default": 18.0},
+            {"key": "muG", "label": "Thread friction", "kind": "float",
+             "default": 0.14, "decimals": 3},
+            {"key": "muK", "label": "Head friction", "kind": "float",
+             "default": 0.14, "decimals": 3},
+            {"key": "util", "label": "Preload as a fraction of yield",
+             "kind": "float", "default": 0.70, "decimals": 2},
+            {"key": "FA", "label": "External axial load per bolt (N)",
+             "kind": "float", "default": 8000.0},
+            {"key": "E", "label": "E of bolt and members (N/mm2)",
+             "kind": "float", "default": 206000.0},
+        ])
+        if not vals:
+            return
+        d, P = self._THREADS[vals["th"]]
+        Rp, Rm = self._GRADES[vals["gr"]]
+        d2, d3, As = _thread_geom(d, P)
+        FM = vals["util"] * Rp * As
+        dS = _bolt_compliance(vals["lk"], d, As, vals["E"])
+        dP = _member_compliance(vals["lk"], vals["dh"], vals["dw"], vals["E"])
+        if dP is None:
+            err("The bearing diameter under the head must exceed the hole "
+                "diameter."); return
+        Phi = dP / (dS + dP)
+        MA, MG = _bolt_torque(FM, P, d2, vals["muG"], (vals["dw"] + vals["dh"]) / 2.0,
+                              vals["muK"])
+        Wp = math.pi * d3 ** 3 / 16.0
+        sig = FM / As
+        tau = MG / Wp
+        sred = math.sqrt(sig * sig + 3.0 * (0.5 * tau) ** 2)
+        FA = vals["FA"]
+        FSmax = FM + Phi * FA
+        FKrest = FM - (1.0 - Phi) * FA
+        dFS = Phi * FA
+        msgs = []
+        if FKrest <= 0.0:
+            msgs.append("The joint OPENS: the external load exceeds the "
+                        "preload's hold. Everything above stops applying the "
+                        "moment it does.")
+        elif FKrest < 0.25 * FM:
+            msgs.append("Only %.0f N of clamp is left of %.0f - thin cover "
+                        "against loss of preload." % (FKrest, FM))
+        if sred > Rp:
+            msgs.append("Combined stress at tightening %.0f N/mm2 exceeds "
+                        "the %.0f proof stress." % (sred, Rp))
+        if FSmax / As > Rp:
+            msgs.append("Bolt stress under load %.0f N/mm2 exceeds proof."
+                        % (FSmax / As))
+        if doc is not None:
+            _sheet_out(doc, "BoltPreload",
+                       "BOLT PRELOAD (VDI 2230) %s class %s, lk = %g mm"
+                       % (vals["th"], vals["gr"], vals["lk"]),
+                       ["Quantity", "Value", "Unit"],
+                       [("Pitch diameter d2", d2, "mm"),
+                        ("Minor diameter d3", d3, "mm"),
+                        ("Stress area As", As, "mm2"),
+                        ("Preload FM", FM, "N"),
+                        ("Bolt compliance", dS, "mm/N"),
+                        ("Member compliance", dP, "mm/N"),
+                        ("Load factor Phi", Phi, "-"),
+                        ("Tightening torque", MA / 1000.0, "N.m"),
+                        ("of which thread torque", MG / 1000.0, "N.m"),
+                        ("Tensile stress at preload", sig, "N/mm2"),
+                        ("Torsional stress", tau, "N/mm2"),
+                        ("Combined (k=0.5)", sred, "N/mm2"),
+                        ("Bolt force under FA", FSmax, "N"),
+                        ("Increase in bolt force", dFS, "N"),
+                        ("Residual clamp", FKrest, "N")])
+            doc.recompute()
+        info("Bolted connection - preload (VDI 2230)\n\n"
+             "%s class %s: As = %.2f mm2, preload %.0f N at %.0f %% of "
+             "proof\n"
+             "Tightening torque %.1f N.m (%.1f in the thread, the rest "
+             "under the head)\n"
+             "Combined stress at tightening %.0f N/mm2 of %.0f proof\n\n"
+             "Bolt compliance %.3e, members %.3e -> Phi = %.4f\n"
+             "Of the %.0f N external load, only %.0f N reaches the bolt; "
+             "%.0f N of clamp is left.\n\n"
+             "That is the whole point of preloading: the bolt feels %.0f %% "
+             "of what the joint carries.%s"
+             % (vals["th"], vals["gr"], As, FM, vals["util"] * 100,
+                MA / 1000.0, MG / 1000.0, sred, Rp, dS, dP, Phi,
+                FA, dFS, FKrest, Phi * 100,
+                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+
+
+class ClevisPin:
+    def GetResources(self):
+        return {"Pixmap": _icon("clevis"),
+                "MenuText": "Clevis Pin (EN 1993-1-8 3.13)",
+                "ToolTip": "Shear, bearing and bending of a pin, with the "
+                           "clause's interaction.", "Accel": "F, P"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Clevis Pin (EN 1993-1-8 3.13)", [
+            {"key": "_i", "kind": "info", "default":
+             "A pin is checked three ways and they interact. Shear is the "
+             "obvious one and rarely governs; BENDING usually does, because "
+             "the clause does not treat the load as a point - it spreads it "
+             "over the plate thicknesses:\n"
+             "   M = F (b + 4c + 2a)/8\n"
+             "with a the inner plate, b the two outer plates and c the gap "
+             "between them. Closing that gap is the cheapest way to make a "
+             "pin joint work."},
+            {"key": "F", "label": "Design force (kN)", "kind": "float",
+             "default": 150.0},
+            {"key": "d", "label": "Pin diameter (mm)", "kind": "float",
+             "default": 40.0},
+            {"key": "a", "label": "Inner plate thickness a (mm)",
+             "kind": "float", "default": 25.0},
+            {"key": "b", "label": "Each outer plate thickness b (mm)",
+             "kind": "float", "default": 15.0},
+            {"key": "c", "label": "Gap between the plates c (mm)",
+             "kind": "float", "default": 1.0},
+            {"key": "fup", "label": "Pin ultimate fup (N/mm2)",
+             "kind": "float", "default": 490.0},
+            {"key": "fyp", "label": "Pin yield fyp (N/mm2)", "kind": "float",
+             "default": 355.0},
+            {"key": "fy", "label": "Plate yield (N/mm2)", "kind": "float",
+             "default": 355.0},
+            {"key": "gM0", "label": "gamma_M0", "kind": "float",
+             "default": 1.0, "decimals": 2},
+            {"key": "gM2", "label": "gamma_M2", "kind": "float",
+             "default": 1.25, "decimals": 2},
+        ])
+        if not vals:
+            return
+        F = vals["F"] * 1e3
+        r = _pin_check(F, vals["d"], vals["a"], vals["b"], vals["fup"],
+                       vals["fyp"], vals["fy"], vals["a"], vals["b"],
+                       vals["c"], vals["gM0"], vals["gM2"])
+        gov = max(("shear", r["u_shear"]), ("bearing", r["u_bearing"]),
+                  ("bending", r["u_bending"]), key=lambda t: t[1])
+        msgs = []
+        if r["u_combined"] > 1.0:
+            msgs.append("The interaction (M/MRd)^2 + (V/VRd)^2 = %.3f "
+                        "exceeds 1." % r["u_combined"])
+        if vals["c"] > 0.5 * vals["d"]:
+            msgs.append("A gap of %g mm on a %g mm pin is most of the "
+                        "bending moment. Pack it out." % (vals["c"], vals["d"]))
+        if doc is not None:
+            _sheet_out(doc, "ClevisPin",
+                       "PIN (EN 1993-1-8 3.13) d = %g, F = %g kN"
+                       % (vals["d"], vals["F"]),
+                       ["Quantity", "Value", "Unit"],
+                       [("Pin area", r["A"], "mm2"),
+                        ("Shear resistance (2 planes)", r["FvRd"] / 1e3, "kN"),
+                        ("Bearing, inner plate", r["Fb_single"] / 1e3, "kN"),
+                        ("Bearing, outer plate", r["Fb_double"] / 1e3, "kN"),
+                        ("Design moment", r["MEd"] / 1e3, "N.m"),
+                        ("Moment resistance", r["MRd"] / 1e3, "N.m"),
+                        ("Shear utilisation", r["u_shear"], "-"),
+                        ("Bearing utilisation", r["u_bearing"], "-"),
+                        ("Bending utilisation", r["u_bending"], "-"),
+                        ("Interaction", r["u_combined"], "-")])
+            doc.recompute()
+        info("Clevis pin (EN 1993-1-8 3.13)\n\n"
+             "d = %g mm carrying %.0f kN in double shear\n\n"
+             "Shear    %.3f\nBearing  %.3f\nBending  %.3f\n"
+             "Interaction (M/MRd)^2 + (V/VRd)^2 = %.3f\n\n"
+             "%s governs. The design moment is %.1f N.m, spread over the "
+             "plates as the clause asks - a %g mm gap is doing a lot of "
+             "that.%s"
+             % (vals["d"], vals["F"], r["u_shear"], r["u_bearing"],
+                r["u_bending"], r["u_combined"], gov[0].capitalize(),
+                r["MEd"] / 1e3, vals["c"],
+                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+
+class InsertEndCap:
+    def GetResources(self):
+        return {"Pixmap": _icon("endcap"), "MenuText": "Insert End Cap",
+                "ToolTip": "Cap plates on the ends of the selected members, "
+                           "following the section or as a rectangular "
+                           "plate.", "Accel": "F, E"}
+
+    def IsActive(self):
+        return bool(selected_members())
+
+    def Activated(self):
+        members = [m for m in selected_members() if is_member(m)]
+        if not members:
+            info("Select one or more frame members first."); return
+        vals = form_dialog("Insert End Cap", [
+            {"key": "_i", "kind": "info", "default":
+             "A cap closes the open end of a member. Following the section "
+             "gives a cap that sits inside the profile's own outline - right "
+             "for a tube you want sealed flush. A rectangular plate with an "
+             "overhang gives something to weld all round, and something to "
+             "bolt through."},
+            {"key": "which", "label": "Which end", "kind": "combo",
+             "options": ["Both ends", "Start only", "End only"],
+             "default": "Both ends"},
+            {"key": "shape", "label": "Cap shape", "kind": "combo",
+             "options": ["Follow the section", "Rectangular plate"],
+             "default": "Rectangular plate"},
+            {"key": "t", "label": "Thickness (mm)", "kind": "float",
+             "default": 6.0, "decimals": 2},
+            {"key": "over", "label": "Overhang all round (mm)",
+             "kind": "float", "default": 5.0, "decimals": 2},
+            {"key": "inset", "label": "Recess into the member (mm)",
+             "kind": "float", "default": 0.0, "decimals": 2},
+        ])
+        if not vals:
+            return
+        doc = FreeCAD.ActiveDocument
+        doc.openTransaction("DynFrame: end caps")
+        grp = group(doc)
+        made = 0; skipped = 0
+        for m in members:
+            prof = getattr(m, "MemberProfile", "")
+            face = build_face(prof, getattr(m, "MemberAlign", "Center"),
+                              float(getattr(m, "MemberOffX", 0.0)),
+                              float(getattr(m, "MemberOffY", 0.0)))
+            if face is None:
+                skipped += 1
+                continue
+            if str(vals["shape"]).startswith("Rect"):
+                bb = face.BoundBox
+                o = vals["over"]
+                try:
+                    face = Part.Face(Part.makePolygon([
+                        FreeCAD.Vector(bb.XMin - o, bb.YMin - o, 0),
+                        FreeCAD.Vector(bb.XMax + o, bb.YMin - o, 0),
+                        FreeCAD.Vector(bb.XMax + o, bb.YMax + o, 0),
+                        FreeCAD.Vector(bb.XMin - o, bb.YMax + o, 0),
+                        FreeCAD.Vector(bb.XMin - o, bb.YMin - o, 0)]))
+                except Exception:
+                    skipped += 1
+                    continue
+            s, e = skeleton(m)
+            d = unit(e - s)
+            tw = float(getattr(m, "MemberTwist", 0.0))
+            ends = []
+            w = str(vals["which"])
+            if w != "End only":
+                ends.append(("Start", s, vscale(d, -1.0)))
+            if w != "Start only":
+                ends.append(("End", e, d))
+            for (nm, pt, outward) in ends:
+                try:
+                    solid = face.extrude(FreeCAD.Vector(0, 0, vals["t"]))
+                except Exception:
+                    skipped += 1
+                    continue
+                base = pt - vscale(outward, vals["inset"])
+                o = doc.addObject("Part::Feature", "EndCap")
+                o.Shape = solid
+                o.Placement = orient_placement(base, outward, tw)
+                o.Label = "End cap %s (%s %.0f mm)" % (nm, prof, vals["t"])
+                _set(o, "App::PropertyString", "CapOf", str(m.Name))
+                _set(o, "App::PropertyString", "Material",
+                     getattr(m, "Material", DEFAULT_MAT))
+                try:
+                    o.ViewObject.ShapeColor = m.ViewObject.ShapeColor
+                except Exception:
+                    pass
+                grp.addObject(o)
+                made += 1
+        doc.commitTransaction(); doc.recompute()
+        info("Placed %d end cap(s) on %d member(s).%s\n\nThey are separate "
+             "solids, so they appear in the bill of materials on their own "
+             "and can be edited or deleted without touching the member."
+             % (made, len(members),
+                "" if not skipped else
+                "\n\n%d skipped - no profile in the library." % skipped))
+
+
+class CornerJoint:
+    def GetResources(self):
+        return {"Pixmap": _icon("corner"), "MenuText": "Corner Joint",
+                "ToolTip": "Butt two members at a corner: the first runs "
+                           "through, the second is extended to reach it and "
+                           "cut to its face.", "Accel": "F, J"}
+
+    def IsActive(self):
+        return len(selected_members()) == 2
+
+    def Activated(self):
+        members = [m for m in selected_members() if is_member(m)]
+        if len(members) != 2:
+            info("Select exactly two members: the one that RUNS THROUGH "
+                 "first, then the one that butts against it."); return
+        through, butt = members
+        vals = form_dialog("Corner Joint", [
+            {"key": "_i", "kind": "info", "default":
+             "The first member you selected runs through; the second is cut "
+             "to its face.\n\nThis is not a miter. A miter splits the corner "
+             "on the bisector and both members are cut; a corner joint "
+             "leaves one of them whole, which is stronger, easier to make "
+             "and what you want wherever the through member carries the "
+             "load.\n\nThe butting member is EXTENDED first if it falls "
+             "short, which is the part a plain trim does not do."},
+            {"key": "gap", "label": "Gap at the joint (mm)", "kind": "float",
+             "default": 0.0, "decimals": 2},
+            {"key": "ext", "label": "Maximum extension allowed (mm)",
+             "kind": "float", "default": 200.0},
+        ])
+        if not vals:
+            return
+        s1, e1 = skeleton(through)
+        s2, e2 = skeleton(butt)
+        cand = [(s2, e2), (e2, s2)]
+        best = min(cand, key=lambda p: min(p[0].distanceToPoint(s1),
+                                           p[0].distanceToPoint(e1)))
+        near, far = best
+        d = unit(near - far)
+        reach = _prof_diag(through) * 1.2 + abs(vals["gap"]) + 10.0
+        grow = min(abs(vals["ext"]), reach)
+        doc = FreeCAD.ActiveDocument
+        doc.openTransaction("DynFrame: corner joint")
+        try:
+            ok = rebuild_member(butt, far, near + vscale(d, grow),
+                                getattr(butt, "MemberProfile", ""),
+                                float(getattr(butt, "MemberTwist", 0.0)),
+                                getattr(butt, "MemberAlign", "Center"),
+                                float(getattr(butt, "MemberOffX", 0.0)),
+                                float(getattr(butt, "MemberOffY", 0.0)))
+            if not ok:
+                doc.abortTransaction()
+                err("Could not extend the butting member - is it a DynFrame "
+                    "member with a profile in the library?")
+                return
+            tool = global_shape(through)
+            if vals["gap"] > 0.0:
+                try:
+                    tool = tool.makeOffsetShape(vals["gap"], 1e-6)
+                except Exception:
+                    pass
+            res = global_shape(butt).cut(tool)
+            try:
+                res = res.removeSplitter()
+            except Exception:
+                pass
+            if res.Volume < TOL:
+                doc.abortTransaction()
+                warn("The cut removed the whole member. Check that the two "
+                     "really meet, and that you picked the through member "
+                     "first.")
+                return
+            butt.Shape = res
+            butt.Placement = FreeCAD.Placement()
+            doc.commitTransaction(); doc.recompute()
+        except Exception as e:
+            doc.abortTransaction()
+            err("Corner joint failed:\n%s" % e)
+            return
+        info("Corner joint made.\n\n%s runs through; %s was extended to "
+             "reach it and cut to its face%s.\n\nThe through member is "
+             "untouched, so its length in the cut list is still its real "
+             "length."
+             % (through.Label, butt.Label,
+                "" if vals["gap"] <= 0 else
+                " with a %.1f mm gap" % vals["gap"]))
+
+
+class FrameMemberInfo:
+    def GetResources(self):
+        return {"Pixmap": _icon("meminfo"),
+                "MenuText": "Frame Member Info",
+                "ToolTip": "Length, section, material, mass and orientation "
+                           "of the selected members, with totals by "
+                           "section.", "Accel": "F, I"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        import math
+        doc = FreeCAD.ActiveDocument
+        members = [m for m in selected_members() if is_member(m)]
+        scope = "selected"
+        if not members:
+            members = [o for o in doc.Objects if is_member(o)]
+            scope = "every member in the document"
+        if not members:
+            info("No frame members in the document."); return
+        rows = []; tot_len = 0.0; tot_mass = 0.0
+        by_prof = {}
+        for m in members:
+            prof = getattr(m, "MemberProfile", "")
+            mat = getattr(m, "Material", DEFAULT_MAT)
+            s, e = skeleton(m)
+            L = s.distanceToPoint(e)
+            db = _section_db(prof)
+            A = db["A"] if db else 0.0
+            rho = MATERIALS.get(mat, MATERIALS[DEFAULT_MAT])[3]   # kg/mm3
+            mass = A * L * rho
+            d = unit(e - s)
+            # direction angles: from the horizontal plane, and in plan
+            incl = math.degrees(math.asin(max(-1.0, min(1.0, d.z))))
+            plan = math.degrees(math.atan2(d.y, d.x))
+            rows.append((str(m.Label), prof, mat, L, A, mass,
+                         "%.1f, %.1f, %.1f" % (s.x, s.y, s.z),
+                         "%.1f, %.1f, %.1f" % (e.x, e.y, e.z),
+                         incl, plan,
+                         float(getattr(m, "MemberTwist", 0.0)),
+                         getattr(m, "MemberAlign", "Center")))
+            tot_len += L; tot_mass += mass
+            p = by_prof.setdefault(prof, [0, 0.0, 0.0])
+            p[0] += 1; p[1] += L; p[2] += mass
+        rows.sort(key=lambda r: (r[1], -r[3]))
+        _sheet_out(doc, "MemberInfo",
+                   "FRAME MEMBER INFO - %d member(s), %s"
+                   % (len(members), scope),
+                   ["Member", "Section", "Material", "Length (mm)",
+                    "Area (mm2)", "Mass (kg)", "Start", "End",
+                    "Inclination (deg)", "Plan angle (deg)", "Twist (deg)",
+                    "Alignment"], rows)
+        _sheet_out(doc, "MemberInfoTotals",
+                   "TOTALS BY SECTION - %.1f m of member, %.1f kg"
+                   % (tot_len / 1000.0, tot_mass),
+                   ["Section", "Count", "Total length (m)", "Mass (kg)",
+                    "kg per m"],
+                   [(p, v[0], v[1] / 1000.0, v[2],
+                     (v[2] / (v[1] / 1000.0)) if v[1] > 0 else 0.0)
+                    for p, v in sorted(by_prof.items())])
+        doc.recompute()
+        lines = ["%-22s %4d  %8.2f m  %9.1f kg" % (p, v[0], v[1] / 1000.0,
+                                                   v[2])
+                 for p, v in sorted(by_prof.items())]
+        info("Frame member info - %d member(s), %s\n\n"
+             "%s\n%-22s %4d  %8.2f m  %9.1f kg\n\n"
+             "Mass uses the section's real area and the member's own "
+             "material, so a mixed-material frame totals correctly. Two "
+             "sheets were written: every member, and the totals by "
+             "section."
+             % (len(members), scope, "\n".join(lines), "TOTAL",
+                len(members), tot_len / 1000.0, tot_mass))
+
 # ── toolbar groups ───────────────────────────────────────────────
 # Ninety-nine commands laid out flat is two rows of identical little icons
 # across the whole window, which is how the toolbar looked. FreeCAD renders a
@@ -23110,14 +24441,16 @@ class GrpSection(_CmdGroup):
     TIP = "Add a size, change a member's profile, or rebuild members from " \
           "their sketch"
     CMDS = ("DynFrame_CustomSection", "DynFrame_ChangeProfile",
-            "DynFrame_InsertMembers", "DynFrame_RebuildFromSketch")
+            "DynFrame_InsertMembers", "DynFrame_RebuildFromSketch",
+            "DynFrame_FrameMemberInfo")
 
 
 class GrpModify(_CmdGroup):
     TEXT = "Modify"; ICON = "trim"
     TIP = "Lengthen, extend, trim, notch and miter"
     CMDS = ("DynFrame_LengthenShorten", "DynFrame_ExtendToFace",
-            "DynFrame_TrimButt", "DynFrame_Miter", "DynFrame_TrimToFace")
+            "DynFrame_TrimButt", "DynFrame_CornerJoint", "DynFrame_Miter",
+            "DynFrame_TrimToFace")
 
 
 class GrpPattern(_CmdGroup):
@@ -23135,8 +24468,9 @@ class GrpSketch(_CmdGroup):
 
 class GrpFeature(_CmdGroup):
     TEXT = "Features"; ICON = "hole"
-    TIP = "Holes and fillets on members"
-    CMDS = ("DynFrame_Hole", "DynFrame_QuickFillet")
+    TIP = "Holes, fillets and end caps on members"
+    CMDS = ("DynFrame_Hole", "DynFrame_QuickFillet",
+            "DynFrame_InsertEndCap")
 
 
 class GrpReport(_CmdGroup):
@@ -23233,6 +24567,13 @@ class GrpThermal(_CmdGroup):
             "DynFrame_FireThermal")
 
 
+class GrpFasten(_CmdGroup):
+    TEXT = "Fasten"; ICON = "preload"
+    TIP = "Bolt preload and load factor (VDI 2230), bolt group resistance " \
+          "and pin connections (EN 1993-1-8)"
+    CMDS = ("DynFrame_BoltPreload", "DynFrame_ClevisPin")
+
+
 class GrpSpring(_CmdGroup):
     TEXT = "Springs"; ICON = "springcomp"
     TIP = "Compression, extension and torsion helical springs (EN 13906) " \
@@ -23245,9 +24586,10 @@ class GrpPower(_CmdGroup):
     TEXT = "Power transmission"; ICON = "bearing"
     TIP = "Bearing life, parallel keys, splined connections, V-belt drives " \
           "and O-ring glands"
-    CMDS = ("DynFrame_BearingLife", "DynFrame_KeyDIN6885",
-            "DynFrame_SplineCheck", "DynFrame_VBeltDrive",
-            "DynFrame_ORingGroove")
+    CMDS = ("DynFrame_ShaftDesign", "DynFrame_SpurGearPair",
+            "DynFrame_BearingLife", "DynFrame_DiscCam",
+            "DynFrame_VBeltDrive", "DynFrame_KeyDIN6885",
+            "DynFrame_SplineCheck", "DynFrame_ORingGroove")
 
 
 class GrpCfd(_CmdGroup):
@@ -23283,6 +24625,7 @@ _add("DynFrame_GrpConnections", GrpConnections)
 _add("DynFrame_GrpOther", GrpOther)
 _add("DynFrame_GrpConcrete", GrpConcrete)
 _add("DynFrame_GrpThermal", GrpThermal)
+_add("DynFrame_GrpFasten", GrpFasten)
 _add("DynFrame_GrpSpring", GrpSpring)
 _add("DynFrame_GrpPower", GrpPower)
 _add("DynFrame_GrpCfd", GrpCfd)
@@ -23297,6 +24640,14 @@ _add("DynFrame_KeyDIN6885", KeyDIN6885)
 _add("DynFrame_SplineCheck", SplineCheck)
 _add("DynFrame_VBeltDrive", VBeltDrive)
 _add("DynFrame_ORingGroove", ORingGroove)
+_add("DynFrame_ShaftDesign", ShaftDesign)
+_add("DynFrame_SpurGearPair", SpurGearPair)
+_add("DynFrame_DiscCam", DiscCam)
+_add("DynFrame_BoltPreload", BoltPreload)
+_add("DynFrame_ClevisPin", ClevisPin)
+_add("DynFrame_InsertEndCap", InsertEndCap)
+_add("DynFrame_CornerJoint", CornerJoint)
+_add("DynFrame_FrameMemberInfo", FrameMemberInfo)
 _add("DynFrame_InsertMembers", InsertMembers)
 _add("DynFrame_RebuildFromSketch", RebuildFromSketch)
 _add("DynFrame_ChangeProfile", ChangeProfile)

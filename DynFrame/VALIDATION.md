@@ -290,6 +290,34 @@ the length and the cost becomes near-linear:
   the h₀/t at which the coded force curve first turns over gives **1.4142**
   against the theoretical √2 — a formula reproducing a threshold it was not
   given is what says it is the right formula.
+- **Shaft** — PL³/48EI, PL/4 and PL²/16EI all to **1e-12**; a stepped 40/30
+  shaft bracketed by the two uniform ones; and **Maxwell–Betti to 1e-12**
+  (load at 150 read at 430 equals load at 430 read at 150) — a property no
+  closed form is needed for and nothing but a correct assembly passes. A
+  shaft on one bearing is refused as the mechanism it is.
+- **Spur gears** — involute inverse round-trips to 1e-14; an unshifted pair
+  gives a_w = m(z₁+z₂)/2 and α_w = α to 1e-12; undercut limit **17.097**
+  teeth (textbook 17); a shifted pair satisfies inv(α_w) = inv(α) +
+  2(x₁+x₂)tanα/(z₁+z₂) to 1e-12; tooth thickness is m(π/2 + 2x·tanα) at the
+  reference circle to 1e-12, falls monotonically outwards and is undefined
+  inside the base circle; contact stress is checked to *be* the Hertz line
+  solution at the pitch point.
+- **Cams** — every law moves the follower exactly h; only cycloidal and the
+  polynomials start **and** finish at zero acceleration; peak accelerations
+  are asserted in order (parabolic 40.5 < harmonic 50.0 < 3-4-5 58.5 <
+  cycloidal 63.7 < 4-5-6-7 76.1), which is the trade the choice is about; v
+  and a agree with a finite difference of s to 6e-5 and 8e-6 (the parabolic
+  *acceleration* is excluded on purpose — it steps at mid-rise, which is the
+  law, not an error); and the peak pressure angle falls 31.8° → 15.9° as the
+  base circle grows.
+- **Bolt preload** — M12×1.75 gives d₂ = 10.8634, d₃ = 9.8529, A_s = 84.27
+  against the standard 10.863 / 9.853 / 84.3, from 3√3/8 and 17√3/24 written
+  out; Φ = 0.1506 from the integrated pressure cone, and a wider bearing face
+  lowers it; the 91.1 N·m for 40 kN splits into 11.1 helix + 35.1 flank +
+  44.8 head, each term asserted separately.
+- **Pins** — area, 2×0.6A·f_up/γ_M2, M_Rd = 1.5W_el·f_yp and
+  M_Ed = F(b+4c+2a)/8 to 1e-6, and closing a 1 mm gap drops the bending
+  utilisation 0.387 → 0.364.
 - **Power transmission** — the bearing **a1 derived from the Weibull slope**
   reproduces the published 0.62/0.53/0.44/0.33/0.21 to **0.8 %** and is
   exactly 1 at 90 %. **Hertz** line contact: the two expressions for p_max

@@ -42,6 +42,8 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
             return
 
         frame = ["DynFrame_InsertFrame", "DynFrame_CustomSection",
+                 "DynFrame_InsertEndCap", "DynFrame_CornerJoint",
+                 "DynFrame_FrameMemberInfo",
                  "DynFrame_InsertMembers",
                  "DynFrame_RebuildFromSketch",
                  "DynFrame_ChangeProfile", "DynFrame_LengthenShorten",
@@ -120,8 +122,8 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
         tb_design = ["DynFrame_GrpSteel",           # check it to a code
                      "DynFrame_GrpConnections", "DynFrame_GrpConcrete",
                      "DynFrame_GrpOther", "DynFrame_GrpThermal"]
-        tb_machine = ["DynFrame_GrpPower", "DynFrame_GrpSpring",
-                      "DynFrame_ToleranceAnalysis"]
+        tb_machine = ["DynFrame_GrpPower", "DynFrame_GrpFasten",
+                      "DynFrame_GrpSpring", "DynFrame_ToleranceAnalysis"]
         tb_cfd = ["DynFrame_CfdStudy", "DynFrame_GrpCfd"]
         self.appendToolbar("DynFrame · Frame", tb_frame)
         self.appendToolbar("DynFrame · Analysis", tb_analysis)
@@ -131,9 +133,12 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
         self.appendToolbar("DynFrame · View", setup)
         machine = ["DynFrame_SpringCompression", "DynFrame_SpringExtension",
                    "DynFrame_SpringTorsion", "DynFrame_SpringBelleville",
-                   "DynFrame_BearingLife", "DynFrame_KeyDIN6885",
-                   "DynFrame_SplineCheck", "DynFrame_VBeltDrive",
-                   "DynFrame_ORingGroove", "DynFrame_ToleranceAnalysis"]
+                   "DynFrame_ShaftDesign", "DynFrame_SpurGearPair",
+                   "DynFrame_BearingLife", "DynFrame_DiscCam",
+                   "DynFrame_VBeltDrive", "DynFrame_KeyDIN6885",
+                   "DynFrame_SplineCheck", "DynFrame_ORingGroove",
+                   "DynFrame_BoltPreload", "DynFrame_ClevisPin",
+                   "DynFrame_ToleranceAnalysis"]
         self.appendMenu(["DynFrame", "Machine design"], machine)
         self.appendMenu(["DynFrame", "Frame"], frame)
         self.appendMenu(["DynFrame", "Modify"], pattern + skel + model)

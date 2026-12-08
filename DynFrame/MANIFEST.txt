@@ -35,6 +35,7 @@ icons/buildtable.svg
 icons/bulk.svg
 icons/calcnote.svg
 icons/calculate.svg
+icons/cam.svg
 icons/case.svg
 icons/cfd.svg
 icons/cfd_bc.svg
@@ -51,16 +52,19 @@ icons/check.svg
 icons/circpattern.svg
 icons/cladding.svg
 icons/clear.svg
+icons/clevis.svg
 icons/combfooting.svg
 icons/combo.svg
 icons/composite.svg
 icons/convert.svg
+icons/corner.svg
 icons/csketch.svg
 icons/customsection.svg
 icons/cutlist.svg
 icons/deflection.svg
 icons/diagram.svg
 icons/dynframe.svg
+icons/endcap.svg
 icons/endplate.svg
 icons/envelope.svg
 icons/export.svg
@@ -70,6 +74,7 @@ icons/fatigue.svg
 icons/fillet.svg
 icons/fire.svg
 icons/footfall.svg
+icons/gear.svg
 icons/grid.svg
 icons/groups.svg
 icons/harmonic.svg
@@ -82,6 +87,7 @@ icons/lengthen.svg
 icons/load.svg
 icons/masonry.svg
 icons/member.svg
+icons/meminfo.svg
 icons/mirror.svg
 icons/miter.svg
 icons/modal.svg
@@ -94,6 +100,7 @@ icons/panel.svg
 icons/pile.svg
 icons/plastic.svg
 icons/plate.svg
+icons/preload.svg
 icons/punch.svg
 icons/pushover.svg
 icons/rcbeam.svg
@@ -105,6 +112,7 @@ icons/release.svg
 icons/results.svg
 icons/seismic.svg
 icons/settle.svg
+icons/shaft.svg
 icons/sketch3d.svg
 icons/snow.svg
 icons/spectrum.svg

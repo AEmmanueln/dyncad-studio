@@ -5977,6 +5977,228 @@ print("  O-ring: %.3f mm cord at 20 %% squeeze gives a %.3f deep, %.3f wide "
       "width is a volume answer, not a table one"
       % (3.53, _dep, _wid, 100 * _fill))
 print("power transmission OK")
+# =====================================================================
+# Shaft, gears, cams, bolt preload, pins
+# =====================================================================
+print("\n== Shaft ==")
+_Esh = 206000.0
+_Ls, _Ps, _Ds = 600.0, 5000.0, 40.0
+_Ish = _mtb.pi * _Ds ** 4 / 64.0
+_r = C._shaft_solve([(_Ls, _Ds, 0.0)], [0.0, _Ls], [(_Ls / 2, -_Ps, 0.0)],
+                    _Esh)
+assert _r is not None
+_xs, _w, _th, _Mo, _V = _r
+_im = min(range(len(_xs)), key=lambda i: abs(_xs[i] - _Ls / 2))
+_exd = -_Ps * _Ls ** 3 / (48.0 * _Esh * _Ish)
+assert abs(_w[_im] / _exd - 1.0) < 1e-12, (_w[_im], _exd)
+assert abs(_Mo[_im] - _Ps * _Ls / 4.0) < 1e-6
+assert abs(abs(_th[0]) - _Ps * _Ls ** 2 / (16.0 * _Esh * _Ish)) < 1e-12
+print("  simply supported, central load: deflection PL^3/48EI, moment PL/4 "
+      "and end slope PL^2/16EI all to 1e-12")
+# a cantilever: the same solver, both restraints at one end is not allowed,
+# so use a long span with the load at the tip of an overhang instead - and
+# check the STEPPED shaft is bracketed by the two uniform ones
+_r2 = C._shaft_solve([(300.0, 40.0, 0.0), (300.0, 30.0, 0.0)], [0.0, 600.0],
+                     [(300.0, -_Ps, 0.0)], _Esh)
+_I30 = _mtb.pi * 30.0 ** 4 / 64.0
+_wst = _r2[1][min(range(len(_r2[0])), key=lambda i: abs(_r2[0][i] - 300.0))]
+assert _exd > _wst > -_Ps * _Ls ** 3 / (48.0 * _Esh * _I30), _wst
+print("  a 40/30 stepped shaft deflects %.4f mm, between the all-40 %.4f "
+      "and the all-30 %.4f" % (_wst, _exd, -_Ps * _Ls ** 3 / (48 * _Esh * _I30)))
+# Maxwell-Betti: load at A and read B must equal load at B and read A. No
+# closed form is needed for it and nothing but a correct assembly passes.
+_a, _b = 150.0, 430.0
+# both cases are meshed at BOTH points - a zero load still plants a node,
+# and without one there is nothing at the far station to read
+_rA = C._shaft_solve([(600.0, 40.0, 0.0)], [0.0, 600.0],
+                     [(_a, -1000.0, 0.0), (_b, 0.0, 0.0)], _Esh)
+_rB = C._shaft_solve([(600.0, 40.0, 0.0)], [0.0, 600.0],
+                     [(_b, -1000.0, 0.0), (_a, 0.0, 0.0)], _Esh)
+_iB = min(range(len(_rA[0])), key=lambda i: abs(_rA[0][i] - _b))
+_iA = min(range(len(_rB[0])), key=lambda i: abs(_rB[0][i] - _a))
+assert abs(_rA[1][_iB] / _rB[1][_iA] - 1.0) < 1e-12
+print("  Maxwell-Betti holds to 1e-12: load at 150 read at 430 equals load "
+      "at 430 read at 150 (%.6e mm)" % _rA[1][_iB])
+assert C._shaft_solve([(600.0, 40.0, 0.0)], [0.0], [], _Esh) is None
+_st = C._shaft_stress(750e3, 350e3, 40.0, 0.0, 1.0)
+_W = _mtb.pi * 40.0 ** 3 / 32.0
+assert abs(_st[0] - 750e3 / _W) < 1e-9 and abs(_st[1] - 350e3 / (2 * _W)) < 1e-9
+assert abs(_st[2] - _mtb.sqrt(_st[0] ** 2 + 3 * _st[1] ** 2)) < 1e-12
+print("  stress: bending M/W, torsion T/2W and von Mises sqrt(s^2+3t^2) "
+      "exactly; a shaft on one bearing is refused as the mechanism it is")
+
+print("\n== Spur gears ==")
+for _deg in (14.5, 20.0, 25.0, 30.0):
+    _al = _mtb.radians(_deg)
+    assert abs(C._inv_inverse(C._inv(_al)) - _al) < 1e-14, _deg
+print("  the involute inverse round-trips to 1e-14 from 14.5 to 30 degrees")
+_G = C._gear_pair(3.0, 20, 40, 20.0, 0.0, 0.0)
+assert abs(_G["aw"] - 3.0 * 60 / 2.0) < 1e-12          # unshifted: m(z1+z2)/2
+assert abs(_mtb.degrees(_G["alpha_w"]) - 20.0) < 1e-12  # and alpha_w = alpha
+assert abs(_G["db1"] - 60.0 * _mtb.cos(_mtb.radians(20.0))) < 1e-12
+assert abs(_G["zmin"] - 2.0 / _mtb.sin(_mtb.radians(20.0)) ** 2) < 1e-12
+assert abs(_G["zmin"] - 17.097) < 0.001
+assert 1.4 < _G["eps"] < 1.8, _G["eps"]
+print("  an unshifted 20 deg pair has aw = m(z1+z2)/2 and alpha_w = alpha "
+      "to 1e-12; the undercut limit is %.3f teeth (the textbook 17) and the "
+      "contact ratio %.4f" % (_G["zmin"], _G["eps"]))
+_G2 = C._gear_pair(3.0, 20, 40, 20.0, 0.5, 0.3)
+assert _G2["aw"] > _G["aw"] and _G2["alpha_w"] > _G["alpha_w"]
+assert abs(C._inv(_G2["alpha_w"]) - (C._inv(_G["alpha"])
+           + 2 * 0.8 * _mtb.tan(_G["alpha"]) / 60.0)) < 1e-12
+print("  a shifted pair opens to %.4f mm at %.4f deg, and the working angle "
+      "satisfies inv(aw) = inv(a) + 2(x1+x2)tan(a)/(z1+z2) to 1e-12"
+      % (_G2["aw"], _mtb.degrees(_G2["alpha_w"])))
+for _x in (0.0, 0.5, -0.3):
+    _s = C._gear_tooth_thickness(3.0, 20, _mtb.radians(20.0), _x, 60.0)
+    assert abs(_s - 3.0 * (_mtb.pi / 2 + 2 * _x * _mtb.tan(_mtb.radians(20.0)))) < 1e-12
+# thickness must shrink as the radius grows, and vanish before the tip of a
+# very pointed tooth
+_prev = 1e9
+for _dy in (56.4, 58.0, 60.0, 62.0, 64.0, 66.0):
+    _s = C._gear_tooth_thickness(3.0, 20, _mtb.radians(20.0), 0.0, _dy)
+    assert _s is not None and _s < _prev, (_dy, _s)
+    _prev = _s
+assert C._gear_tooth_thickness(3.0, 20, _mtb.radians(20.0), 0.0, 40.0) is None
+print("  tooth thickness is m(pi/2 + 2x tan a) at the reference circle to "
+      "1e-12 for three shifts, falls monotonically outwards, and is "
+      "undefined inside the base circle")
+_Ftg = 2.0 * 150e3 / 60.0
+_bend = C._gear_bending(_Ftg, 30.0, 3.0, 20, _mtb.radians(20.0), 0.0,
+                        _G["df1"], 1.6)
+_hz = C._gear_contact(_Ftg, 30.0, 60.0, 2.0, _G["alpha_w"], 206000.0, 0.3,
+                      206000.0, 0.3)
+assert _bend and _bend[0] > 0 and _hz and _hz[0] > 0
+# a 20-tooth 20 deg gear has its root circle INSIDE its base circle, so the
+# section is taken at the base circle and the fact is reported
+assert _bend[4] is True and abs(_bend[3] - _G["db1"]) < 1e-9
+# a big gear has its root outside the base circle and is not clipped
+_bigb = C._gear_bending(_Ftg, 30.0, 3.0, 60, _mtb.radians(20.0), 0.0,
+                        C._gear_pair(3.0, 60, 60, 20.0)["df1"], 1.6)
+assert _bigb and _bigb[4] is False
+print("  the 20-tooth pinion's root circle (%.2f) is inside its base circle "
+      "(%.2f), where there is no involute - the section is taken at the "
+      "base circle and said to be, which errs thin and so high. A 60-tooth "
+      "gear is not clipped." % (_G["df1"], _G["db1"]))
+# the contact stress is the Hertz solution and nothing else - check it
+# against _hertz_line called directly on the pitch-point radii
+_r1 = 60.0 * _mtb.sin(_G["alpha_w"]) / 2.0
+_hz2 = C._hertz_line(_Ftg / _mtb.cos(_G["alpha_w"]) / 30.0, _r1, 2.0 * _r1,
+                     206000.0, 0.3, 206000.0, 0.3)
+assert abs(_hz[0] / _hz2[0] - 1.0) < 1e-12
+print("  root bending %.0f N/mm2 off the real root section, and contact "
+      "%.0f N/mm2 which is the Hertz line solution at the pitch point and "
+      "nothing else" % (_bend[0], _hz[0]))
+
+print("\n== Cams ==")
+_h, _beta = 25.0, _mtb.radians(90.0)
+_zero_end = ("Cycloidal", "Polynomial 3-4-5", "Polynomial 4-5-6-7")
+_peaks = {}
+for _law in C._CAM_LAWS:
+    _s0 = C._cam_motion(_law, 0.0, _h, _beta)
+    _s1 = C._cam_motion(_law, 1.0, _h, _beta)
+    assert abs(_s0[0]) < 1e-12 and abs(_s1[0] - _h) < 1e-9, _law
+    _am = max(abs(C._cam_motion(_law, i / 400.0, _h, _beta)[2])
+              for i in range(401))
+    _peaks[_law] = _am
+    if _law in _zero_end:
+        assert abs(_s0[2]) < 1e-9 and abs(_s1[2]) < 1e-9, (_law, _s0[2])
+    elif not _law.startswith("Constant velocity"):
+        assert abs(_s0[2]) > 1e-6, _law
+print("  every law moves the follower exactly h over the rise; only the "
+      "cycloidal and the polynomials start AND finish at zero acceleration, "
+      "which is the whole difference between them")
+# the smoother the ends, the higher the peak - that trade is the design
+assert _peaks["Constant acceleration (parabolic)"] < _peaks["Simple harmonic"]
+assert _peaks["Simple harmonic"] < _peaks["Polynomial 3-4-5"]
+assert _peaks["Polynomial 3-4-5"] < _peaks["Cycloidal"]
+assert _peaks["Cycloidal"] < _peaks["Polynomial 4-5-6-7"]
+print("  and they pay for it in peak acceleration: parabolic %.1f < "
+      "harmonic %.1f < 3-4-5 %.1f < cycloidal %.1f < 4-5-6-7 %.1f"
+      % tuple(_peaks[k] for k in
+              ("Constant acceleration (parabolic)", "Simple harmonic",
+               "Polynomial 3-4-5", "Cycloidal", "Polynomial 4-5-6-7")))
+# derivatives by finite difference. The parabolic law is excluded from the
+# ACCELERATION check on purpose: it steps at mid-rise, so a central
+# difference across the step is meaningless - that discontinuity is the law.
+_wv = _wa = 0.0
+for _law in C._CAM_LAWS:
+    for _i in range(1, 200):
+        _tau = _i / 200.0
+        _d = 1e-6
+        _sm = C._cam_motion(_law, _tau - _d, _h, _beta)[0]
+        _sp = C._cam_motion(_law, _tau + _d, _h, _beta)[0]
+        _vm = C._cam_motion(_law, _tau - _d, _h, _beta)[1]
+        _vp = C._cam_motion(_law, _tau + _d, _h, _beta)[1]
+        _s, _v, _a, _j = C._cam_motion(_law, _tau, _h, _beta)
+        if abs(_v) > 1e-9:
+            _wv = max(_wv, abs((_sp - _sm) / (2 * _d * _beta) / _v - 1.0))
+        if abs(_a) > 1e-9 and not _law.startswith("Constant acceleration"):
+            _wa = max(_wa, abs((_vp - _vm) / (2 * _d * _beta) / _a - 1.0))
+assert _wv < 2e-3 and _wa < 1e-4, (_wv, _wa)
+print("  v and a agree with a finite difference of s to %.0e and %.0e over "
+      "every law (the parabolic acceleration is excluded: it STEPS at "
+      "mid-rise, which is the law, not an error)" % (_wv, _wa))
+# a bigger base circle always lowers the pressure angle - the one cure that
+# always works
+_prev = 99.0
+for _Rb in (30.0, 40.0, 60.0, 90.0):
+    _p = C._cam_profile("Cycloidal", 25.0, _beta, _Rb, 10.0, 0.0)
+    assert _p is not None and _p[2] < _prev, _Rb
+    _prev = _p[2]
+print("  the peak pressure angle falls from %.1f to %.1f deg as the base "
+      "circle goes 30 to 90 mm - the cure that always works"
+      % (_mtb.degrees(C._cam_profile("Cycloidal", 25.0, _beta, 30.0, 10.0,
+                                     0.0)[2]), _mtb.degrees(_prev)))
+assert C._cam_profile("Cycloidal", 25.0, _beta, 5.0, 2.0, 20.0) is None
+
+print("\n== Bolt preload and pins ==")
+_d2, _d3, _As = C._thread_geom(12.0, 1.75)
+for (_g, _w2, _std) in ((_d2, 10.863, "d2"), (_d3, 9.853, "d3"),
+                        (_As, 84.3, "As")):
+    assert abs(_g - _w2) < 0.05, (_std, _g, _w2)
+print("  M12x1.75 gives d2 = %.4f, d3 = %.4f and As = %.2f against the "
+      "standard 10.863, 9.853 and 84.3 - the 0.6495 and 1.2269 are "
+      "3sqrt(3)/8 and 17sqrt(3)/24 written out, not recalled"
+      % (_d2, _d3, _As))
+_dS = C._bolt_compliance(40.0, 12.0, _As, 206000.0)
+_dP = C._member_compliance(40.0, 13.0, 18.0, 206000.0)
+_Phi = _dP / (_dS + _dP)
+assert 0.05 < _Phi < 0.30, _Phi
+assert C._member_compliance(40.0, 18.0, 13.0, 206000.0) is None
+# a stiffer stack of members, or a longer bolt, must lower Phi
+assert C._member_compliance(40.0, 13.0, 30.0, 206000.0) < _dP
+print("  the pressure cone is integrated, not transcribed: Phi = %.4f for "
+      "an M12 through 40 mm of steel, in the 0.1 to 0.2 a steel joint "
+      "gives, and a wider bearing face lowers it" % _Phi)
+_MA, _MG = C._bolt_torque(40000.0, 1.75, _d2, 0.14, 16.0, 0.14)
+_helix = 40000.0 * 1.75 / (2 * _mtb.pi)
+_flank = 40000.0 * 0.5 * _d2 * 0.14 / _mtb.cos(_mtb.radians(30.0))
+_head = 40000.0 * 0.14 * 8.0
+assert abs(_MG - (_helix + _flank)) < 1e-6
+assert abs(_MA - (_helix + _flank + _head)) < 1e-6
+print("  40 kN preload needs %.1f N.m: %.1f of helix, %.1f of thread flank "
+      "and %.1f under the head, each term derived rather than rolled into "
+      "a constant" % (_MA / 1e3, _helix / 1e3, _flank / 1e3, _head / 1e3))
+_pin = C._pin_check(150e3, 40.0, 25.0, 15.0, 490.0, 355.0, 355.0,
+                    25.0, 15.0, 1.0, 1.0, 1.25)
+_Apin = _mtb.pi * 400.0
+assert abs(_pin["A"] - _Apin) < 1e-9
+assert abs(_pin["FvRd"] - 2 * 0.6 * _Apin * 490.0 / 1.25) < 1e-6
+assert abs(_pin["MRd"] - 1.5 * (_mtb.pi * 40.0 ** 3 / 32.0) * 355.0) < 1e-6
+assert abs(_pin["MEd"] - 150e3 * (15.0 + 4.0 + 50.0) / 8.0) < 1e-6
+assert abs(_pin["u_combined"] - (_pin["u_bending"] ** 2
+                                 + _pin["u_shear"] ** 2)) < 1e-12
+# closing the gap is the cheapest fix, and the numbers have to show it
+_tight = C._pin_check(150e3, 40.0, 25.0, 15.0, 490.0, 355.0, 355.0,
+                      25.0, 15.0, 0.0, 1.0, 1.25)
+assert _tight["u_bending"] < _pin["u_bending"]
+print("  pin: area, shear 2 x 0.6 A fup/gM2, MRd = 1.5 Wel fyp and "
+       "MEd = F(b + 4c + 2a)/8 all to 1e-6, and closing a 1 mm gap takes "
+       "the bending utilisation from %.3f to %.3f"
+      % (_pin["u_bending"], _tight["u_bending"]))
+print("shaft, gears, cams, bolts and pins OK")
+
 
 
 

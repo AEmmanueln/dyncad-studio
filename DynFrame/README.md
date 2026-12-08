@@ -43,6 +43,26 @@ that float around for springs are a minefield of unit conventions.
   curve, stress at the upper inner edge, and series/parallel stacking. Its
   character is set by h₀/t: below √2 it stiffens all the way to flat, above
   it the curve turns over and the spring snaps through.
+- **Bearing Life (ISO 281)** — L10 = (C/P)^p, p = 3 for a ball and 10/3 for
+  a roller, life in hours, static safety. The **reliability factor a1 is
+  derived** from the Weibull slope of 1.5 rather than looked up, and
+  reproduces the published 0.62/0.53/0.44/0.33/0.21 to 0.8 %. C, C0, X and Y
+  are catalogue values you supply — the command says so.
+- **Parallel Key (DIN 6885)** — bearing pressure and shear from F = 2T/d,
+  with the standard section suggested for the shaft, the width lost off a
+  round-ended key, and the 0.75 share two keys really achieve.
+- **Splined Connection** — contact pressure at the mean diameter. The share
+  factor k is the point: the teeth cannot all carry equally, so designing on
+  k = 1 overstates a spline by a third.
+- **V-Belt Drive** — the *mechanics*, not a rating table. Exact open-belt
+  length (with the series formula shown beside it so the error is visible),
+  wrap angles, belt speed, centrifugal tension, and the tensions at the
+  point of slipping from the capstan equation with the wedge factor
+  f/sin(β/2) — which is the entire reason a V-belt beats a flat one.
+- **O-Ring Groove** — depth from squeeze, **width from fill**: rubber is
+  incompressible, so the gland is a volume problem before it is a sealing
+  one. Stretch, extrusion gap against pressure, and the squeeze band for
+  static, reciprocating or rotary duty.
 - **Tolerance Analysis** — worst case, RSS and Monte Carlo on a dimension
   chain read from a sheet, with Cp/Cpk, parts per million outside a
   requirement, and a ranked list of **which contributor to tighten first**.

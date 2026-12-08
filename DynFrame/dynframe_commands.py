@@ -21708,6 +21708,199 @@ def _belleville_flat(h0, t):
     sqrt(2) it stiffens throughout, above it the force curve turns over."""
     return (h0 / t) if t > 0 else 0.0
 
+# ── power transmission ─────────────────────────────────────────────
+# Where a standard's answer is a TABLE - a bearing's dynamic capacity, a
+# belt's rated power, a gear's form factor - the table is asked for rather
+# than invented. Where the answer is mechanics, the mechanics is done: the
+# capstan equation, Hertz, the Weibull life exponent. That line is drawn
+# deliberately, and each command says which side of it a number came from.
+def _bearing_a1(R, beta=1.5):
+    """Reliability factor a1 for bearing life, from the Weibull slope.
+
+    Bearing fatigue life is Weibull-distributed with a slope of about 1.5,
+    so the life at reliability R relative to the 90 % life is
+    (ln(1/R) / ln(1/0.9))^(1/beta). That is a derivation, not a lookup, and
+    it reproduces the published table: 0.62 at 95 %, 0.53 at 96 %, 0.44 at
+    97 %, 0.33 at 98 %, 0.21 at 99 %."""
+    import math
+    if not (0.0 < R < 1.0):
+        return None
+    return (math.log(1.0 / R) / math.log(1.0 / 0.9)) ** (1.0 / beta)
+
+
+def _bearing_life(C, P, p=3.0):
+    """Basic rating life L10 in MILLION revolutions, (C/P)^p. p is 3 for
+    ball bearings and 10/3 for roller bearings - the exponents come from
+    the contact: point contact for a ball, line contact for a roller."""
+    if P <= 0.0 or C <= 0.0:
+        return float("inf")
+    return (C / P) ** p
+
+
+def _bearing_hours(L10, rpm):
+    """Life in hours from life in million revolutions."""
+    if rpm <= 0.0:
+        return float("inf")
+    return L10 * 1e6 / (60.0 * rpm)
+
+
+def _bearing_P(Fr, Fa, X=1.0, Y=0.0):
+    """Equivalent dynamic load P = X Fr + Y Fa. X and Y depend on the
+    bearing type and on Fa/C0 and are catalogue values; the arithmetic is
+    all that is done here."""
+    return X * abs(Fr) + Y * abs(Fa)
+
+
+def _hertz_line(Fl, R1, R2, E1, nu1, E2, nu2):
+    """(max contact pressure, half contact width) for two parallel
+    cylinders pressed together, load Fl per unit length.
+
+    1/E* = (1-nu1^2)/E1 + (1-nu2^2)/E2,  1/R = 1/R1 + 1/R2,
+    b = sqrt(4 Fl R/(pi E*)),  pmax = 2 Fl/(pi b) = sqrt(Fl E*/(pi R)).
+    A negative R2 is a concave surface, which is how a roller in a race is
+    treated. Returns None when the curvatures cancel."""
+    import math
+    if Fl <= 0.0:
+        return 0.0, 0.0
+    iE = (1.0 - nu1 * nu1) / E1 + (1.0 - nu2 * nu2) / E2
+    Es = 1.0 / iE
+    iR = (1.0 / R1 if R1 else 0.0) + (1.0 / R2 if R2 else 0.0)
+    if abs(iR) < 1e-15:
+        return None
+    R = 1.0 / iR
+    if R <= 0.0:
+        return None
+    b = math.sqrt(4.0 * Fl * R / (math.pi * Es))
+    return 2.0 * Fl / (math.pi * b), b
+
+
+# DIN 6885-1 parallel keys: shaft diameter band -> (b, h). The CHECK below
+# does not depend on this table - it works on whatever section is entered -
+# but suggesting the standard size for a shaft saves looking it up.
+_KEY_TABLE = [(8, 2, 2), (10, 3, 3), (12, 4, 4), (17, 5, 5), (22, 6, 6),
+              (30, 8, 7), (38, 10, 8), (44, 12, 8), (50, 14, 9),
+              (58, 16, 10), (65, 18, 11), (75, 20, 12), (85, 22, 14),
+              (95, 25, 14), (110, 28, 16), (130, 32, 18), (150, 36, 20),
+              (170, 40, 22), (200, 45, 25), (230, 50, 28)]
+
+
+def _key_suggest(d):
+    """(b, h) for a shaft of diameter d, per DIN 6885-1. The band is 'over
+    the previous entry, up to and including this one'."""
+    for (dmax, b, h) in _KEY_TABLE:
+        if d <= dmax:
+            return b, h
+    return _KEY_TABLE[-1][1], _KEY_TABLE[-1][2]
+
+
+def _key_check(T, d, b, h, l, kind="A", z=1, t_carry=None, phi=None):
+    """(bearing pressure, shear stress, effective length) for a parallel key.
+
+    The tangential force at the shaft surface is F = 2T/d. It bears on the
+    key's flank over the carrying height and shears across the key's width.
+    A round-ended (form A) key loses one width of its length to the ends.
+    Two keys do not share equally - DIN 6892 takes 0.75 - because neither
+    the fits nor the cutting are good enough to make them."""
+    if d <= 0 or l <= 0 or b <= 0 or h <= 0:
+        return None
+    leff = max(0.0, l - b) if str(kind).upper().startswith("A") else l
+    if leff <= 0.0:
+        return None
+    if t_carry is None:
+        t_carry = h / 2.0                 # the hub keyway's share of h
+    if phi is None:
+        phi = 1.0 if z <= 1 else 0.75
+    F = 2.0 * T / d
+    p = F / (leff * t_carry * z * phi)
+    tau = F / (leff * b * z * phi)
+    return p, tau, leff
+
+
+def _spline_check(T, D, d, l, z, c=0.0, k=0.75):
+    """(contact pressure, mean diameter, working height) for a straight-
+    sided spline.
+
+    Same idea as a key, repeated z times around the shaft: the tangential
+    force acts at the mean diameter and bears on the flanks. k is the share
+    factor - the teeth cannot all carry equally, and 0.75 is the usual
+    allowance for that."""
+    if D <= d or l <= 0 or z <= 0:
+        return None
+    dm = (D + d) / 2.0
+    h = (D - d) / 2.0 - 2.0 * c
+    if h <= 0.0:
+        return None
+    F = 2.0 * T / dm
+    return F / (h * l * z * k), dm, h
+
+
+def _belt_geometry(D, d, C):
+    """(exact belt length, wrap angle on the small pulley, wrap on the
+    large, approximate length) for an open belt drive.
+
+    The exact open-belt length is 2 C cos(gamma) + (pi + 2 gamma) R
+    + (pi - 2 gamma) r with gamma = asin((R - r)/C) - straight tangents plus
+    the two arcs. The formula usually quoted,
+    2C + pi(D + d)/2 + (D - d)^2/(4C), is its series expansion; both are
+    returned so the error is visible rather than assumed small."""
+    import math
+    R = D / 2.0; r = d / 2.0
+    if C <= abs(R - r):
+        return None
+    g = math.asin((R - r) / C)
+    Lex = 2.0 * C * math.cos(g) + (math.pi + 2.0 * g) * R \
+        + (math.pi - 2.0 * g) * r
+    th_s = math.pi - 2.0 * g              # wrap on the SMALL pulley
+    th_l = math.pi + 2.0 * g
+    Lap = 2.0 * C + math.pi * (D + d) / 2.0 + (D - d) ** 2 / (4.0 * C)
+    return Lex, th_s, th_l, Lap
+
+
+def _belt_tensions(P, v, theta, f, beta_deg, mprime):
+    """(tight-side tension, slack-side, centrifugal, limiting ratio) for a
+    V-belt at the point of slipping.
+
+    A V-belt wedges, so the capstan equation uses an effective friction
+    coefficient f/sin(beta/2) - that wedging is the whole reason a V-belt
+    beats a flat one. Centrifugal tension does no work but must be carried,
+    and at high belt speed it is what limits the drive:
+
+        (T1 - Tc)/(T2 - Tc) = exp(f theta / sin(beta/2)),  P = (T1 - T2) v
+
+    mprime is the belt mass per metre, beta the included groove angle."""
+    import math
+    if v <= 0.0:
+        return None
+    Tc = mprime * v * v
+    k = math.exp(f * theta / math.sin(math.radians(beta_deg) / 2.0))
+    dT = P / v                              # T1 - T2
+    if k <= 1.0:
+        return None
+    T2 = dT / (k - 1.0) + Tc
+    T1 = T2 + dT
+    return T1, T2, Tc, k
+
+
+def _oring_gland(cord, sq, id_ring, groove_id, nseal=1):
+    """(groove depth, groove width for 85 % fill, squeeze mm, stretch %,
+    fill at that width) for an O-ring in a rectangular gland.
+
+    Depth follows from the squeeze. The width follows from FILL: the rubber
+    is incompressible, so the groove must hold the ring's cross-section with
+    room to spare - about 85 % is the usual target, because under 60 % the
+    ring can roll and over 90 % it has nowhere to go when it swells or gets
+    hot. Stretch on the inner diameter should stay within about 5 %, since a
+    stretched ring is also a thinner one."""
+    import math
+    if cord <= 0.0 or not (0.0 < sq < 0.5):
+        return None
+    depth = cord * (1.0 - sq)
+    Aring = math.pi * cord * cord / 4.0
+    width = Aring / (0.85 * depth)
+    stretch = 100.0 * (groove_id - id_ring) / id_ring if id_ring > 0 else 0.0
+    fill = Aring / (depth * width) if (depth * width) > 0 else 0.0
+    return depth, width, cord * sq, stretch, fill
+
 # ── tolerance stack-up ─────────────────────────────────────────────
 # Three ways of adding tolerances, which disagree on purpose.
 #
@@ -22384,6 +22577,507 @@ class ToleranceAnalysis:
                 rows[0][0] if rows else "-", rows[0][1] if rows else 0.0,
                 capline))
 
+class BearingLife:
+    _TYPES = {"Deep groove ball": 3.0, "Angular contact ball": 3.0,
+              "Self-aligning ball": 3.0, "Cylindrical roller": 10.0 / 3.0,
+              "Tapered roller": 10.0 / 3.0, "Spherical roller": 10.0 / 3.0,
+              "Needle roller": 10.0 / 3.0}
+
+    def GetResources(self):
+        return {"Pixmap": _icon("bearing"), "MenuText": "Bearing Life (ISO 281)",
+                "ToolTip": "Basic and adjusted rating life of a rolling "
+                           "bearing from its catalogue capacity and the "
+                           "loads on it.", "Accel": "M, B"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Bearing Life (ISO 281)", [
+            {"key": "_i", "kind": "info", "default":
+             "L10 = (C/P)^p, with p = 3 for a ball bearing and 10/3 for a "
+             "roller - the exponents come from the contact itself, point "
+             "against line.\n\nC, C0 and the X/Y load factors are CATALOGUE "
+             "values for the bearing you have chosen; take them from the "
+             "maker's table. Everything else here is computed. The "
+             "reliability factor a1 is derived from the Weibull slope of "
+             "1.5 rather than looked up, and reproduces the published table "
+             "to better than 1 %."},
+            {"key": "typ", "label": "Bearing type", "kind": "combo",
+             "options": list(self._TYPES.keys()), "default": "Deep groove ball"},
+            {"key": "C", "label": "Dynamic capacity C (kN) - from catalogue",
+             "kind": "float", "default": 19.5},
+            {"key": "C0", "label": "Static capacity C0 (kN) - from catalogue",
+             "kind": "float", "default": 11.2},
+            {"key": "Fr", "label": "Radial load Fr (kN)", "kind": "float",
+             "default": 3.0},
+            {"key": "Fa", "label": "Axial load Fa (kN)", "kind": "float",
+             "default": 0.0},
+            {"key": "X", "label": "X factor - from catalogue", "kind": "float",
+             "default": 1.0, "decimals": 3},
+            {"key": "Y", "label": "Y factor - from catalogue", "kind": "float",
+             "default": 0.0, "decimals": 3},
+            {"key": "n", "label": "Speed (rev/min)", "kind": "float",
+             "default": 1450.0},
+            {"key": "R", "label": "Required reliability", "kind": "combo",
+             "options": ["90 % (the basic L10)", "95 %", "96 %", "97 %",
+                         "98 %", "99 %"], "default": "90 % (the basic L10)"},
+        ])
+        if not vals:
+            return
+        p = self._TYPES.get(vals["typ"], 3.0)
+        Cc = max(1e-9, vals["C"]) * 1e3; C0 = max(1e-9, vals["C0"]) * 1e3
+        Fr = vals["Fr"] * 1e3; Fa = vals["Fa"] * 1e3
+        P = _bearing_P(Fr, Fa, vals["X"], vals["Y"])
+        if P <= 0.0:
+            info("With no load there is no fatigue life to compute - but a "
+                 "bearing still needs a minimum load to keep its rolling "
+                 "elements rolling instead of skidding."); return
+        L10 = _bearing_life(Cc, P, p)
+        L10h = _bearing_hours(L10, vals["n"])
+        Rtxt = str(vals["R"]).split(" ")[0]
+        Rv = float(Rtxt) / 100.0
+        a1 = 1.0 if Rv >= 0.9 else (_bearing_a1(Rv) or 1.0)
+        Lnh = L10h * a1
+        P0 = max(abs(Fr), 0.6 * abs(Fr) + 0.5 * abs(Fa))     # ISO 76 ball
+        S0 = C0 / P0 if P0 > 0 else float("inf")
+        msgs = []
+        if P > 0.5 * Cc:
+            msgs.append("P is over half of C: the bearing is working very "
+                        "hard and the life equation is outside the range it "
+                        "was fitted over.")
+        if S0 < 1.0:
+            msgs.append("Static safety C0/P0 = %.2f is below 1: the races "
+                        "will take a permanent indentation before fatigue "
+                        "ever matters." % S0)
+        if vals["Fa"] > 0 and vals["Y"] == 0.0:
+            msgs.append("There is an axial load but Y = 0, so it is being "
+                        "ignored. Take X and Y from the catalogue for this "
+                        "bearing at Fa/C0 = %.3f." % (Fa / C0))
+        if doc is not None:
+            _sheet_out(doc, "BearingLife",
+                       "BEARING LIFE (ISO 281) - %s, C = %.1f kN, "
+                       "C0 = %.1f kN" % (vals["typ"], vals["C"], vals["C0"]),
+                       ["Quantity", "Value", "Unit"],
+                       [("Life exponent p", p, "-"),
+                        ("Equivalent load P", P / 1e3, "kN"),
+                        ("C/P", Cc / P, "-"),
+                        ("L10", L10, "million rev"),
+                        ("L10h at %.0f rpm" % vals["n"], L10h, "h"),
+                        ("Reliability", Rv * 100.0, "%"),
+                        ("a1", a1, "-"),
+                        ("Adjusted life", Lnh, "h"),
+                        ("Static equivalent P0", P0 / 1e3, "kN"),
+                        ("Static safety C0/P0", S0, "-")])
+            doc.recompute()
+        info("Bearing life (ISO 281) - %s\n\n"
+             "Equivalent load P = %.2f kN, C/P = %.2f, exponent p = %.3f\n"
+             "L10 = %.1f million revolutions = %.0f hours at %.0f rpm\n"
+             "At %s %% reliability, a1 = %.3f -> %.0f hours\n"
+             "Static safety C0/P0 = %.2f\n\n"
+             "C, C0, X and Y came from your catalogue entry; everything "
+             "above was computed from them. a1 is derived from the Weibull "
+             "slope of 1.5, not looked up.%s"
+             % (vals["typ"], P / 1e3, Cc / P, p, L10, L10h, vals["n"],
+                Rtxt, a1, Lnh, S0,
+                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+
+
+class KeyDIN6885:
+    def GetResources(self):
+        return {"Pixmap": _icon("key"), "MenuText": "Parallel Key (DIN 6885)",
+                "ToolTip": "Bearing pressure and shear in a parallel key, "
+                           "with the standard section for the shaft.",
+                "Accel": "M, K"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Parallel Key (DIN 6885)", [
+            {"key": "_i", "kind": "info", "default":
+             "The tangential force at the shaft surface is F = 2T/d. It "
+             "bears on the key's flank over the carrying height and shears "
+             "across its width - and it is almost always the BEARING "
+             "pressure on the weaker of shaft and hub that governs, not the "
+             "shear.\n\nA round-ended key loses one width of its length to "
+             "the ends. Two keys do not share equally: DIN 6892 allows 0.75, "
+             "because neither the fits nor the cutting are good enough to "
+             "make them.\n\nLeave the section at 0 to use the DIN 6885-1 "
+             "size for the shaft."},
+            {"key": "T", "label": "Torque T (N.m)", "kind": "float",
+             "default": 250.0},
+            {"key": "d", "label": "Shaft diameter d (mm)", "kind": "float",
+             "default": 40.0},
+            {"key": "b", "label": "Key width b (mm, 0 = standard)",
+             "kind": "float", "default": 0.0},
+            {"key": "h", "label": "Key height h (mm, 0 = standard)",
+             "kind": "float", "default": 0.0},
+            {"key": "l", "label": "Key length l (mm)", "kind": "float",
+             "default": 56.0},
+            {"key": "kind", "label": "Form", "kind": "combo",
+             "options": ["A - round ended", "B - square ended"],
+             "default": "A - round ended"},
+            {"key": "z", "label": "Number of keys", "kind": "int",
+             "default": 1, "min": 1, "max": 3},
+            {"key": "pzul", "label": "Permissible bearing pressure (N/mm2)",
+             "kind": "float", "default": 110.0},
+            {"key": "tzul", "label": "Permissible shear (N/mm2)",
+             "kind": "float", "default": 90.0},
+        ])
+        if not vals:
+            return
+        d = max(1e-6, vals["d"]); T = vals["T"] * 1e3      # N.mm
+        b = vals["b"]; h = vals["h"]
+        sb, sh = _key_suggest(d)
+        used_std = False
+        if b <= 0 or h <= 0:
+            b, h = sb, sh; used_std = True
+        res = _key_check(T, d, b, h, vals["l"], vals["kind"], int(vals["z"]))
+        if res is None:
+            err("Those dimensions give no effective bearing length - a "
+                "round-ended key must be longer than it is wide."); return
+        pres, tau, leff = res
+        up = pres / max(vals["pzul"], 1e-9)
+        ut = tau / max(vals["tzul"], 1e-9)
+        msgs = []
+        if (b, h) != (sb, sh):
+            msgs.append("DIN 6885-1 for a %.0f mm shaft is %d x %d; you have "
+                        "%g x %g." % (d, sb, sh, b, h))
+        if vals["l"] > 1.6 * d:
+            msgs.append("A key longer than about 1.6 d carries almost "
+                        "nothing at the far end - the shaft twists away from "
+                        "it. Use a second key or a spline instead of a "
+                        "longer one.")
+        if max(up, ut) > 1.0:
+            msgs.append("Over the permissible: %s governs."
+                        % ("bearing pressure" if up > ut else "shear"))
+        if doc is not None:
+            _sheet_out(doc, "KeyCheck",
+                       "PARALLEL KEY (DIN 6885) %g x %g x %g on a %g mm "
+                       "shaft, T = %g N.m" % (b, h, vals["l"], d, vals["T"]),
+                       ["Quantity", "Value", "Unit"],
+                       [("Tangential force 2T/d", 2.0 * T / d, "N"),
+                        ("Effective length", leff, "mm"),
+                        ("Carrying height h/2", h / 2.0, "mm"),
+                        ("Bearing pressure", pres, "N/mm2"),
+                        ("Permissible", vals["pzul"], "N/mm2"),
+                        ("Bearing utilisation", up, "-"),
+                        ("Shear stress", tau, "N/mm2"),
+                        ("Permissible", vals["tzul"], "N/mm2"),
+                        ("Shear utilisation", ut, "-")])
+            doc.recompute()
+        info("Parallel key (DIN 6885)%s\n\n"
+             "%g x %g x %g on a %g mm shaft, %d key(s), effective length "
+             "%.1f mm\n"
+             "Tangential force 2T/d = %.0f N\n\n"
+             "Bearing pressure %.1f N/mm2 of %.0f permissible -> %.2f\n"
+             "Shear stress     %.1f N/mm2 of %.0f permissible -> %.2f\n\n"
+             "%s governs.%s"
+             % (" - section taken from the standard" if used_std else "",
+                b, h, vals["l"], d, int(vals["z"]), leff, 2.0 * T / d,
+                pres, vals["pzul"], up, tau, vals["tzul"], ut,
+                "Bearing pressure" if up > ut else "Shear",
+                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+
+
+class SplineCheck:
+    def GetResources(self):
+        return {"Pixmap": _icon("spline"),
+                "MenuText": "Splined Connection",
+                "ToolTip": "Contact pressure on a straight-sided spline, "
+                           "with the share factor the teeth really achieve.",
+                "Accel": "M, S"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Splined Connection", [
+            {"key": "_i", "kind": "info", "default":
+             "A spline is a key repeated around the shaft, and it fails the "
+             "same way: the flanks bear. The force acts at the mean "
+             "diameter, so p = 2T/(dm h l z k).\n\nk is the share factor and "
+             "it is the whole point. The teeth cannot all carry equally - "
+             "the shaft winds up along its length and the fits are not "
+             "perfect - so only about three quarters of them count. "
+             "Designing on k = 1 overstates a spline by a third."},
+            {"key": "T", "label": "Torque T (N.m)", "kind": "float",
+             "default": 800.0},
+            {"key": "D", "label": "Major diameter D (mm)", "kind": "float",
+             "default": 46.0},
+            {"key": "d", "label": "Minor diameter d (mm)", "kind": "float",
+             "default": 42.0},
+            {"key": "z", "label": "Number of teeth", "kind": "int",
+             "default": 8, "min": 2, "max": 60},
+            {"key": "l", "label": "Engaged length l (mm)", "kind": "float",
+             "default": 40.0},
+            {"key": "c", "label": "Chamfer per flank c (mm)", "kind": "float",
+             "default": 0.3, "decimals": 2},
+            {"key": "k", "label": "Share factor k", "kind": "float",
+             "default": 0.75, "decimals": 2},
+            {"key": "pzul", "label": "Permissible pressure (N/mm2)",
+             "kind": "float", "default": 120.0},
+        ])
+        if not vals:
+            return
+        res = _spline_check(vals["T"] * 1e3, vals["D"], vals["d"],
+                            vals["l"], int(vals["z"]), vals["c"], vals["k"])
+        if res is None:
+            err("Check the diameters and the chamfer - that leaves no "
+                "working flank height."); return
+        p, dm, h = res
+        u = p / max(vals["pzul"], 1e-9)
+        msgs = []
+        if vals["l"] > 1.5 * vals["D"]:
+            msgs.append("Engaged length over about 1.5 D buys very little: "
+                        "the shaft twists away from the far end.")
+        if u > 1.0:
+            msgs.append("Over the permissible pressure by %.0f %%."
+                        % (100 * (u - 1)))
+        if doc is not None:
+            _sheet_out(doc, "SplineCheck",
+                       "SPLINE %g/%g x %d, l = %g, T = %g N.m"
+                       % (vals["D"], vals["d"], int(vals["z"]), vals["l"],
+                          vals["T"]),
+                       ["Quantity", "Value", "Unit"],
+                       [("Mean diameter dm", dm, "mm"),
+                        ("Working height h", h, "mm"),
+                        ("Tangential force 2T/dm", 2.0 * vals["T"] * 1e3 / dm,
+                         "N"),
+                        ("Share factor k", vals["k"], "-"),
+                        ("Contact pressure", p, "N/mm2"),
+                        ("Permissible", vals["pzul"], "N/mm2"),
+                        ("Utilisation", u, "-")])
+            doc.recompute()
+        info("Splined connection\n\n"
+             "Mean diameter %.2f mm, working flank height %.2f mm, %d teeth "
+             "over %g mm\n"
+             "Tangential force 2T/dm = %.0f N\n"
+             "Contact pressure %.1f N/mm2 of %.0f permissible -> %.2f\n\n"
+             "At k = %.2f only %.0f of the %d teeth are counted.%s"
+             % (dm, h, int(vals["z"]), vals["l"],
+                2.0 * vals["T"] * 1e3 / dm, p, vals["pzul"], u,
+                vals["k"], vals["k"] * int(vals["z"]), int(vals["z"]),
+                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+
+
+class VBeltDrive:
+    def GetResources(self):
+        return {"Pixmap": _icon("vbelt"), "MenuText": "V-Belt Drive",
+                "ToolTip": "Belt length, wrap, speed and the tensions at the "
+                           "point of slipping, from the capstan equation.",
+                "Accel": "M, V"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        import math
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("V-Belt Drive", [
+            {"key": "_i", "kind": "info", "default":
+             "The mechanics, not a rating table. A V-belt wedges into its "
+             "groove, so the capstan equation uses an effective friction "
+             "coefficient f/sin(beta/2) - that wedging is the entire reason "
+             "a V-belt beats a flat one:\n\n"
+             "   (T1 - Tc)/(T2 - Tc) = exp(f theta / sin(beta/2))\n"
+             "   P = (T1 - T2) v,   Tc = m' v^2\n\n"
+             "Centrifugal tension does no work but still has to be carried, "
+             "and at high belt speed it is what limits the drive. The belt "
+             "length is the exact open-belt geometry, with the series "
+             "formula shown beside it."},
+            {"key": "P", "label": "Power to transmit (kW)", "kind": "float",
+             "default": 15.0},
+            {"key": "n", "label": "Small pulley speed (rev/min)",
+             "kind": "float", "default": 1450.0},
+            {"key": "d", "label": "Small pulley pitch diameter (mm)",
+             "kind": "float", "default": 160.0},
+            {"key": "D", "label": "Large pulley pitch diameter (mm)",
+             "kind": "float", "default": 400.0},
+            {"key": "C", "label": "Centre distance (mm)", "kind": "float",
+             "default": 600.0},
+            {"key": "beta", "label": "Groove angle (degrees)",
+             "kind": "float", "default": 38.0},
+            {"key": "f", "label": "Friction coefficient", "kind": "float",
+             "default": 0.30, "decimals": 3},
+            {"key": "mp", "label": "Belt mass per metre, per belt (kg/m)",
+             "kind": "float", "default": 0.12, "decimals": 3},
+            {"key": "nb", "label": "Number of belts", "kind": "int",
+             "default": 1, "min": 1, "max": 12},
+            {"key": "Tmax", "label": "Permissible tension per belt (N)",
+             "kind": "float", "default": 700.0},
+        ])
+        if not vals:
+            return
+        geo = _belt_geometry(vals["D"], vals["d"], vals["C"])
+        if geo is None:
+            err("The centre distance is smaller than the difference in "
+                "pulley radii - the belt cannot reach."); return
+        Lex, ths, thl, Lap = geo
+        v = math.pi * vals["d"] * 1e-3 * vals["n"] / 60.0        # m/s
+        nb = max(1, int(vals["nb"]))
+        Pb = vals["P"] * 1e3 / nb
+        res = _belt_tensions(Pb, v, ths, vals["f"], vals["beta"], vals["mp"])
+        if res is None:
+            err("No usable tension ratio - check the friction coefficient "
+                "and the groove angle."); return
+        T1, T2, Tc, k = res
+        ratio = vals["D"] / vals["d"]
+        u = T1 / max(vals["Tmax"], 1e-9)
+        msgs = []
+        if math.degrees(ths) < 120.0:
+            msgs.append("Wrap on the small pulley is only %.0f degrees; "
+                        "below about 120 the belt starts to slip before it "
+                        "is loaded." % math.degrees(ths))
+        if v > 30.0:
+            msgs.append("Belt speed %.1f m/s: centrifugal tension is %.0f N "
+                        "of the %.0f N in the tight side, so the belt is "
+                        "mostly holding itself on." % (v, Tc, T1))
+        if v < 5.0:
+            msgs.append("Belt speed %.1f m/s is low - a V-belt is most "
+                        "efficient around 20 to 25 m/s, and a slow one needs "
+                        "to be large." % v)
+        if u > 1.0:
+            msgs.append("Tight-side tension exceeds what one belt may carry: "
+                        "%d belts are not enough." % nb)
+        if doc is not None:
+            _sheet_out(doc, "VBeltDrive",
+                       "V-BELT DRIVE %.0f/%.0f at C = %.0f, %.1f kW, "
+                       "%d belt(s)" % (vals["d"], vals["D"], vals["C"],
+                                       vals["P"], nb),
+                       ["Quantity", "Value", "Unit"],
+                       [("Speed ratio", ratio, "-"),
+                        ("Belt speed", v, "m/s"),
+                        ("Wrap, small pulley", math.degrees(ths), "deg"),
+                        ("Wrap, large pulley", math.degrees(thl), "deg"),
+                        ("Belt length (exact)", Lex, "mm"),
+                        ("Belt length (series formula)", Lap, "mm"),
+                        ("Effective friction f/sin(beta/2)",
+                         vals["f"] / math.sin(math.radians(vals["beta"]) / 2.0),
+                         "-"),
+                        ("Tension ratio at slip", k, "-"),
+                        ("Tight side T1 per belt", T1, "N"),
+                        ("Slack side T2 per belt", T2, "N"),
+                        ("Centrifugal Tc", Tc, "N"),
+                        ("Shaft pull (approx T1+T2) x belts",
+                         (T1 + T2) * nb, "N"),
+                        ("Utilisation of permissible", u, "-")])
+            doc.recompute()
+        info("V-belt drive\n\n"
+             "Ratio %.3f, belt speed %.1f m/s, wrap %.0f deg on the small "
+             "pulley\n"
+             "Belt length %.1f mm exactly (the series formula gives %.1f, "
+             "%+.3f %%)\n\n"
+             "Wedging raises the effective friction from %.2f to %.2f, so "
+             "the tension ratio at slip is %.2f\n"
+             "Per belt: T1 = %.0f N, T2 = %.0f N, of which %.0f N is "
+             "centrifugal\n"
+             "Total pull on the shafts about %.0f N\n\n"
+             "%d belt(s) at %.0f N permissible -> utilisation %.2f%s"
+             % (ratio, v, math.degrees(ths), Lex, Lap,
+                100 * (Lap / Lex - 1), vals["f"],
+                vals["f"] / math.sin(math.radians(vals["beta"]) / 2.0), k,
+                T1, T2, Tc, (T1 + T2) * nb, nb, vals["Tmax"], u,
+                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+
+
+class ORingGroove:
+    def GetResources(self):
+        return {"Pixmap": _icon("oring"), "MenuText": "O-Ring Groove",
+                "ToolTip": "Gland depth, width, squeeze, stretch and fill "
+                           "for a static or dynamic O-ring seal.",
+                "Accel": "M, O"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("O-Ring Groove", [
+            {"key": "_i", "kind": "info", "default":
+             "Rubber is incompressible, so an O-ring gland is a volume "
+             "problem before it is a sealing one. The depth follows from the "
+             "squeeze; the WIDTH follows from fill - the groove must hold "
+             "the ring's cross-section with room to spare. Under about 60 % "
+             "fill the ring can roll in its groove; over about 90 % it has "
+             "nowhere to go when it warms up or swells in the fluid, and it "
+             "will extrude or force the joint apart.\n\nStretch on the inner "
+             "diameter should stay within about 5 %: a stretched ring is "
+             "also a thinner one, which eats the squeeze you just set."},
+            {"key": "use", "label": "Application", "kind": "combo",
+             "options": ["Static face seal", "Static radial seal",
+                         "Dynamic reciprocating", "Dynamic rotary"],
+             "default": "Static radial seal"},
+            {"key": "cord", "label": "Cord diameter (mm)", "kind": "float",
+             "default": 3.53, "decimals": 3},
+            {"key": "idr", "label": "O-ring inside diameter (mm)",
+             "kind": "float", "default": 40.0, "decimals": 2},
+            {"key": "gid", "label": "Groove inside diameter (mm)",
+             "kind": "float", "default": 40.0, "decimals": 2},
+            {"key": "sq", "label": "Target squeeze (%)", "kind": "float",
+             "default": 20.0},
+            {"key": "gap", "label": "Diametral extrusion gap (mm)",
+             "kind": "float", "default": 0.10, "decimals": 3},
+            {"key": "press", "label": "Sealed pressure (bar)",
+             "kind": "float", "default": 100.0},
+        ])
+        if not vals:
+            return
+        sq = max(1.0, min(45.0, vals["sq"])) / 100.0
+        res = _oring_gland(vals["cord"], sq, vals["idr"], vals["gid"])
+        if res is None:
+            err("Check the cord diameter and squeeze."); return
+        depth, width, sqmm, stretch, fill = res
+        use = str(vals["use"])
+        want = {"Static face seal": (0.20, 0.30),
+                "Static radial seal": (0.15, 0.25),
+                "Dynamic reciprocating": (0.10, 0.17),
+                "Dynamic rotary": (0.03, 0.08)}.get(use, (0.15, 0.25))
+        msgs = []
+        if not (want[0] <= sq <= want[1]):
+            msgs.append("For a %s the usual squeeze is %.0f to %.0f %%; you "
+                        "have %.0f %%." % (use.lower(), want[0] * 100,
+                                           want[1] * 100, sq * 100))
+        if abs(stretch) > 5.0:
+            msgs.append("Stretch of %.1f %% on the inner diameter is over "
+                        "the usual 5 %% limit - and it thins the cord, which "
+                        "costs squeeze." % stretch)
+        if vals["press"] > 70.0 and vals["gap"] > 0.13:
+            msgs.append("At %.0f bar a %.2f mm gap is likely to extrude the "
+                        "ring. Tighten the clearance or fit a back-up ring."
+                        % (vals["press"], vals["gap"]))
+        if use.startswith("Dynamic rotary"):
+            msgs.append("A rotary O-ring runs hot and grows: the Gow-Joule "
+                        "effect means it tightens on the shaft as it warms. "
+                        "Squeeze is kept low for exactly that reason.")
+        if doc is not None:
+            _sheet_out(doc, "ORingGroove",
+                       "O-RING GLAND - %s, %g mm cord, %.0f %% squeeze"
+                       % (use, vals["cord"], sq * 100),
+                       ["Quantity", "Value", "Unit"],
+                       [("Groove depth", depth, "mm"),
+                        ("Groove width (85 % fill)", width, "mm"),
+                        ("Squeeze", sqmm, "mm"),
+                        ("Squeeze", sq * 100, "%"),
+                        ("Stretch on the ID", stretch, "%"),
+                        ("Gland fill at that width", fill * 100, "%"),
+                        ("Extrusion gap", vals["gap"], "mm"),
+                        ("Pressure", vals["press"], "bar")])
+            doc.recompute()
+        info("O-ring gland - %s\n\n"
+             "Cord %g mm at %.0f %% squeeze (%.3f mm)\n"
+             "Groove depth %.3f mm, width %.3f mm -> %.0f %% fill\n"
+             "Stretch on the inner diameter %.2f %%\n\n"
+             "The width is set by FILL, not by a table: the groove has to "
+             "hold %.3f mm2 of rubber with room for it to swell.%s"
+             % (use, vals["cord"], sq * 100, sqmm, depth, width, fill * 100,
+                stretch, 3.14159265 * vals["cord"] ** 2 / 4.0,
+                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+
 # ── toolbar groups ───────────────────────────────────────────────
 # Ninety-nine commands laid out flat is two rows of identical little icons
 # across the whole window, which is how the toolbar looked. FreeCAD renders a
@@ -22547,6 +23241,15 @@ class GrpSpring(_CmdGroup):
             "DynFrame_SpringTorsion", "DynFrame_SpringBelleville")
 
 
+class GrpPower(_CmdGroup):
+    TEXT = "Power transmission"; ICON = "bearing"
+    TIP = "Bearing life, parallel keys, splined connections, V-belt drives " \
+          "and O-ring glands"
+    CMDS = ("DynFrame_BearingLife", "DynFrame_KeyDIN6885",
+            "DynFrame_SplineCheck", "DynFrame_VBeltDrive",
+            "DynFrame_ORingGroove")
+
+
 class GrpCfd(_CmdGroup):
     TEXT = "CFD tools"; ICON = "cfd"
     TIP = "Assign boundary conditions, internal and external flow, meshing, " \
@@ -22581,6 +23284,7 @@ _add("DynFrame_GrpOther", GrpOther)
 _add("DynFrame_GrpConcrete", GrpConcrete)
 _add("DynFrame_GrpThermal", GrpThermal)
 _add("DynFrame_GrpSpring", GrpSpring)
+_add("DynFrame_GrpPower", GrpPower)
 _add("DynFrame_GrpCfd", GrpCfd)
 _add("DynFrame_CustomSection", CustomSection)
 _add("DynFrame_SpringCompression", SpringCompression)
@@ -22588,6 +23292,11 @@ _add("DynFrame_SpringExtension", SpringExtension)
 _add("DynFrame_SpringTorsion", SpringTorsion)
 _add("DynFrame_SpringBelleville", SpringBelleville)
 _add("DynFrame_ToleranceAnalysis", ToleranceAnalysis)
+_add("DynFrame_BearingLife", BearingLife)
+_add("DynFrame_KeyDIN6885", KeyDIN6885)
+_add("DynFrame_SplineCheck", SplineCheck)
+_add("DynFrame_VBeltDrive", VBeltDrive)
+_add("DynFrame_ORingGroove", ORingGroove)
 _add("DynFrame_InsertMembers", InsertMembers)
 _add("DynFrame_RebuildFromSketch", RebuildFromSketch)
 _add("DynFrame_ChangeProfile", ChangeProfile)

@@ -5871,6 +5871,113 @@ assert len(_got) == 2 and _got[0][0] == "A" and _got[1][4] == -1.0, _got
 print("  the sheet reader skips the header, blank and unreadable rows and "
       "keeps the rest")
 print("tolerance OK")
+# =====================================================================
+# Power transmission
+# =====================================================================
+print("\n== Power transmission ==")
+# 1. The bearing reliability factor is DERIVED from the Weibull slope of
+#    1.5 rather than looked up - and it reproduces the published table,
+#    which is the check. A derivation that lands on a table it was not
+#    given is worth more than the table.
+_a1 = [(0.95, 0.62), (0.96, 0.53), (0.97, 0.44), (0.98, 0.33), (0.99, 0.21)]
+_w = 0.0
+for (_R, _pub) in _a1:
+    _g = C._bearing_a1(_R)
+    _w = max(_w, abs(_g / _pub - 1.0))
+    assert abs(_g / _pub - 1.0) < 0.01, (_R, _g, _pub)
+assert abs(C._bearing_a1(0.9) - 1.0) < 1e-12        # L10 is the 90 % life
+assert C._bearing_a1(0.0) is None and C._bearing_a1(1.0) is None
+print("  bearing a1 from the Weibull slope matches the published 0.62 / "
+      "0.53 / 0.44 / 0.33 / 0.21 to %.1f %%, and is exactly 1 at 90 %%"
+      % (100 * _w))
+# L10 and the exponents
+assert abs(C._bearing_life(20000.0, 2000.0, 3.0) - 1000.0) < 1e-9
+assert abs(C._bearing_life(20000.0, 2000.0, 10.0 / 3.0) - 10.0 ** (10.0 / 3.0)) < 1e-6
+assert abs(C._bearing_hours(1000.0, 1500.0) - 1e9 / (60 * 1500.0)) < 1e-6
+assert abs(C._bearing_P(3000.0, 1000.0, 0.56, 1.6) - (0.56 * 3000 + 1.6 * 1000)) < 1e-9
+print("  C/P = 10 gives L10 = 1000 million rev for a ball bearing and "
+      "%.0f for a roller - the exponents are the contact, point against line"
+      % C._bearing_life(20000.0, 2000.0, 10.0 / 3.0))
+
+# 2. Hertz line contact: the two forms of pmax must agree, and integrating
+#    the semi-elliptical pressure over the contact must give the load back.
+_pm, _bw = C._hertz_line(1000.0, 10.0, 10.0, 206000.0, 0.3, 206000.0, 0.3)
+_iE = 2.0 * (1.0 - 0.09) / 206000.0
+_Es = 1.0 / _iE
+_pm2 = _mtb.sqrt(1000.0 * _Es / (_mtb.pi * 5.0))      # 1/R = 1/10 + 1/10
+assert abs(_pm / _pm2 - 1.0) < 1e-12, (_pm, _pm2)
+assert abs(_pm * _mtb.pi * _bw / 2.0 - 1000.0) < 1e-9     # load back
+print("  Hertz: pmax = 2F/(pi b) and sqrt(F E*/(pi R)) agree to 1e-12, and "
+      "integrating the semi-elliptical pressure returns the load exactly "
+      "(%.0f N/mm2 over a %.4f mm half-width)" % (_pm, _bw))
+assert C._hertz_line(1000.0, 10.0, -10.0, 206000.0, 0.3, 206000.0, 0.3) is None
+
+# 3. Key and spline: the force is 2T/d and the two stresses divide it by
+#    the two areas, so their ratio must be the ratio of those areas.
+_p, _tau, _leff = C._key_check(250e3, 40.0, 12, 8, 56.0, "A", 1)
+assert abs(_leff - 44.0) < 1e-12                 # round ended loses b
+assert abs(_p / _tau - (12.0 / 4.0)) < 1e-12     # b / (h/2)
+assert abs(_p - (2 * 250e3 / 40.0) / (44.0 * 4.0)) < 1e-9
+assert C._key_suggest(40.0) == (12, 8) and C._key_suggest(22.0) == (6, 6)
+assert C._key_check(250e3, 40.0, 12, 8, 10.0, "A", 1) is None   # shorter than b
+assert abs(C._key_check(250e3, 40.0, 12, 8, 56.0, "B", 1)[2] - 56.0) < 1e-12
+print("  key: a round-ended 12x8x56 on a 40 mm shaft has 44 mm effective, "
+      "bearing %.1f and shear %.1f N/mm2 whose ratio is exactly b/(h/2); "
+      "DIN 6885 gives 12x8 for that shaft" % (_p, _tau))
+_sp, _dm, _h = C._spline_check(800e3, 46.0, 42.0, 40.0, 8, 0.3, 0.75)
+assert abs(_dm - 44.0) < 1e-12 and abs(_h - (2.0 - 0.6)) < 1e-12
+assert abs(_sp - (2 * 800e3 / 44.0) / (1.4 * 40.0 * 8 * 0.75)) < 1e-9
+assert abs(C._spline_check(800e3, 46.0, 42.0, 40.0, 8, 0.3, 1.0)[0]
+           / _sp - 0.75) < 1e-12
+print("  spline: share factor k is exactly a divisor - k = 0.75 costs a "
+      "third more pressure than k = 1, which is the whole reason to use it")
+
+# 4. Belt: the exact open-belt length against the series formula everyone
+#    quotes, and the capstan solution against the power it was asked for.
+for (_D, _d, _Cc, _tol) in ((300., 100., 400., 2e-4), (300., 100., 200., 2e-3),
+                            (300., 290., 500., 1e-6)):
+    _Lex, _ths, _thl, _Lap = C._belt_geometry(_D, _d, _Cc)
+    assert abs(_Lap / _Lex - 1.0) < _tol, (_D, _d, _Cc, _Lex, _Lap)
+    assert abs(_ths + _thl - 2.0 * _mtb.pi) < 1e-12     # wraps sum to 2 pi
+    assert _ths < _mtb.pi < _thl or abs(_D - _d) < 1e-9
+assert C._belt_geometry(300., 100., 50.) is None        # cannot reach
+_Lex, _ths, _, _Lap = C._belt_geometry(300., 100., 200.)
+print("  belt length: exact %.3f vs the series formula's %.3f at a tight "
+      "centre distance (%+.3f %%), and the two wrap angles sum to 2 pi"
+      % (_Lex, _Lap, 100 * (_Lap / _Lex - 1)))
+_T1, _T2, _Tc, _k = C._belt_tensions(15000.0, 20.0, _mtb.radians(165.0),
+                                     0.3, 38.0, 0.12)
+assert abs((_T1 - _T2) * 20.0 - 15000.0) < 1e-6          # P = (T1-T2) v
+assert abs(_Tc - 0.12 * 400.0) < 1e-12                   # Tc = m' v^2
+_fe = 0.3 / _mtb.sin(_mtb.radians(19.0))
+assert abs(_k - _mtb.exp(_fe * _mtb.radians(165.0))) < 1e-9
+assert abs((_T1 - _Tc) / (_T2 - _Tc) - _k) < 1e-9        # the capstan itself
+# a flat belt of the same friction and wrap carries far less
+_flat = C._belt_tensions(15000.0, 20.0, _mtb.radians(165.0), 0.3, 180.0, 0.12)
+assert _flat[0] > _T1 * 1.5
+print("  V-belt: P = (T1-T2)v and Tc = m'v^2 hold to 1e-6, and the capstan "
+      "ratio is exp(f theta/sin(beta/2)) exactly. Wedging lifts the "
+      "effective friction from 0.30 to %.2f, so the tight side needs %.0f N "
+      "where a FLAT belt of the same friction and wrap would need %.0f"
+      % (_fe, _T1, _flat[0]))
+
+# 5. O-ring: depth from squeeze, width from FILL - so the fill the width was
+#    solved for must come back out.
+_dep, _wid, _sqmm, _str, _fill = C._oring_gland(3.53, 0.20, 40.0, 42.0)
+assert abs(_dep - 3.53 * 0.8) < 1e-12
+assert abs(_sqmm - 3.53 * 0.2) < 1e-12
+assert abs(_fill - 0.85) < 1e-9                  # solved for 85 %, gets 85 %
+assert abs(_str - 5.0) < 1e-9                    # 40 -> 42 is 5 %
+_Ar = _mtb.pi * 3.53 ** 2 / 4.0
+assert abs(_dep * _wid * 0.85 - _Ar) < 1e-9
+assert C._oring_gland(0.0, 0.2, 40.0, 42.0) is None
+assert C._oring_gland(3.53, 0.8, 40.0, 42.0) is None
+print("  O-ring: %.3f mm cord at 20 %% squeeze gives a %.3f deep, %.3f wide "
+      "groove, and the %.0f %% fill it was solved for comes back out - the "
+      "width is a volume answer, not a table one"
+      % (3.53, _dep, _wid, 100 * _fill))
+print("power transmission OK")
+
 
 
 

@@ -290,6 +290,19 @@ the length and the cost becomes near-linear:
   the h₀/t at which the coded force curve first turns over gives **1.4142**
   against the theoretical √2 — a formula reproducing a threshold it was not
   given is what says it is the right formula.
+- **Power transmission** — the bearing **a1 derived from the Weibull slope**
+  reproduces the published 0.62/0.53/0.44/0.33/0.21 to **0.8 %** and is
+  exactly 1 at 90 %. **Hertz** line contact: the two expressions for p_max
+  agree to 1e-12 and integrating the semi-elliptical pressure returns the
+  load exactly. **Key**: a round-ended 12×8×56 has 44 mm effective and the
+  bearing/shear ratio is exactly b/(h/2). **Spline**: k is exactly a divisor,
+  so k = 0.75 costs a third more pressure than k = 1. **Belt**: the exact
+  open-belt length against the series formula everyone quotes (−0.105 % at a
+  tight centre distance), the two wrap angles summing to 2π, P = (T1−T2)v and
+  T_c = m′v² to 1e-6, and the capstan ratio exp(fθ/sin(β/2)) exactly — with a
+  flat belt of the same friction and wrap needing 1344 N where the V-belt
+  needs 855. **O-ring**: the 85 % fill the groove width was solved for comes
+  back out of it.
 - **Tolerance stack-up** — worst case ±0.300 exactly on three ±0.1
   contributors; RSS σ equals 0.1√3/3 to 1e-12; 400k Monte Carlo samples land
   0.1 % from it (they must, since RSS *is* the independent-normal answer); an

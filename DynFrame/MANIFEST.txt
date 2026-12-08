@@ -25,6 +25,7 @@ icons/arc.svg
 icons/bar.svg
 icons/barload.svg
 icons/baseplate.svg
+icons/bearing.svg
 icons/bolt.svg
 icons/bom.svg
 icons/bridge2d.svg
@@ -75,6 +76,7 @@ icons/harmonic.svg
 icons/hole.svg
 icons/import.svg
 icons/insertframe.svg
+icons/key.svg
 icons/lateral.svg
 icons/lengthen.svg
 icons/load.svg
@@ -86,6 +88,7 @@ icons/modal.svg
 icons/moving.svg
 icons/nav.svg
 icons/optimise.svg
+icons/oring.svg
 icons/padfooting.svg
 icons/panel.svg
 icons/pile.svg
@@ -105,6 +108,7 @@ icons/settle.svg
 icons/sketch3d.svg
 icons/snow.svg
 icons/spectrum.svg
+icons/spline.svg
 icons/springbell.svg
 icons/springcomp.svg
 icons/springext.svg
@@ -120,6 +124,7 @@ icons/tolerance.svg
 icons/torsion.svg
 icons/trim.svg
 icons/trimface.svg
+icons/vbelt.svg
 icons/warping.svg
 icons/weld.svg
 icons/wind.svg

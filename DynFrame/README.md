@@ -149,6 +149,13 @@ was and every accelerator is untouched.
   user-defined sections get it too. Closed sections keep Bredt's 4A²t/U,
   which is already exact for them. This feeds M_cr for lateral-torsional
   buckling and the 6.2.7 torsion check, both of which were ~20 % conservative.
+- **Load height for M_cr comes off the shear centre.** It had been half the
+  section depth measured from the centroid — right for a doubly-symmetric I,
+  wrong for anything else. A **tee's** shear centre sits up at the flange, so
+  a load on that flange is applied almost *at* the shear centre and is barely
+  destabilising, where half the depth called it the worst case there is: zg
+  goes 50.0 → 5.54 mm and M_cr over 6 m rises 16.85 → 17.92 kNm. Nothing
+  changes for an I, a channel or a tube.
 - **The warping constant comes off the mid-line, with the shear centre.**
   I_w for a channel was being taken from the doubly-symmetric I formula,
   which is not an approximation for a channel but the wrong formula — its

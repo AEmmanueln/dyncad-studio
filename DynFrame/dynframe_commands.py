@@ -5033,6 +5033,48 @@ def _torsion_prandtl(cons, thinwall=None, nthin=8, cap=460, tol=1e-9,
     It = 2.0 * float(phi[ins].sum()) * h * h
     return It if It > 0.0 else None
 
+def _poly_moment(contours, a, b, cx=0.0, cy=0.0):
+    """Int (x-cx)^a (y-cy)^b dA over a region given as [outer, hole, ...].
+
+    Exact for any polygon, convex or not, by fanning each contour into
+    triangles from the origin and integrating the monomial over each with
+    the simplex rule
+
+        Int L0^p L1^q L2^r dA = 2 A p! q! r! / (p+q+r+2)!
+
+    on barycentric coordinates. Signed triangle areas take care of
+    orientation and of concave corners, and contours after the first are
+    subtracted, so a tube's bore is a hole.
+
+    The section engine already had area and second moments; this is here for
+    the THIRD moments the mono-symmetry parameter needs, and it reproduces
+    the existing ones exactly, which is how it is checked."""
+    from math import factorial as _f
+    n = a + b
+    den = _f(n + 2)
+    tot = 0.0
+    for ci, cont in enumerate(contours):
+        sgn = 1.0 if ci == 0 else -1.0
+        m = len(cont)
+        for i in range(m):
+            x1, y1 = cont[i]; x2, y2 = cont[(i + 1) % m]
+            x1 -= cx; y1 -= cy; x2 -= cx; y2 -= cy
+            A2 = x1 * y2 - x2 * y1            # twice the signed area
+            if A2 == 0.0:
+                continue
+            s = 0.0
+            for i1 in range(a + 1):
+                ca = _f(a) // (_f(i1) * _f(a - i1))
+                xa = (x1 ** i1) * (x2 ** (a - i1))
+                for j1 in range(b + 1):
+                    cb = _f(b) // (_f(j1) * _f(b - j1))
+                    q = i1 + j1
+                    s += (ca * cb * xa * (y1 ** j1) * (y2 ** (b - j1))
+                          * _f(q) * _f(n - q) / den)
+            tot += sgn * A2 * s               # 2A * s, and A2 is already 2A
+    return tot
+
+
 # ── warping constant and shear centre, from the mid-line ────────────
 # Iw for a channel was being taken from the DOUBLY SYMMETRIC I formula,
 # tf b^3 (h - tf)^2 / 24. That is not an approximation for a channel, it is
@@ -5298,6 +5340,10 @@ def _section_db(name):
                 Iw, db["ShearCentre"] = _wres
         db["It"] = It; db["Iw"] = Iw
         db.setdefault("ShearCentre", (0.0, 0.0))
+        try:
+            db["zj"] = _zj_monosym(db)
+        except Exception:
+            db["zj"] = 0.0
         db["iy"] = (db["Iy"] / db["A"]) ** 0.5 if db["A"] > 1e-9 else 0.0
         db["iz"] = (db["Iz"] / db["A"]) ** 0.5 if db["A"] > 1e-9 else 0.0
         for k, v in d.items():
@@ -5611,6 +5657,55 @@ def _classify(db, fy, N, Mmaj):
             cls_w = c; break
     cls = max(cls_f, cls_w)
     return cls, "flange c/t=%.1f(cl%d) web c/t=%.1f(cl%d)" % (rf, cls_f, rw, cls_w)
+
+
+def _load_height(db, where):
+    """The load height zg for Mcr: the distance from the SHEAR CENTRE up to
+    where the transverse load is applied.
+
+    It used to be taken as a fraction of the overall depth measured from the
+    centroid - 0.5 h for top-flange loading. That is right for a doubly
+    symmetric I, where the shear centre IS the centroid and the top fibre is
+    at h/2, and wrong for anything else. A tee's shear centre sits up at the
+    flange, so a load on that flange is applied almost AT the shear centre
+    and is barely destabilising, where 0.5 h would call it the most
+    destabilising case there is.
+
+    `where` is -1 for the bottom fibre, 0 for the shear centre, +1 for the
+    top. Returns zg in mm, positive above the shear centre."""
+    if not where:
+        return 0.0
+    sc = db.get("ShearCentre", (0.0, 0.0))[1]
+    cons = db.get("_contours")
+    if cons:
+        ys = [p[1] for c in cons for p in c]
+        y = max(ys) if where > 0 else min(ys)
+    else:
+        y = (0.5 if where > 0 else -0.5) * db.get("hy", db.get("_h", 0.0))
+    return y - sc
+
+
+def _zj_monosym(db):
+    """The mono-symmetry parameter zj = zs - (1/2Iy) Int z(y^2 + z^2) dA.
+
+    Zero for any section symmetric about the axis it bends about, which is
+    every I, box and tube in the library; non-zero for a tee, an unequal
+    angle or an unequal-flange girder, where one flange restrains the other
+    far more than the reverse and the section is much more stable with the
+    big flange in compression than with the small one.
+
+    It is COMPUTED but deliberately NOT yet fed into Mcr: the sign of the
+    term depends on which flange the moment puts in compression, and the
+    member check tracks the magnitude of the moment rather than its
+    direction. Reporting the number and leaving it out is honest; applying
+    it with a sign that may be inverted would raise Mcr on exactly the
+    sections where the error is largest."""
+    cons = db.get("_contours")
+    Iz = db.get("Iz", 0.0)
+    if not cons or Iz <= 0.0:
+        return 0.0
+    zs = db.get("ShearCentre", (0.0, 0.0))[1]
+    return zs - (_poly_moment(cons, 2, 1) + _poly_moment(cons, 0, 3)) / (2.0 * Iz)
 
 
 def _mcr(db, E, G, L, C1, C2=0.0, zg=0.0):
@@ -11579,7 +11674,9 @@ def _check_member_stored(o, db, Fy, E, Gm, ky, kz, klt, C1, Cm, C2, zgfac,
     axial force at the governing station, and the per-station utilisation list
     ([] on the enveloped path)."""
     L = getattr(o, "ResL", 1000.0)
-    zg = zgfac * db.get("_h", 0.0)        # load height above shear centre
+    # load height ABOVE THE SHEAR CENTRE, not a fraction of the depth from
+    # the centroid: the two differ on anything but a doubly symmetric section
+    zg = _load_height(db, 1 if zgfac > 0 else (-1 if zgfac < 0 else 0))
     sN = list(getattr(o, "ResSN", []) or [])
     sVy = list(getattr(o, "ResSVy", []) or [])
     sVz = list(getattr(o, "ResSVz", []) or [])
@@ -11899,7 +11996,7 @@ class OptimiseSectionEC3:
             db = _section_db(nm)
             if db is None or db.get("A", 0.0) <= 0.0:
                 continue
-            zg = zgfac * db.get("_h", 0.0)
+            zg = _load_height(db, 1 if zgfac > 0 else (-1 if zgfac < 0 else 0))
             try:
                 r = _ec3_member_check(db, fy, E, G, N, My, Mz, ky * L, kz * L,
                                       klt * L, C1, Cm, Cm, Cm, gM0, gM1, susc,

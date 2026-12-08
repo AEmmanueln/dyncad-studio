@@ -280,6 +280,23 @@ the length and the cost becomes near-linear:
   lands within **1.4 %** of catalogue A, I, W_pl, I_t *and* A_v,z on the three
   fully-published UB sections — geometry, integration, torsion solve and
   shear clause together, with nothing to lean on.
+- **Load height for M_cr is measured from the shear centre**, not taken as
+  half the depth from the centroid. Unchanged on every I, channel and tube
+  (a channel is symmetric about the axis it bends about, so its shear centre
+  is at mid-depth too) and asserted so to 1e-9; on a tee it moves from 50.0
+  to **5.54 mm**, because the shear centre sits up at the flange so a load on
+  that flange is applied almost *at* it. M_cr over 6 m goes 16.85 → 17.92 kNm.
+- **An exact polygon monomial integrator** backs the third moments: checked
+  against a 10×10 square by hand to the fourth order, with a hole subtracted
+  correctly, and asserted to reproduce the section engine's own A, I_z and
+  I_y on six section kinds to **2e-15** — the same numbers already checked
+  against the catalogue. The **mono-symmetry parameter z_j** built on it
+  comes out zero on all **177 symmetric sections** in the library (worst
+  6e-16 of the depth) and substantial where it should be: 31.7 mm for a tee,
+  −33.0 mm for an angle. It is computed and stored but *not* yet applied to
+  M_cr — its sign follows which flange the moment puts in compression, which
+  the member check does not track, and applying it inverted would **raise**
+  M_cr on the very sections where it matters.
 - **Warping constant and shear centre, from the mid-line.** I_w for a
   *channel* had been taken from the doubly-symmetric I formula
   t_f b³(h−t_f)²/24 — not an approximation but the wrong formula, since a

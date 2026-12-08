@@ -5588,6 +5588,109 @@ assert C._midline("box", {"b": 1.0, "h": 1.0, "t": 1.0}) is None
 assert C._warping_thin(None) is None and C._warping_thin([]) is None
 print("  closed and solid sections have no mid-line and are left alone")
 print("warping OK")
+# =====================================================================
+# Exact polygon moments, load height, and mono-symmetry
+# =====================================================================
+print("\n== Polygon moments and the load height for Mcr ==")
+# An exact monomial integrator over a polygon with holes, by fanning into
+# triangles and using the simplex rule on barycentric coordinates. Checked
+# against moments worked out by hand, then against the section engine's own
+# area and second moments, which were validated against the catalogue
+# earlier - so the new integrator has to reproduce them, not replace them.
+_sq = [[(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)]]
+for (_a, _b, _ex, _why) in ((0, 0, 100.0, "A = b h"),
+                            (1, 0, 0.0, "Int x dA = 0, centred"),
+                            (0, 2, 10 * 1000 / 12.0, "b h^3 / 12"),
+                            (0, 3, 0.0, "Int y^3 = 0, symmetric"),
+                            (0, 4, 10 * 10 ** 5 / 80.0, "b h^5 / 80"),
+                            (2, 2, 10 ** 3 * 10 ** 3 / 144.0, "b^3 h^3 / 144")):
+    _got = C._poly_moment(_sq, _a, _b)
+    assert abs(_got - _ex) < 1e-9 * max(1.0, abs(_ex)), (_a, _b, _got, _ex)
+print("  a 10x10 square: A, Int x, Int y^2, Int y^3, Int y^4 and Int x^2 y^2 "
+      "all exact by hand, to the fourth order")
+_ring = [[(-5., -5.), (5., -5.), (5., 5.), (-5., 5.)],
+         [(-3., -3.), (3., -3.), (3., 3.), (-3., 3.)]]
+assert abs(C._poly_moment(_ring, 0, 0) - 64.0) < 1e-9
+assert abs(C._poly_moment(_ring, 0, 2) - (10 * 10 ** 3 - 6 * 6 ** 3) / 12.0) < 1e-9
+assert abs(C._poly_moment(_sq, 0, 2)
+           - C._poly_moment([[(0., 0.), (10., 0.), (10., 10.), (0., 10.)]],
+                            0, 2, 5.0, 5.0)) < 1e-9
+print("  a hole is subtracted (64 mm2, and I to the digit), and the centroid "
+      "offset shifts the moment correctly")
+_wm = 0.0
+for _nm in ("IPE 300", "UPN 200", "SHS 100x100x6", "L 100x100x10",
+            "T 100x100x10", "RHS 100x50x5"):
+    _d = C._section_db(_nm)
+    if not _d.get("_contours"):
+        continue
+    _c = _d["_contours"]
+    for _got, _want in ((C._poly_moment(_c, 0, 0), _d["A"]),
+                        (C._poly_moment(_c, 0, 2), _d["Iz"]),
+                        (C._poly_moment(_c, 2, 0), _d["Iy"])):
+        _wm = max(_wm, abs(_got / _want - 1.0))
+assert _wm < 1e-12, _wm
+print("  and it reproduces the section engine's own A, Iz and Iy on six "
+      "section kinds to %.0e - the same numbers already checked against the "
+      "catalogue" % _wm)
+
+# ---- load height is measured from the SHEAR CENTRE ----
+# For a doubly symmetric section that is the centroid and nothing moves. For
+# a tee it moves a long way: the shear centre is up at the flange, so a load
+# ON that flange is applied almost AT the shear centre and is barely
+# destabilising, where half the depth would call it the worst case there is.
+for _nm in ("IPE 200", "IPE 300", "IPE 600", "HEA 200", "HEB 300",
+            "UPN 200", "UPN 300", "SHS 100x100x6", "CHS 88.9x4.0"):
+    _d = C._section_db(_nm)
+    _old = 0.5 * _d.get("_h", _d.get("hy", 0.0))
+    assert abs(C._load_height(_d, 1) - _old) < 1e-9, (_nm, _old)
+    assert abs(C._load_height(_d, -1) + _old) < 1e-9, _nm
+    assert C._load_height(_d, 0) == 0.0
+print("  unchanged on every I, channel and tube in the check - a channel is "
+      "symmetric about the axis it bends about, so its shear centre is at "
+      "mid-depth too")
+_dt = C._section_db("T 100x100x10")
+_zt = C._load_height(_dt, 1)
+assert abs(_zt - 5.54) < 0.05, _zt
+assert abs(_zt - (max(p[1] for c in _dt["_contours"] for p in c)
+                  - _dt["ShearCentre"][1])) < 1e-9
+print("  a tee's top-flange load sits %.2f mm above its shear centre, not "
+      "the %.1f mm half the depth claimed - and Mcr over 6 m goes %.2f -> "
+      "%.2f kNm as a result"
+      % (_zt, 0.5 * _dt["_h"],
+         C._mcr(_dt, 210000.0, 80769.0, 6000.0, 1.13, 0.459, 50.0) / 1e6,
+         C._mcr(_dt, 210000.0, 80769.0, 6000.0, 1.13, 0.459, _zt) / 1e6))
+
+# ---- the mono-symmetry parameter ----
+# zj must vanish for any section symmetric about the axis it bends about,
+# which is every I, channel, box and tube in the library. That is a free
+# check on the third-moment integration over 200-odd real sections.
+_worst = 0.0; _nsym = 0
+for _fam, _lst in _IFP.families().items():
+    for (_snm, _b) in _lst:
+        _d = C._section_db(_snm)
+        if _d is None or _d.get("kind") in ("T", "L"):
+            continue
+        _sc = max(abs(_d.get("hy", 1.0)), 1.0)
+        _worst = max(_worst, abs(_d.get("zj", 0.0)) / _sc)
+        _nsym += 1
+assert _worst < 1e-12, _worst
+print("  zj comes out zero on all %d symmetric sections in the library "
+      "(worst %.0e of the depth) - every I, channel, angle-free family, box "
+      "and tube" % (_nsym, _worst))
+for _nm, _sign in (("T 100x100x10", +1), ("L 100x100x10", -1)):
+    _d = C._section_db(_nm)
+    assert abs(_d["zj"]) > 1.0, (_nm, _d["zj"])
+    assert _d["zj"] * _sign > 0, (_nm, _d["zj"])
+print("  and is substantial exactly where it should be: %.1f mm for a tee, "
+      "%.1f mm for an angle"
+      % (C._section_db("T 100x100x10")["zj"],
+         C._section_db("L 100x100x10")["zj"]))
+print("  (computed and stored, NOT yet applied to Mcr: its sign follows "
+      "which flange the moment puts in compression, which the member check "
+      "does not track, and applying it inverted would RAISE Mcr on the very "
+      "sections where it matters)")
+print("load height and mono-symmetry OK")
+
 
 
 

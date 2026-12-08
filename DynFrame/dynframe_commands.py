@@ -21531,6 +21531,859 @@ class RebuildFromSketch:
              (rebuilt, "" if skipped == 0 else " (%d skipped)" % skipped))
 
 
+# ── helical and disc springs (EN 13906 / DIN 2092) ─────────────────
+# Everything here is derived rather than recalled, because the constants
+# that float around for springs are a minefield of unit conventions. The
+# surge frequency is the example: the figure usually quoted for steel is
+# "3560 d / (n D^2) Hz", which for a 2 mm wire on a 20 mm coil with ten
+# active turns gives 1.8 Hz. A spring that small surges in the hundreds.
+# Deriving it from the rate and the mass of the active wire gives 181 Hz,
+# which is the right order, and the derivation is three lines.
+def _spring_index(D, d):
+    """Spring index w = D/d, mean coil diameter over wire diameter. Below
+    about 4 the wire is bent so tightly that the inner-fibre stress
+    correction runs away and the coil is hard to make; above about 12 the
+    spring tangles and buckles easily."""
+    return (D / d) if d > 0 else 0.0
+
+
+def _wahl(w):
+    """Wahl stress-correction factor for a round-wire helical spring:
+    k = (4w - 1)/(4w - 4) + 0.615/w. Accounts for the shorter path, and so
+    higher shear strain, on the inside of the coil."""
+    if w <= 1.0:
+        return float("inf")
+    return (4.0 * w - 1.0) / (4.0 * w - 4.0) + 0.615 / w
+
+
+def _bergstrasser(w):
+    """Bergstrasser correction, k = (w + 0.5)/(w - 0.75) - the one EN 13906-1
+    uses. It agrees with Wahl to about 1 % over the usable range of index."""
+    if w <= 0.75:
+        return float("inf")
+    return (w + 0.5) / (w - 0.75)
+
+
+def _spring_rate(G, d, D, n):
+    """Rate of a round-wire helical compression or extension spring,
+    R = G d^4 / (8 D^3 n) in N/mm.
+
+    From the torsion of the wire: a force F on the coil twists the wire with
+    a torque F D/2 along a length pi D n, and integrating that rotation into
+    axial travel gives s = 8 F D^3 n / (G d^4)."""
+    if d <= 0 or D <= 0 or n <= 0:
+        return 0.0
+    return G * d ** 4 / (8.0 * D ** 3 * n)
+
+
+def _spring_tau(F, D, d, corr=None):
+    """Shear stress in the wire, tau = 8 F D / (pi d^3), multiplied by the
+    curvature correction when one is given."""
+    if d <= 0:
+        return 0.0
+    import math
+    t = 8.0 * F * D / (math.pi * d ** 3)
+    return t * (corr if corr else 1.0)
+
+
+def _spring_surge(G, rho, d, D, n):
+    """Fundamental surge frequency, Hz.
+
+    A surging spring is a uniform elastic member fixed at both ends, whose
+    fundamental is f = (1/2) sqrt(R/m) with m the mass of the ACTIVE wire.
+    (Check the identity on a plain rod: R = EA/L and m = rho A L give
+    (1/2) sqrt(R/m) = (1/2) sqrt(E/rho)/L = c/2L, which is the standing wave.)
+
+    G in N/mm2, rho in kg/mm3, d and D in mm."""
+    import math
+    R = _spring_rate(G, d, D, n)                 # N/mm
+    m = rho * (math.pi * d ** 2 / 4.0) * (math.pi * D * n)   # kg
+    if R <= 0.0 or m <= 0.0:
+        return 0.0
+    # R is N/mm = 1000 N/m; sqrt(N/m / kg) = 1/s
+    return 0.5 * math.sqrt(R * 1000.0 / m)
+
+
+def _spring_buckle(L0, D, nu):
+    """Slenderness nu L0 / D of a compression spring and whether it is in
+    the range where lateral buckling has to be considered.
+
+    nu is the seating coefficient: 0.5 for both ends clamped and guided,
+    1 for both ends flat on parallel plates, 2 for one end free to tilt.
+    Below a slenderness of about 2.6 a spring cannot buckle however far it
+    is compressed, whatever else is true, so that is the screen."""
+    if D <= 0:
+        return 0.0, False
+    lam = nu * L0 / D
+    return lam, lam > 2.6
+
+
+def _spring_buckle_limit(L0, D, nu, G, E):
+    """Critical deflection ratio sK/L0 for a compression spring
+    (EN 13906-1): the fraction of its free length it can be compressed
+    before it buckles sideways. None when the root is negative, which means
+    it cannot buckle at any deflection."""
+    if L0 <= 0 or D <= 0:
+        return None
+    import math
+    gE = G / E
+    inner = 1.0 - ((1.0 - gE) / (0.5 + gE)) * (math.pi * D / (nu * L0)) ** 2
+    if inner <= 0.0:
+        return None                       # safe at any deflection
+    return (0.5 / (1.0 - gE)) * (1.0 - math.sqrt(inner))
+
+
+def _torsion_spring_rate(E, d, D, n):
+    """Rate of a round-wire torsion spring, in N.mm per RADIAN.
+
+    The wire is a curved beam in bending: theta = M L /(E I) with
+    L = pi D n and I = pi d^4 / 64, so theta = 64 M D n /(E d^4) and the
+    rate is E d^4 / (64 D n)."""
+    if d <= 0 or D <= 0 or n <= 0:
+        return 0.0
+    return E * d ** 4 / (64.0 * D * n)
+
+
+def _torsion_spring_q(w):
+    """Inner-fibre bending-stress correction for a torsion spring,
+    q = (4w^2 - w - 1)/(4w(w - 1)). Tends to 1 for a wide coil, as it must."""
+    if w <= 1.0:
+        return float("inf")
+    return (4.0 * w * w - w - 1.0) / (4.0 * w * (w - 1.0))
+
+
+def _belleville_k(De, Di):
+    """The Almen-Laszlo shape coefficients K1, K2, K3 of a disc spring
+    (DIN 2092), functions of the diameter ratio alone."""
+    import math
+    if De <= Di or Di <= 0:
+        return None
+    dr = De / Di
+    ln = math.log(dr)
+    K1 = (1.0 / math.pi) * ((dr - 1.0) / dr) ** 2 / \
+        (((dr + 1.0) / (dr - 1.0)) - 2.0 / ln)
+    K2 = (6.0 / (math.pi * ln)) * ((dr - 1.0) / ln - 1.0)
+    K3 = (3.0 / (math.pi * ln)) * (dr - 1.0)
+    return K1, K2, K3
+
+
+def _belleville_force(E, nu, De, Di, t, h0, s):
+    """Force of a disc spring at deflection s (DIN 2092 / Almen-Laszlo).
+
+        F = (4E/(1-nu^2)) (t^4/(K1 De^2)) (s/t)
+            [ (h0/t - s/t)(h0/t - s/2t) + 1 ]
+
+    The shape of that bracket is the whole character of a disc spring, and
+    it is also how the formula can be checked without a table: writing
+    H = h0/t and x = s/t, the force is proportional to
+    H^2 x + x - 1.5 H x^2 + 0.5 x^3, whose derivative H^2 + 1 - 3Hx + 1.5x^2
+    has real roots exactly when 3H^2 - 6 >= 0, i.e. H >= sqrt(2). That is
+    the known threshold: below h0/t = 1.41 a disc spring stiffens all the
+    way, above it the curve turns over and the spring has a region of
+    falling force. A formula that did not reproduce sqrt(2) would be the
+    wrong formula."""
+    K = _belleville_k(De, Di)
+    if K is None or t <= 0:
+        return 0.0
+    K1 = K[0]
+    x = s / t; H = h0 / t
+    return (4.0 * E / (1.0 - nu * nu)) * (t ** 4 / (K1 * De * De)) * x * \
+        ((H - x) * (H - x / 2.0) + 1.0)
+
+
+def _belleville_stress(E, nu, De, Di, t, h0, s):
+    """Stress at the upper inner edge (point OM), where a disc spring in
+    compression is most highly stressed."""
+    K = _belleville_k(De, Di)
+    if K is None or t <= 0:
+        return 0.0
+    K1, K2, K3 = K
+    x = s / t; H = h0 / t
+    return -(4.0 * E * t * t / ((1.0 - nu * nu) * K1 * De * De)) * x * \
+        (K2 * (H - x / 2.0) + K3)
+
+
+def _belleville_flat(h0, t):
+    """h0/t, the ratio that decides a disc spring's character: below
+    sqrt(2) it stiffens throughout, above it the force curve turns over."""
+    return (h0 / t) if t > 0 else 0.0
+
+# ── tolerance stack-up ─────────────────────────────────────────────
+# Three ways of adding tolerances, which disagree on purpose.
+#
+# WORST CASE adds the tolerances arithmetically. It is the only one that can
+# be guaranteed, and on a stack of any length it is far too pessimistic to
+# build to, because it assumes every part is at its own extreme in the same
+# direction at the same time.
+#
+# RSS adds them in quadrature, which is what independent random variables
+# actually do. It is right when the contributors really are independent and
+# roughly normal and centred - and wrong, optimistically, when a process has
+# drifted off centre or two dimensions come off the same tool.
+#
+# MONTE CARLO drops both assumptions: each contributor gets a distribution
+# and the stack is sampled. It is the only one of the three that can handle
+# a shifted mean, a non-normal process or a one-sided tolerance honestly.
+def _tol_items(rows):
+    """Parse stack rows into (name, nominal, plus, minus, sensitivity).
+
+    A tolerance may be asymmetric, so plus and minus are carried separately
+    rather than averaged - averaging them quietly moves the nominal."""
+    out = []
+    for r in rows:
+        if not r or not str(r[0]).strip():
+            continue
+        nm = str(r[0]).strip()
+        if nm.lower().startswith(("name", "#", "contributor")):
+            continue
+        try:
+            nom = float(r[1]); up = abs(float(r[2])); dn = abs(float(r[3]))
+        except (IndexError, ValueError, TypeError):
+            continue
+        try:
+            a = float(r[4]) if len(r) > 4 and str(r[4]).strip() else 1.0
+        except ValueError:
+            a = 1.0
+        out.append((nm, nom, up, dn, a))
+    return out
+
+
+def _tol_worstcase(items):
+    """(nominal, lowest, highest) of the stack with every contributor at its
+    own worst extreme, signs taken from each sensitivity."""
+    nom = sum(a * n for (_m, n, _u, _d, a) in items)
+    lo = hi = nom
+    for (_m, _n, u, d, a) in items:
+        if a >= 0:
+            hi += a * u; lo -= a * d
+        else:
+            hi += -a * d; lo -= -a * u
+    return nom, lo, hi
+
+
+def _tol_rss(items, k=3.0):
+    """(nominal, sigma, lowest, highest) treating each tolerance band as
+    +-k sigma of an independent normal centred on its nominal.
+
+    An asymmetric tolerance has no single centre, so its mean is shifted to
+    the middle of the band and the half-width used for sigma; the shift is
+    reported in the nominal rather than hidden."""
+    import math
+    nom = 0.0; var = 0.0
+    for (_m, n, u, d, a) in items:
+        mid = n + (u - d) / 2.0
+        half = (u + d) / 2.0
+        nom += a * mid
+        var += (a * half / k) ** 2
+    sd = math.sqrt(var)
+    return nom, sd, nom - k * sd, nom + k * sd
+
+
+def _tol_montecarlo(items, n=100000, k=3.0, seed=12345):
+    """(mean, sigma, min, max, samples) by sampling each contributor as a
+    normal whose +-k sigma is its tolerance band."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    tot = np.zeros(int(n))
+    for (_m, nom, u, d, a) in items:
+        mid = nom + (u - d) / 2.0
+        half = (u + d) / 2.0
+        tot += a * rng.normal(mid, half / k, int(n))
+    return (float(tot.mean()), float(tot.std(ddof=1)),
+            float(tot.min()), float(tot.max()), tot)
+
+
+def _tol_capability(mean, sd, lsl, usl):
+    """(Cp, Cpk, ppm outside) for a normal process against a two-sided
+    requirement. Cp is what the spread could achieve if it were centred;
+    Cpk is what it achieves where it actually sits, so Cpk < Cp is the
+    measure of how far off centre the process is."""
+    import math
+    if sd <= 0.0 or usl <= lsl:
+        return None
+    Cp = (usl - lsl) / (6.0 * sd)
+    Cpk = min(usl - mean, mean - lsl) / (3.0 * sd)
+
+    def _phi(z):
+        return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+
+    ppm = (_phi((lsl - mean) / sd) + (1.0 - _phi((usl - mean) / sd))) * 1e6
+    return Cp, Cpk, ppm
+
+# ── spring design commands ─────────────────────────────────────────
+_SPRING_MAT = {
+    # name: (E, G in N/mm2) - EN 10270 spring materials
+    "Patented cold-drawn steel (EN 10270-1)": (206000.0, 81500.0),
+    "Oil-hardened steel (EN 10270-2)": (206000.0, 79500.0),
+    "Stainless 1.4310 (EN 10270-3)": (185000.0, 70000.0),
+    "Phosphor bronze CuSn6": (115000.0, 43000.0),
+    "Beryllium copper CuBe2": (130000.0, 50000.0),
+    "Inconel X-750": (214000.0, 79000.0),
+}
+
+
+def _spring_mat(name):
+    return _SPRING_MAT.get(name, _SPRING_MAT[
+        "Patented cold-drawn steel (EN 10270-1)"])
+
+
+def _sheet_out(doc, name, title, heads, rows):
+    """Write a result table and put it in the results group."""
+    try:
+        sh = doc.getObject(name) or doc.addObject("Spreadsheet::Sheet", name)
+        sh.Label = name; sh.clearAll()
+        sh.set("A1", title)
+        cols = "ABCDEFGHIJKLMN"
+        for c, h in zip(cols, heads):
+            sh.set("%s2" % c, str(h))
+        r = 3
+        for row in rows:
+            for c, v in zip(cols, row):
+                sh.set("%s%d" % (c, r),
+                       ("%.4g" % v) if isinstance(v, float) else str(v))
+            r += 1
+        _grp(doc, RES_GROUP).addObject(sh)
+        return sh
+    except Exception as e:
+        FreeCAD.Console.PrintError("DynFrame: %s table failed (%s)\n"
+                                   % (name, e))
+        return None
+
+
+class SpringCompression:
+    def GetResources(self):
+        return {"Pixmap": _icon("springcomp"),
+                "MenuText": "Compression Spring (EN 13906-1)",
+                "ToolTip": "Rate, stress with the curvature correction, solid "
+                           "length, buckling and surge frequency of a "
+                           "round-wire helical compression spring.",
+                "Accel": "S, C"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        import math
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Compression Spring (EN 13906-1)", [
+            {"key": "_i", "kind": "info", "default":
+             "Round-wire helical compression spring. The rate is "
+             "G d^4/(8 D^3 n), the wire stress 8 F D/(pi d^3) with the "
+             "curvature correction, and the surge frequency is derived from "
+             "the rate and the mass of the active wire rather than from a "
+             "units-dependent constant.\n\nThe permissible stress is 0.56 Rm "
+             "for a statically loaded spring (EN 13906-1); take Rm for your "
+             "wire diameter from the EN 10270 table for the grade."},
+            {"key": "mat", "label": "Material", "kind": "combo",
+             "options": list(_SPRING_MAT.keys()),
+             "default": "Patented cold-drawn steel (EN 10270-1)"},
+            {"key": "Rm", "label": "Wire tensile strength Rm (N/mm2)",
+             "kind": "float", "default": 1700.0},
+            {"key": "d", "label": "Wire diameter d (mm)", "kind": "float",
+             "default": 2.0, "decimals": 3},
+            {"key": "D", "label": "Mean coil diameter D (mm)", "kind": "float",
+             "default": 16.0, "decimals": 3},
+            {"key": "n", "label": "Active coils n", "kind": "float",
+             "default": 8.0, "decimals": 2},
+            {"key": "L0", "label": "Free length L0 (mm)", "kind": "float",
+             "default": 60.0, "decimals": 2},
+            {"key": "s", "label": "Working deflection s (mm)", "kind": "float",
+             "default": 15.0, "decimals": 2},
+            {"key": "ends", "label": "Ends", "kind": "combo",
+             "options": ["Closed and ground", "Closed, not ground",
+                         "Open (plain)"], "default": "Closed and ground"},
+            {"key": "nu", "label": "Seating coefficient nu", "kind": "combo",
+             "options": ["0.5 - both ends clamped and guided",
+                         "0.7 - one end clamped, one hinged",
+                         "1.0 - both ends on flat parallel plates",
+                         "2.0 - one end free to tilt"],
+             "default": "1.0 - both ends on flat parallel plates"},
+        ])
+        if not vals:
+            return
+        E, G = _spring_mat(vals["mat"])
+        d = max(1e-6, vals["d"]); D = max(1e-6, vals["D"])
+        n = max(0.5, vals["n"]); L0 = max(1e-6, vals["L0"])
+        s = max(0.0, vals["s"]); Rm = max(1.0, vals["Rm"])
+        nu = float(str(vals["nu"]).split(" ")[0])
+        w = _spring_index(D, d)
+        R = _spring_rate(G, d, D, n)
+        F = R * s
+        kB = _bergstrasser(w); kW = _wahl(w)
+        tau = _spring_tau(F, D, d)
+        tau_k = _spring_tau(F, D, d, kB)
+        tau_zul = 0.56 * Rm
+        nt = n + (2.0 if vals["ends"].startswith("Closed") else 0.0)
+        Lc = nt * d if vals["ends"] == "Closed and ground" else (nt + 1.5) * d
+        sc = L0 - Lc                       # deflection to solid
+        Fc = R * sc
+        tau_c = _spring_tau(Fc, D, d, kB)
+        rho = 7.85e-6
+        f1 = _spring_surge(G, rho, d, D, n)
+        lam, risk = _spring_buckle(L0, D, nu)
+        sK = _spring_buckle_limit(L0, D, nu, G, E)
+        msgs = []
+        if w < 4.0:
+            msgs.append("Index D/d = %.1f is below 4: very hard to coil and "
+                        "the inner-fibre stress runs away." % w)
+        if w > 12.0:
+            msgs.append("Index D/d = %.1f is above 12: the spring will "
+                        "tangle and buckle easily." % w)
+        if tau_k > tau_zul:
+            msgs.append("Working stress %.0f exceeds the permissible %.0f "
+                        "N/mm2 (0.56 Rm)." % (tau_k, tau_zul))
+        if tau_c > Rm * 0.7:
+            msgs.append("Stress at solid length %.0f N/mm2 is over 0.7 Rm - "
+                        "the spring will take a set if it is ever closed "
+                        "solid." % tau_c)
+        if s > sc:
+            msgs.append("The working deflection %.1f mm exceeds the %.1f mm "
+                        "to solid length." % (s, sc))
+        if sK is not None and s / L0 > sK:
+            msgs.append("Buckling: s/L0 = %.3f exceeds the critical %.3f for "
+                        "nu = %.1f. Guide the spring or shorten it."
+                        % (s / L0, sK, nu))
+        if doc is not None:
+            _sheet_out(doc, "SpringCompression",
+                       "COMPRESSION SPRING (EN 13906-1) - %s, Rm = %.0f N/mm2"
+                       % (vals["mat"], Rm),
+                       ["Quantity", "Value", "Unit"],
+                       [("Spring index D/d", w, "-"),
+                        ("Rate R", R, "N/mm"),
+                        ("Force at s = %.2f mm" % s, F, "N"),
+                        ("Bergstrasser factor k", kB, "-"),
+                        ("Wahl factor k", kW, "-"),
+                        ("Uncorrected shear stress", tau, "N/mm2"),
+                        ("Corrected shear stress", tau_k, "N/mm2"),
+                        ("Permissible 0.56 Rm", tau_zul, "N/mm2"),
+                        ("Utilisation", tau_k / tau_zul, "-"),
+                        ("Total coils nt", nt, "-"),
+                        ("Solid length Lc", Lc, "mm"),
+                        ("Deflection to solid", sc, "mm"),
+                        ("Force at solid", Fc, "N"),
+                        ("Stress at solid", tau_c, "N/mm2"),
+                        ("Surge frequency f1", f1, "Hz"),
+                        ("Slenderness nu L0/D", lam, "-"),
+                        ("Critical s/L0", sK if sK is not None else 0.0, "-")])
+            doc.recompute()
+        info("Compression spring (EN 13906-1)\n\n"
+             "Index D/d = %.2f, rate R = %.3f N/mm\n"
+             "At s = %.2f mm: F = %.1f N, tau = %.0f N/mm2 corrected "
+             "(%.0f uncorrected, k = %.3f)\n"
+             "Permissible 0.56 Rm = %.0f N/mm2 -> utilisation %.2f\n\n"
+             "Solid length %.2f mm (%.1f total coils), reached at s = %.2f mm "
+             "where tau = %.0f N/mm2\n"
+             "Surge frequency %.0f Hz - keep the excitation below about a "
+             "third of it\n"
+             "Slenderness nu L0/D = %.2f%s%s"
+             % (w, R, s, F, tau_k, tau, kB, tau_zul, tau_k / tau_zul,
+                Lc, nt, sc, tau_c, f1, lam,
+                ("" if sK is None else ", critical s/L0 = %.3f" % sK),
+                ("\n\n" + "\n".join(msgs)) if msgs else
+                "\n\nNo warnings - the spring is within its limits."))
+
+
+class SpringExtension:
+    def GetResources(self):
+        return {"Pixmap": _icon("springext"),
+                "MenuText": "Extension Spring (EN 13906-2)",
+                "ToolTip": "Rate, initial tension, stress and length of a "
+                           "round-wire helical extension spring.",
+                "Accel": "S, E"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Extension Spring (EN 13906-2)", [
+            {"key": "_i", "kind": "info", "default":
+             "An extension spring has the same rate as a compression spring "
+             "of the same wire and coil, G d^4/(8 D^3 n), but is wound closed "
+             "so it carries an INITIAL TENSION F0 that must be exceeded "
+             "before it extends at all.\n\nThe body stress is the same "
+             "formula. The HOOKS are usually what fails: the bend at the "
+             "hook sees both bending and torsion, and the stress there "
+             "depends on the hook's bend radius, which is why a long loop is "
+             "kinder than a tight one. That hook check is not included."},
+            {"key": "mat", "label": "Material", "kind": "combo",
+             "options": list(_SPRING_MAT.keys()),
+             "default": "Patented cold-drawn steel (EN 10270-1)"},
+            {"key": "Rm", "label": "Wire tensile strength Rm (N/mm2)",
+             "kind": "float", "default": 1700.0},
+            {"key": "d", "label": "Wire diameter d (mm)", "kind": "float",
+             "default": 1.6, "decimals": 3},
+            {"key": "D", "label": "Mean coil diameter D (mm)", "kind": "float",
+             "default": 12.0, "decimals": 3},
+            {"key": "n", "label": "Active coils n", "kind": "float",
+             "default": 20.0, "decimals": 2},
+            {"key": "F0", "label": "Initial tension F0 (N)", "kind": "float",
+             "default": 10.0},
+            {"key": "LK", "label": "Body length of the coils LK (mm)",
+             "kind": "float", "default": 36.0},
+            {"key": "s", "label": "Working extension s (mm)", "kind": "float",
+             "default": 20.0},
+        ])
+        if not vals:
+            return
+        E, G = _spring_mat(vals["mat"])
+        d = max(1e-6, vals["d"]); D = max(1e-6, vals["D"])
+        n = max(0.5, vals["n"]); s = max(0.0, vals["s"])
+        F0 = max(0.0, vals["F0"]); Rm = max(1.0, vals["Rm"])
+        w = _spring_index(D, d)
+        R = _spring_rate(G, d, D, n)
+        F = F0 + R * s
+        kB = _bergstrasser(w)
+        tau0 = _spring_tau(F0, D, d, kB)
+        tau = _spring_tau(F, D, d, kB)
+        tau_zul = 0.45 * Rm           # EN 13906-2, static, body
+        msgs = []
+        if w < 4.0 or w > 12.0:
+            msgs.append("Index D/d = %.1f is outside the usual 4 to 12." % w)
+        if tau > tau_zul:
+            msgs.append("Body stress %.0f exceeds the permissible %.0f N/mm2 "
+                        "(0.45 Rm for an extension spring)." % (tau, tau_zul))
+        if tau0 > 0.25 * Rm:
+            msgs.append("The initial tension alone puts %.0f N/mm2 in the "
+                        "wire; a spring wound that tight is hard to make "
+                        "consistently." % tau0)
+        msgs.append("Hook stresses are NOT checked here and are usually what "
+                    "breaks first: specify a generous bend radius.")
+        if doc is not None:
+            _sheet_out(doc, "SpringExtension",
+                       "EXTENSION SPRING (EN 13906-2) - %s, Rm = %.0f N/mm2"
+                       % (vals["mat"], Rm),
+                       ["Quantity", "Value", "Unit"],
+                       [("Spring index D/d", w, "-"),
+                        ("Rate R", R, "N/mm"),
+                        ("Initial tension F0", F0, "N"),
+                        ("Force at s = %.2f mm" % s, F, "N"),
+                        ("Stress at F0", tau0, "N/mm2"),
+                        ("Stress at F", tau, "N/mm2"),
+                        ("Permissible 0.45 Rm", tau_zul, "N/mm2"),
+                        ("Utilisation", tau / tau_zul, "-"),
+                        ("Body length LK", vals["LK"], "mm"),
+                        ("Length at F", vals["LK"] + s, "mm")])
+            doc.recompute()
+        info("Extension spring (EN 13906-2)\n\n"
+             "Index D/d = %.2f, rate R = %.3f N/mm, initial tension "
+             "F0 = %.1f N\n"
+             "At s = %.2f mm: F = %.1f N, tau = %.0f N/mm2\n"
+             "Permissible 0.45 Rm = %.0f N/mm2 -> utilisation %.2f\n\n%s"
+             % (w, R, F0, s, F, tau, tau_zul, tau / tau_zul,
+                "\n".join(msgs)))
+
+
+class SpringTorsion:
+    def GetResources(self):
+        return {"Pixmap": _icon("springtors"),
+                "MenuText": "Torsion Spring (EN 13906-3)",
+                "ToolTip": "Moment rate and inner-fibre bending stress of a "
+                           "round-wire helical torsion spring.",
+                "Accel": "S, T"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        import math
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Torsion Spring (EN 13906-3)", [
+            {"key": "_i", "kind": "info", "default":
+             "A torsion spring's wire works in BENDING, not torsion, so its "
+             "rate follows from the curved beam: theta = M L/(E I) with "
+             "L = pi D n and I = pi d^4/64, giving a rate of "
+             "E d^4/(64 D n) per radian. The stress is 32 M/(pi d^3) with "
+             "the inner-fibre correction q.\n\nA torsion spring should be "
+             "loaded in the direction that WINDS IT TIGHTER: unwinding it "
+             "opens the coils, loses the arbor support and raises the "
+             "stress."},
+            {"key": "mat", "label": "Material", "kind": "combo",
+             "options": list(_SPRING_MAT.keys()),
+             "default": "Patented cold-drawn steel (EN 10270-1)"},
+            {"key": "Rm", "label": "Wire tensile strength Rm (N/mm2)",
+             "kind": "float", "default": 1700.0},
+            {"key": "d", "label": "Wire diameter d (mm)", "kind": "float",
+             "default": 2.5, "decimals": 3},
+            {"key": "D", "label": "Mean coil diameter D (mm)", "kind": "float",
+             "default": 20.0, "decimals": 3},
+            {"key": "n", "label": "Active coils n", "kind": "float",
+             "default": 6.0, "decimals": 2},
+            {"key": "ang", "label": "Working rotation (degrees)",
+             "kind": "float", "default": 90.0},
+        ])
+        if not vals:
+            return
+        E, G = _spring_mat(vals["mat"])
+        d = max(1e-6, vals["d"]); D = max(1e-6, vals["D"])
+        n = max(0.5, vals["n"]); ang = vals["ang"]; Rm = max(1.0, vals["Rm"])
+        w = _spring_index(D, d)
+        Rrad = _torsion_spring_rate(E, d, D, n)
+        Rdeg = Rrad * math.pi / 180.0
+        M = Rdeg * ang
+        q = _torsion_spring_q(w)
+        sig = 32.0 * M / (math.pi * d ** 3)
+        sig_q = sig * q
+        sig_zul = 0.70 * Rm           # EN 13906-3, static bending
+        # the coil tightens as it winds: diameter and length both move
+        Dw = D * n / (n + ang / 360.0)
+        msgs = []
+        if w < 4.0 or w > 12.0:
+            msgs.append("Index D/d = %.1f is outside the usual 4 to 12." % w)
+        if sig_q > sig_zul:
+            msgs.append("Inner-fibre stress %.0f exceeds the permissible "
+                        "%.0f N/mm2 (0.70 Rm)." % (sig_q, sig_zul))
+        msgs.append("Winding it up tightens the mean coil to %.2f mm - allow "
+                    "clearance on the arbor, which must be about %.1f mm or "
+                    "less." % (Dw, Dw - d - 0.1 * d))
+        if doc is not None:
+            _sheet_out(doc, "SpringTorsion",
+                       "TORSION SPRING (EN 13906-3) - %s, Rm = %.0f N/mm2"
+                       % (vals["mat"], Rm),
+                       ["Quantity", "Value", "Unit"],
+                       [("Spring index D/d", w, "-"),
+                        ("Rate", Rdeg, "N.mm/deg"),
+                        ("Rate", Rrad, "N.mm/rad"),
+                        ("Moment at %.1f deg" % ang, M, "N.mm"),
+                        ("Correction q", q, "-"),
+                        ("Nominal bending stress", sig, "N/mm2"),
+                        ("Inner-fibre stress", sig_q, "N/mm2"),
+                        ("Permissible 0.70 Rm", sig_zul, "N/mm2"),
+                        ("Utilisation", sig_q / sig_zul, "-"),
+                        ("Wound-up mean diameter", Dw, "mm")])
+            doc.recompute()
+        info("Torsion spring (EN 13906-3)\n\n"
+             "Index D/d = %.2f, rate %.4f N.mm/deg (%.1f N.mm/rad)\n"
+             "At %.1f deg: M = %.0f N.mm, inner-fibre stress %.0f N/mm2 "
+             "(nominal %.0f, q = %.3f)\n"
+             "Permissible 0.70 Rm = %.0f N/mm2 -> utilisation %.2f\n\n%s"
+             % (w, Rdeg, Rrad, ang, M, sig_q, sig, q, sig_zul,
+                sig_q / sig_zul, "\n".join(msgs)))
+
+
+class SpringBelleville:
+    def GetResources(self):
+        return {"Pixmap": _icon("springbell"),
+                "MenuText": "Belleville Washer (DIN 2092)",
+                "ToolTip": "Force-deflection curve and stress of a conical "
+                           "disc spring, single or stacked.",
+                "Accel": "S, B"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        vals = form_dialog("Belleville Washer (DIN 2092)", [
+            {"key": "_i", "kind": "info", "default":
+             "A conical disc spring. Its character is set by h0/t, the cone "
+             "height over the thickness: below sqrt(2) = 1.414 it stiffens "
+             "all the way to flat; above it the force curve TURNS OVER and "
+             "there is a band where pushing it further takes less force, "
+             "which is what makes a disc spring snap through.\n\nStacking "
+             "changes nothing but the arithmetic: in SERIES (alternating) "
+             "the deflections add, in PARALLEL (nested) the forces add."},
+            {"key": "De", "label": "Outside diameter De (mm)", "kind": "float",
+             "default": 50.0, "decimals": 2},
+            {"key": "Di", "label": "Inside diameter Di (mm)", "kind": "float",
+             "default": 25.4, "decimals": 2},
+            {"key": "t", "label": "Thickness t (mm)", "kind": "float",
+             "default": 2.0, "decimals": 3},
+            {"key": "h0", "label": "Cone height h0 (mm)", "kind": "float",
+             "default": 1.3, "decimals": 3},
+            {"key": "E", "label": "E (N/mm2)", "kind": "float",
+             "default": 206000.0},
+            {"key": "nu", "label": "Poisson's ratio", "kind": "float",
+             "default": 0.3, "decimals": 3},
+            {"key": "npar", "label": "Discs in parallel (nested)",
+             "kind": "int", "default": 1, "min": 1, "max": 50},
+            {"key": "nser", "label": "Sets in series (alternating)",
+             "kind": "int", "default": 1, "min": 1, "max": 100},
+            {"key": "s", "label": "Working deflection per disc s (mm)",
+             "kind": "float", "default": 0.9, "decimals": 3},
+        ])
+        if not vals:
+            return
+        De = vals["De"]; Di = vals["Di"]; t = max(1e-6, vals["t"])
+        h0 = max(0.0, vals["h0"]); E = vals["E"]; nu = vals["nu"]
+        npar = max(1, int(vals["npar"])); nser = max(1, int(vals["nser"]))
+        s = max(0.0, vals["s"])
+        K = _belleville_k(De, Di)
+        if K is None:
+            err("The outside diameter must be larger than the inside "
+                "diameter."); return
+        K1, K2, K3 = K
+        H = _belleville_flat(h0, t)
+        F1 = _belleville_force(E, nu, De, Di, t, h0, s)
+        sig = _belleville_stress(E, nu, De, Di, t, h0, s)
+        Fflat = _belleville_force(E, nu, De, Di, t, h0, h0)
+        Fstack = F1 * npar
+        sstack = s * nser
+        rows = []
+        for i in range(0, 11):
+            si = h0 * i / 10.0
+            rows.append(("%.3f" % si,
+                         _belleville_force(E, nu, De, Di, t, h0, si) * npar,
+                         _belleville_stress(E, nu, De, Di, t, h0, si)))
+        msgs = []
+        if H > 1.4142135624:
+            msgs.append("h0/t = %.3f is above sqrt(2): the force curve turns "
+                        "over and the spring will snap through. That is "
+                        "sometimes the point - a detent, an overload release "
+                        "- and sometimes a nasty surprise." % H)
+        else:
+            msgs.append("h0/t = %.3f is below sqrt(2), so the spring "
+                        "stiffens all the way to flat with no snap-through."
+                        % H)
+        if s > h0:
+            msgs.append("The working deflection exceeds the cone height: the "
+                        "disc is flat at %.3f mm and goes no further." % h0)
+        if De / Di < 1.5 or De / Di > 2.5:
+            msgs.append("De/Di = %.2f is outside the 1.5 to 2.5 the "
+                        "Almen-Laszlo coefficients are usually quoted for."
+                        % (De / Di))
+        if doc is not None:
+            _sheet_out(doc, "SpringBelleville",
+                       "DISC SPRING (DIN 2092) De=%.1f Di=%.1f t=%.2f "
+                       "h0=%.2f, %d parallel x %d series"
+                       % (De, Di, t, h0, npar, nser),
+                       ["Deflection per disc (mm)", "Stack force (N)",
+                        "Stress at OM (N/mm2)"], rows)
+            doc.recompute()
+        info("Disc spring (DIN 2092)\n\n"
+             "De/Di = %.3f -> K1 = %.4f, K2 = %.4f, K3 = %.4f\n"
+             "h0/t = %.3f\n\n"
+             "One disc at s = %.3f mm: F = %.0f N, stress at the upper inner "
+             "edge %.0f N/mm2\n"
+             "Flat (s = h0): F = %.0f N per disc\n\n"
+             "Stack of %d parallel x %d series: F = %.0f N at a total "
+             "deflection of %.2f mm\n\n%s"
+             % (De / Di, K1, K2, K3, H, s, F1, sig, Fflat,
+                npar, nser, Fstack, sstack, "\n".join(msgs)))
+
+class ToleranceAnalysis:
+    _EXAMPLE = [("Housing bore depth", 40.0, 0.15, 0.10, 1),
+                ("Bearing width", 12.0, 0.00, 0.12, -1),
+                ("Shim", 1.5, 0.05, 0.05, -1),
+                ("Shaft shoulder", 25.0, 0.10, 0.10, -1)]
+
+    def GetResources(self):
+        return {"Pixmap": _icon("tolerance"),
+                "MenuText": "Tolerance Analysis",
+                "ToolTip": "Stack-up of a dimension chain: worst case, RSS "
+                           "and Monte Carlo, with Cp/Cpk and the parts per "
+                           "million outside a requirement.",
+                "Accel": "A, T"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        sh = doc.getObject("ToleranceStack")
+        if sh is None:
+            doc.openTransaction("DynFrame: tolerance stack")
+            sh = doc.addObject("Spreadsheet::Sheet", "ToleranceStack")
+            sh.Label = "ToleranceStack"
+            for c, h in zip("ABCDE", ["Name", "Nominal", "+tol", "-tol",
+                                      "Sensitivity"]):
+                sh.set("%s1" % c, h)
+            for i, row in enumerate(self._EXAMPLE, start=2):
+                for c, v in zip("ABCDE", row):
+                    sh.set("%s%d" % (c, i), str(v))
+            _grp(doc, RES_GROUP).addObject(sh)
+            doc.commitTransaction(); doc.recompute()
+            info("Created a 'ToleranceStack' sheet with an example chain - "
+                 "an end-float stack.\n\nEdit it (Name, Nominal, +tol, -tol, "
+                 "Sensitivity) and run this again. Sensitivity is +1 for a "
+                 "dimension that ADDS to the result and -1 for one that "
+                 "subtracts; use another number where a dimension acts "
+                 "through a lever or an angle.")
+            return
+        items = _tol_items(_sheet_rows(sh))
+        if not items:
+            info("The 'ToleranceStack' sheet has no usable rows. Each needs "
+                 "a name, a nominal and the two tolerances.")
+            return
+        vals = form_dialog("Tolerance Analysis", [
+            {"key": "_i", "kind": "info", "default":
+             "%d contributor(s) read from the sheet.\n\nWorst case adds the "
+             "tolerances arithmetically: it is the only answer that can be "
+             "guaranteed, and on a long stack it is far too pessimistic to "
+             "build to. RSS adds them in quadrature, which is what "
+             "independent random variables do - and is optimistic when a "
+             "process has drifted off centre or two dimensions come off the "
+             "same tool. Monte Carlo samples the stack and makes no "
+             "assumption about the total."
+             % len(items)},
+            {"key": "k", "label": "Tolerance band is +- this many sigma",
+             "kind": "float", "default": 3.0, "decimals": 2},
+            {"key": "n", "label": "Monte Carlo samples", "kind": "int",
+             "default": 100000, "min": 1000, "max": 2000000},
+            {"key": "use", "label": "Requirement", "kind": "combo",
+             "options": ["None", "Two-sided limits below"],
+             "default": "None"},
+            {"key": "lsl", "label": "Lower limit", "kind": "float",
+             "default": 0.0, "decimals": 4},
+            {"key": "usl", "label": "Upper limit", "kind": "float",
+             "default": 0.0, "decimals": 4},
+        ])
+        if not vals:
+            return
+        k = max(0.5, vals["k"])
+        nom, wlo, whi = _tol_worstcase(items)
+        rnom, rsd, rlo, rhi = _tol_rss(items, k)
+        mm, msd, mmin, mmax, _smp = _tol_montecarlo(items, int(vals["n"]), k)
+        cap = None
+        if str(vals.get("use", "")).startswith("Two") and vals["usl"] > vals["lsl"]:
+            cap = _tol_capability(mm, msd, vals["lsl"], vals["usl"])
+        # which contributor dominates - the one worth tightening
+        contrib = []
+        for (nm, n0, u, d, a) in items:
+            half = (u + d) / 2.0
+            contrib.append((nm, a * (u + d) / 2.0, (a * half / k) ** 2))
+        tvar = sum(c[2] for c in contrib) or 1.0
+        contrib.sort(key=lambda c: -c[2])
+        rows = [(nm, 100.0 * v / tvar, hw) for (nm, hw, v) in contrib]
+        _sheet_out(doc, "ToleranceResult",
+                   "TOLERANCE STACK - %d contributors, band = +-%.2f sigma"
+                   % (len(items), k),
+                   ["Method", "Nominal", "Low", "High", "Span", "Sigma"],
+                   [("Worst case", nom, wlo, whi, whi - wlo, 0.0),
+                    ("RSS (+-%.1f sigma)" % k, rnom, rlo, rhi, rhi - rlo, rsd),
+                    ("Monte Carlo (%d)" % int(vals["n"]), mm,
+                     mm - k * msd, mm + k * msd, 2 * k * msd, msd),
+                    ("Monte Carlo extremes", mm, mmin, mmax, mmax - mmin, msd)])
+        _sheet_out(doc, "ToleranceContributors",
+                   "WHERE THE VARIATION COMES FROM (share of the RSS "
+                   "variance - tighten the top of this list first)",
+                   ["Contributor", "Share of variance (%)", "Half band"],
+                   rows)
+        doc.recompute()
+        capline = ""
+        if cap:
+            Cp, Cpk, ppm = cap
+            capline = ("\n\nAgainst %.4f .. %.4f: Cp = %.2f, Cpk = %.2f, "
+                       "%.1f ppm outside.%s"
+                       % (vals["lsl"], vals["usl"], Cp, Cpk, ppm,
+                          ("\nCpk is well below Cp, so the stack is off "
+                           "centre - moving the nominal buys more than "
+                           "tightening anything."
+                           if Cp - Cpk > 0.2 else "")))
+        info("Tolerance stack - %d contributors\n\n"
+             "Worst case   %.4f  (%.4f .. %.4f, span %.4f)\n"
+             "RSS          %.4f  (%.4f .. %.4f, span %.4f, sigma %.5f)\n"
+             "Monte Carlo  %.4f  (sigma %.5f; %d samples ranged %.4f .. "
+             "%.4f)\n\n"
+             "Worst case is %.1fx the RSS span. Biggest contributor: %s at "
+             "%.0f %% of the variance.%s"
+             % (len(items), nom, wlo, whi, whi - wlo,
+                rnom, rlo, rhi, rhi - rlo, rsd,
+                mm, msd, int(vals["n"]), mmin, mmax,
+                (whi - wlo) / max(rhi - rlo, 1e-12),
+                rows[0][0] if rows else "-", rows[0][1] if rows else 0.0,
+                capline))
+
 # ── toolbar groups ───────────────────────────────────────────────
 # Ninety-nine commands laid out flat is two rows of identical little icons
 # across the whole window, which is how the toolbar looked. FreeCAD renders a
@@ -21686,6 +22539,14 @@ class GrpThermal(_CmdGroup):
             "DynFrame_FireThermal")
 
 
+class GrpSpring(_CmdGroup):
+    TEXT = "Springs"; ICON = "springcomp"
+    TIP = "Compression, extension and torsion helical springs (EN 13906) " \
+          "and conical disc springs (DIN 2092)"
+    CMDS = ("DynFrame_SpringCompression", "DynFrame_SpringExtension",
+            "DynFrame_SpringTorsion", "DynFrame_SpringBelleville")
+
+
 class GrpCfd(_CmdGroup):
     TEXT = "CFD tools"; ICON = "cfd"
     TIP = "Assign boundary conditions, internal and external flow, meshing, " \
@@ -21719,8 +22580,14 @@ _add("DynFrame_GrpConnections", GrpConnections)
 _add("DynFrame_GrpOther", GrpOther)
 _add("DynFrame_GrpConcrete", GrpConcrete)
 _add("DynFrame_GrpThermal", GrpThermal)
+_add("DynFrame_GrpSpring", GrpSpring)
 _add("DynFrame_GrpCfd", GrpCfd)
 _add("DynFrame_CustomSection", CustomSection)
+_add("DynFrame_SpringCompression", SpringCompression)
+_add("DynFrame_SpringExtension", SpringExtension)
+_add("DynFrame_SpringTorsion", SpringTorsion)
+_add("DynFrame_SpringBelleville", SpringBelleville)
+_add("DynFrame_ToleranceAnalysis", ToleranceAnalysis)
 _add("DynFrame_InsertMembers", InsertMembers)
 _add("DynFrame_RebuildFromSketch", RebuildFromSketch)
 _add("DynFrame_ChangeProfile", ChangeProfile)

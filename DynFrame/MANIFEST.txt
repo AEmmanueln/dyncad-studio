@@ -105,6 +105,10 @@ icons/settle.svg
 icons/sketch3d.svg
 icons/snow.svg
 icons/spectrum.svg
+icons/springbell.svg
+icons/springcomp.svg
+icons/springext.svg
+icons/springtors.svg
 icons/support.svg
 icons/sway.svg
 icons/table.svg
@@ -112,6 +116,7 @@ icons/tension.svg
 icons/thermal.svg
 icons/timber.svg
 icons/timehist.svg
+icons/tolerance.svg
 icons/torsion.svg
 icons/trim.svg
 icons/trimface.svg

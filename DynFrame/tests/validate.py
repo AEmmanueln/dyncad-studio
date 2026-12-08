@@ -5690,6 +5690,189 @@ print("  (computed and stored, NOT yet applied to Mcr: its sign follows "
       "does not track, and applying it inverted would RAISE Mcr on the very "
       "sections where it matters)")
 print("load height and mono-symmetry OK")
+# =====================================================================
+# Springs (EN 13906 / DIN 2092)
+# =====================================================================
+print("\n== Springs ==")
+_G = 81500.0; _E = 206000.0; _rho = 7.85e-6     # kg/mm3
+
+
+# 1. The RATE, against an independent energy derivation. Castigliano on the
+#    strain energy of the wire in torsion: U = Int T^2/(2 G J) ds with
+#    T = F D/2, J = pi d^4/32 over a length pi D n; s = dU/dF.
+def _rate_by_energy(G, d, D, n, F=1000.0):
+    J = _mtb.pi * d ** 4 / 32.0
+    T = F * D / 2.0
+    L = _mtb.pi * D * n
+    U = T * T * L / (2.0 * G * J)
+    s = 2.0 * U / F              # dU/dF for a quadratic U
+    return F / s
+
+
+for (_d, _D, _n) in ((2.0, 20.0, 10.0), (5.0, 40.0, 6.5), (1.2, 9.0, 18.0)):
+    _r1 = C._spring_rate(_G, _d, _D, _n)
+    _r2 = _rate_by_energy(_G, _d, _D, _n)
+    assert abs(_r1 / _r2 - 1.0) < 1e-12, (_d, _D, _n, _r1, _r2)
+print("  rate G d^4/(8 D^3 n) matches Castigliano on the wire's torsional "
+      "strain energy to 1e-12 on three springs")
+
+# 2. The two curvature corrections are different standards' and have to
+#    agree with each other, and both have to tend to 1 for a wide coil.
+_wmax = 0.0
+for _w in (4.0, 5.0, 6.0, 8.0, 10.0, 12.0):
+    _k1 = C._wahl(_w); _k2 = C._bergstrasser(_w)
+    _wmax = max(_wmax, abs(_k1 / _k2 - 1.0))
+    assert _k1 > 1.0 and _k2 > 1.0
+assert _wmax < 0.015, _wmax
+assert abs(C._wahl(1e6) - 1.0) < 1e-5 and abs(C._bergstrasser(1e6) - 1.0) < 1e-5
+print("  Wahl and Bergstrasser agree to %.1f %% over index 4 to 12 and both "
+      "tend to 1 for a wide coil" % (100 * _wmax))
+
+# 3. The surge frequency, by the identity it is built on: for a uniform rod
+#    (1/2) sqrt(R/m) must be the standing wave c/2L. Checked on a rod, then
+#    applied to the spring.
+_Erod, _Arod, _Lrod, _rhorod = 206000.0, 100.0, 1000.0, 7.85e-6
+_Rrod = _Erod * _Arod / _Lrod                  # N/mm
+_mrod = _rhorod * _Arod * _Lrod                # kg
+_f_id = 0.5 * _mtb.sqrt(_Rrod * 1000.0 / _mrod)
+_c = _mtb.sqrt(_Erod * 1e6 / (_rhorod * 1e9))  # N/mm2 -> Pa, kg/mm3 -> kg/m3
+_f_wave = _c / (2.0 * _Lrod / 1000.0)
+assert abs(_f_id / _f_wave - 1.0) < 1e-12, (_f_id, _f_wave)
+print("  surge: (1/2)sqrt(R/m) IS the fixed-fixed standing wave c/2L - "
+      "checked on a steel rod, %.1f Hz both ways" % _f_wave)
+_fs = C._spring_surge(_G, _rho, 2.0, 20.0, 10.0)
+assert 150.0 < _fs < 220.0, _fs
+print("  a 2 mm wire on a 20 mm coil, 10 active turns, surges at %.0f Hz "
+      "(the figure usually quoted as 3560 d/(n D^2) would say 1.8 Hz, which "
+      "is a hundredfold out - this is derived, not recalled)" % _fs)
+
+# 4. Torsion spring rate, against the curved beam it is: theta = M L/(E I)
+_dt, _Dt, _nt = 3.0, 25.0, 8.0
+_Rt = C._torsion_spring_rate(_E, _dt, _Dt, _nt)
+_I = _mtb.pi * _dt ** 4 / 64.0
+_Lw = _mtb.pi * _Dt * _nt
+_Rt2 = _E * _I / _Lw                      # M/theta for a straight beam of
+assert abs(_Rt / _Rt2 - 1.0) < 1e-12      # the same wire length
+assert abs(C._torsion_spring_q(1e6) - 1.0) < 1e-5
+print("  torsion spring rate E d^4/(64 D n) is E I / (pi D n) to 1e-12, and "
+      "its inner-fibre correction tends to 1 for a wide coil")
+
+# 5. THE disc spring check. The force law is
+#      F ~ x[(H - x)(H - x/2) + 1],  H = h0/t, x = s/t
+#    and its derivative H^2 + 1 - 3Hx + 1.5x^2 has real roots exactly when
+#    3H^2 >= 6, i.e. H >= sqrt(2). That is the known threshold: below
+#    h0/t = 1.414 a disc spring stiffens all the way to flat, above it the
+#    curve turns over and there is a band of falling force. Finding that
+#    threshold numerically, from the formula as coded, is a check no table
+#    is needed for.
+def _has_turnover(H, De=50.0, Di=25.4, t=2.0):
+    _h0 = H * t
+    _prev = None; _down = False
+    for _i in range(1, 400):
+        _s = _h0 * _i / 400.0
+        _F = C._belleville_force(_E, 0.3, De, Di, t, _h0, _s)
+        if _prev is not None and _F < _prev - 1e-9:
+            _down = True
+        _prev = _F
+    return _down
+
+
+_lo, _hi = 1.0, 2.0
+for _ in range(60):
+    _m = 0.5 * (_lo + _hi)
+    if _has_turnover(_m):
+        _hi = _m
+    else:
+        _lo = _m
+_thresh = 0.5 * (_lo + _hi)
+assert abs(_thresh - _mtb.sqrt(2.0)) < 0.01, _thresh
+print("  disc spring: bisecting for the h0/t at which the force curve first "
+      "turns over gives %.4f against the theoretical sqrt(2) = %.4f - the "
+      "formula reproduces the threshold, which is what says it is the right "
+      "formula" % (_thresh, _mtb.sqrt(2.0)))
+assert not _has_turnover(1.0) and _has_turnover(2.0)
+# and the obvious invariants
+assert abs(C._belleville_force(_E, 0.3, 50.0, 25.4, 2.0, 2.0, 0.0)) < 1e-12
+_K = C._belleville_k(50.0, 25.4)
+assert _K and all(_k > 0 for _k in _K), _K
+assert C._belleville_k(25.0, 50.0) is None       # De must exceed Di
+_Fh = C._belleville_force(_E, 0.3, 50.0, 25.4, 2.0, 2.0, 2.0)
+print("  K1=%.4f K2=%.4f K3=%.4f for De/Di = 1.97; zero force at zero "
+      "deflection; %.0f N when flattened" % (_K[0], _K[1], _K[2], _Fh))
+assert _Fh > 0.0
+
+# 6. Buckling screen: a stubby spring cannot buckle however far it is
+#    compressed, a slender one can.
+_lam, _risk = C._spring_buckle(40.0, 20.0, 1.0)
+assert abs(_lam - 2.0) < 1e-12 and not _risk
+_lam2, _risk2 = C._spring_buckle(200.0, 20.0, 1.0)
+assert _risk2
+assert C._spring_buckle_limit(40.0, 20.0, 1.0, _G, _E) is None    # safe
+_sk = C._spring_buckle_limit(200.0, 20.0, 1.0, _G, _E)
+assert _sk is not None and 0.0 < _sk < 1.0, _sk
+print("  buckling: slenderness nu L0/D of 2.0 cannot buckle at any "
+      "deflection; at 10.0 the limit is %.1f %% of the free length"
+      % (100 * _sk))
+print("springs OK")
+# =====================================================================
+# Tolerance stack-up
+# =====================================================================
+print("\n== Tolerance stack-up ==")
+# Three contributors of +-0.1, two adding and one subtracting. Worst case
+# must be +-0.3; RSS must be 0.1 sqrt(3) at the same sigma count; Monte
+# Carlo must converge on the RSS sigma, because that is what RSS IS when
+# the contributors really are independent normals.
+_it = [("A", 10.0, 0.1, 0.1, 1.0), ("B", 20.0, 0.1, 0.1, 1.0),
+       ("C", 5.0, 0.1, 0.1, -1.0)]
+_nom, _lo, _hi = C._tol_worstcase(_it)
+assert abs(_nom - 25.0) < 1e-12 and abs(_hi - _nom - 0.3) < 1e-12
+assert abs(_nom - _lo - 0.3) < 1e-12
+_rn, _rsd, _rlo, _rhi = C._tol_rss(_it, 3.0)
+assert abs(_rn - 25.0) < 1e-12
+assert abs(_rsd - 0.1 * _mtb.sqrt(3.0) / 3.0) < 1e-12, _rsd
+assert abs((_rhi - _rlo) - 2.0 * 0.1 * _mtb.sqrt(3.0)) < 1e-12
+_mm, _msd, _mn, _mx, _ = C._tol_montecarlo(_it, 400000, 3.0, seed=7)
+assert abs(_mm - 25.0) < 0.002, _mm
+assert abs(_msd / _rsd - 1.0) < 0.01, (_msd, _rsd)
+print("  worst case +-0.300 exactly; RSS sigma %.6f is 0.1 sqrt(3)/3 to "
+      "1e-12; 400k Monte Carlo samples give %.6f, %.1f %% from it"
+      % (_rsd, _msd, 100 * abs(_msd / _rsd - 1)))
+print("  worst case spans %.3f where RSS spans %.3f - %.2fx, which is why a "
+      "long stack built to worst case is built twice over"
+      % (_hi - _lo, _rhi - _rlo, (_hi - _lo) / (_rhi - _rlo)))
+# a sensitivity other than +-1 scales a contributor's share properly
+_lev = [("arm", 10.0, 0.1, 0.1, 3.0)]
+assert abs(C._tol_worstcase(_lev)[2] - (30.0 + 0.3)) < 1e-12
+assert abs(C._tol_rss(_lev, 3.0)[1] - 3.0 * 0.1 / 3.0) < 1e-12
+# an ASYMMETRIC tolerance shifts the mean; averaging the two halves would
+# move the nominal silently, so the shift is carried explicitly
+_asym = [("slot", 10.0, 0.20, 0.00, 1.0)]
+assert abs(C._tol_worstcase(_asym)[0] - 10.0) < 1e-12        # nominal stands
+assert abs(C._tol_rss(_asym, 3.0)[0] - 10.10) < 1e-12        # centre shifts
+print("  a +0.20/-0.00 tolerance keeps its nominal in the worst case and "
+      "centres at 10.10 for RSS, which is where its distribution really is")
+# capability
+_cap = C._tol_capability(25.0, 0.0577350269, 24.7, 25.3)
+assert abs(_cap[0] - 0.6 / (6 * 0.0577350269)) < 1e-9
+assert abs(_cap[1] - _cap[0]) < 1e-9                 # centred -> Cpk = Cp
+_off = C._tol_capability(25.1, 0.0577350269, 24.7, 25.3)
+assert _off[1] < _off[0] - 0.5 and _off[2] > _cap[2]
+print("  Cp = %.3f centred with Cpk equal to it; shifting the mean 0.1 drops "
+      "Cpk to %.3f and takes the escape rate from %.2f to %.0f ppm"
+      % (_cap[0], _off[1], _cap[2], _off[2]))
+assert C._tol_capability(25.0, 0.0, 24.0, 26.0) is None
+assert C._tol_capability(25.0, 0.1, 26.0, 24.0) is None
+# the row parser skips headers and junk and keeps what it can read
+_rows = [["Name", "Nominal", "+tol", "-tol", "Sensitivity"],
+         ["A", "10", "0.1", "0.1", "1"], ["", "", "", "", ""],
+         ["bad", "x", "0.1", "0.1", "1"], ["B", "20", "0.2", "0.1", "-1"]]
+_got = C._tol_items(_rows)
+assert len(_got) == 2 and _got[0][0] == "A" and _got[1][4] == -1.0, _got
+print("  the sheet reader skips the header, blank and unreadable rows and "
+      "keeps the rest")
+print("tolerance OK")
+
+
 
 
 

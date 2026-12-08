@@ -280,6 +280,22 @@ the length and the cost becomes near-linear:
   lands within **1.4 %** of catalogue A, I, W_pl, I_t *and* A_v,z on the three
   fully-published UB sections — geometry, integration, torsion solve and
   shear clause together, with nothing to lean on.
+- **Springs** — the rate G d⁴/(8D³n) is checked against Castigliano on the
+  wire's torsional strain energy (**1e-12**, three springs); Wahl and
+  Bergsträsser agree to 1.4 % over index 4–12 and both tend to 1; the surge
+  frequency's identity f = ½√(R/m) is checked to be the fixed-fixed standing
+  wave c/2L on a steel rod, which is why it gives 181 Hz where the commonly
+  quoted constant gives 1.8; the torsion-spring rate E d⁴/(64 D n) is E I/(πD n)
+  to 1e-12. The **disc spring** is the striking one: bisecting numerically for
+  the h₀/t at which the coded force curve first turns over gives **1.4142**
+  against the theoretical √2 — a formula reproducing a threshold it was not
+  given is what says it is the right formula.
+- **Tolerance stack-up** — worst case ±0.300 exactly on three ±0.1
+  contributors; RSS σ equals 0.1√3/3 to 1e-12; 400k Monte Carlo samples land
+  0.1 % from it (they must, since RSS *is* the independent-normal answer); an
+  asymmetric +0.20/−0.00 band keeps its nominal in the worst case and centres
+  at 10.10 for RSS; Cpk equals Cp when centred and drops to 1.155 (0.20 → 266
+  ppm) when the mean shifts 0.1.
 - **Load height for M_cr is measured from the shear centre**, not taken as
   half the depth from the centroid. Unchanged on every I, channel and tube
   (a channel is symmetric about the axis it bends about, so its shear centre

@@ -20,6 +20,33 @@ macOS/Linux).
 ## What it adds
 
 **Frame Generator**
+### Machine design
+
+Beginnings of the mechanical-design side, to sit beside the structural work.
+Everything here is **derived rather than recalled**, because the constants
+that float around for springs are a minefield of unit conventions.
+
+- **Compression Spring (EN 13906-1)** — rate G d⁴/(8D³n), wire stress with
+  both the Wahl and Bergsträsser curvature corrections, solid length, stress
+  at solid, buckling (slenderness and the critical deflection ratio) and the
+  **surge frequency**. That last one is the cautionary tale: the figure
+  usually quoted for steel gives 1.8 Hz for a 2 mm wire on a 20 mm coil,
+  which is a hundredfold out. Deriving it from the rate and the mass of the
+  active wire gives 181 Hz.
+- **Extension Spring (EN 13906-2)** — rate, initial tension, body stress.
+  Hook stresses are *not* checked and are usually what breaks first; the
+  command says so.
+- **Torsion Spring (EN 13906-3)** — the wire works in **bending**, not
+  torsion, so the rate is E d⁴/(64 D n) per radian; inner-fibre stress with
+  the correction, and the wound-up coil diameter for arbor clearance.
+- **Belleville Washer (DIN 2092)** — the Almen–Laszlo force–deflection
+  curve, stress at the upper inner edge, and series/parallel stacking. Its
+  character is set by h₀/t: below √2 it stiffens all the way to flat, above
+  it the curve turns over and the spring snaps through.
+- **Tolerance Analysis** — worst case, RSS and Monte Carlo on a dimension
+  chain read from a sheet, with Cp/Cpk, parts per million outside a
+  requirement, and a ranked list of **which contributor to tighten first**.
+
 ### Toolbar
 
 The toolbar is **5 bars of 19 buttons**, not 99 identical icons over two rows.

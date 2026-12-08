@@ -120,12 +120,18 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
         tb_design = ["DynFrame_GrpSteel",           # check it to a code
                      "DynFrame_GrpConnections", "DynFrame_GrpConcrete",
                      "DynFrame_GrpOther", "DynFrame_GrpThermal"]
+        tb_machine = ["DynFrame_GrpSpring", "DynFrame_ToleranceAnalysis"]
         tb_cfd = ["DynFrame_CfdStudy", "DynFrame_GrpCfd"]
         self.appendToolbar("DynFrame · Frame", tb_frame)
         self.appendToolbar("DynFrame · Analysis", tb_analysis)
         self.appendToolbar("DynFrame · Design", tb_design)
+        self.appendToolbar("DynFrame · Machine", tb_machine)
         self.appendToolbar("DynFrame · CFD", tb_cfd)
         self.appendToolbar("DynFrame · View", setup)
+        machine = ["DynFrame_SpringCompression", "DynFrame_SpringExtension",
+                   "DynFrame_SpringTorsion", "DynFrame_SpringBelleville",
+                   "DynFrame_ToleranceAnalysis"]
+        self.appendMenu(["DynFrame", "Machine design"], machine)
         self.appendMenu(["DynFrame", "Frame"], frame)
         self.appendMenu(["DynFrame", "Modify"], pattern + skel + model)
         self.appendMenu(["DynFrame", "Analysis (Structure)"], structure)

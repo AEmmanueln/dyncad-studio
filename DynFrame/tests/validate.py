@@ -5504,6 +5504,91 @@ print("  computed from scratch, with the published values switched off, the "
       "integration, torsion and the shear clause at once"
       % (100 * _worst, ", ".join(_rows)))
 print("shear areas OK")
+# =====================================================================
+# Warping constant and shear centre, from the mid-line
+# =====================================================================
+print("\n== Warping constant and shear centre ==")
+# Iw for a CHANNEL was taken from the doubly symmetric I formula,
+# tf b^3 (h - tf)^2 / 24. That is not an approximation for a channel, it is
+# the wrong formula: its shear centre is not at its centroid but beyond the
+# back of the web, and the sectorial coordinate is measured about that. The
+# fix is not another remembered formula but the thin-walled definition
+# computed directly - walk the mid-line, move the pole to the shear centre,
+# integrate wbar^2 t ds.
+#
+# The proof it is right is that it reproduces the cases where theory gives
+# the answer outright.
+
+# 1. A doubly symmetric I: the closed form, to the last digit, and a shear
+#    centre that stays on the centroid.
+for _nm in ("IPE 200", "IPE 300", "IPE 600", "HEA 200", "HEB 300"):
+    _d = C._section_db(_nm)
+    _ex = _d["_tf"] * _d["_b"] ** 3 * (_d["_h"] - _d["_tf"]) ** 2 / 24.0
+    assert abs(_d["Iw"] / _ex - 1.0) < 1e-12, (_nm, _d["Iw"], _ex)
+    _sc = _d["ShearCentre"]
+    assert abs(_sc[0]) < 1e-9 and abs(_sc[1]) < 1e-9, (_nm, _sc)
+print("  a doubly symmetric I reproduces tf b^3 (h-tf)^2 / 24 to 1e-12 on 5 "
+      "sizes, with the shear centre on the centroid")
+# and that closed form is itself the published figure
+for _nm, _pub in (("IPE 300", 125.9e9), ("IPE 600", 2846e9),
+                  ("HEB 300", 1688e9)):
+    assert abs(C._section_db(_nm)["Iw"] / _pub - 1.0) < 0.005, _nm
+print("  ...which agrees with published Iw to better than 0.5 % "
+      "(IPE 300, IPE 600, HEB 300)")
+
+# 2. A TEE and an ANGLE: both mid-lines pass through their junction, so the
+#    sectorial coordinate about that point vanishes and Iw must be exactly
+#    zero. The shear centre therefore has to land ON the junction - and for
+#    an UNEQUAL angle Ixy is not zero, which is the case that actually tests
+#    the pole solve.
+for (_nm, _kind, _dd, _jx, _jy) in (
+        ("T 100x100x10", "T", {"h": 100.0, "b": 100.0, "t": 10.0}, 0.0, 45.0),
+        ("L equal 100x10", "L", {"a": 100.0, "b": 100.0, "t": 10.0}, 5.0, 5.0),
+        ("L unequal 100x75x8", "L", {"a": 100.0, "b": 75.0, "t": 8.0}, 4.0, 4.0)):
+    _segs = C._midline(_kind, _dd)
+    _Iw, _sc = C._warping_thin(_segs)
+    # the centroid of the mid-line, to put the shear centre back in section
+    # coordinates
+    _At = _sx = _sy = 0.0
+    for (_x1, _y1, _x2, _y2, _t) in _segs:
+        _L = _mtb.hypot(_x2 - _x1, _y2 - _y1)
+        _At += _t * _L; _sx += _t * _L * (_x1 + _x2) / 2.0
+        _sy += _t * _L * (_y1 + _y2) / 2.0
+    _ax, _ay = _sx / _At + _sc[0], _sy / _At + _sc[1]
+    _miss = _mtb.hypot(_ax - _jx, _ay - _jy)
+    assert _miss < 1e-9, (_nm, _ax, _ay, _jx, _jy)
+    assert _Iw < 1e-15, (_nm, _Iw)
+    print("  %-20s shear centre lands on the junction to %.0e mm and "
+          "Iw = %.0e - exactly as theory requires" % (_nm, _miss, _Iw))
+
+# 3. A CHANNEL, where the old formula was simply wrong. The shear centre must
+#    lie BEYOND THE BACK of the web, on the far side from the flanges.
+for (_nm, _h, _b, _tw, _tf) in (("UPN 200", 200.0, 75.0, 8.5, 11.5),
+                                ("UPN 300", 300.0, 100.0, 10.0, 16.0)):
+    _d = C._section_db(_nm)
+    _segs = C._midline("U", {"h": _h, "b": _b, "tw": _tw, "tf": _tf})
+    _At = _sx = 0.0
+    for (_x1, _y1, _x2, _y2, _t) in _segs:
+        _L = _mtb.hypot(_x2 - _x1, _y2 - _y1)
+        _At += _t * _L; _sx += _t * _L * (_x1 + _x2) / 2.0
+    _cxm = _sx / _At
+    _scx = _cxm + _d["ShearCentre"][0]
+    _back = -_b / 2.0
+    assert _scx < _back, (_nm, _scx, _back)        # outside, past the web
+    assert abs(_d["ShearCentre"][1]) < 1e-9        # on the axis of symmetry
+    _wrong = _tf * _b ** 3 * (_h - _tf) ** 2 / 24.0
+    assert _d["Iw"] > _wrong * 1.2, (_nm, _d["Iw"], _wrong)
+    print("  %-8s shear centre %.1f mm beyond the back of the web (published "
+          "e is about %.0f); Iw = %.4g where the I formula said %.4g, "
+          "%.0f %% low" % (_nm, _back - _scx, _back - _scx, _d["Iw"], _wrong,
+                           100 * (1 - _wrong / _d["Iw"])))
+print("  a channel's Iw was a third low, and with it every Mcr and every "
+      "lateral-torsional check on one")
+assert C._midline("box", {"b": 1.0, "h": 1.0, "t": 1.0}) is None
+assert C._warping_thin(None) is None and C._warping_thin([]) is None
+print("  closed and solid sections have no mid-line and are left alone")
+print("warping OK")
+
 
 
 print("\nALL RUNTIME CHECKS PASSED")

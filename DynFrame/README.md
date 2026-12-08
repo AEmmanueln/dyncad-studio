@@ -149,6 +149,16 @@ was and every accelerator is untouched.
   user-defined sections get it too. Closed sections keep Bredt's 4A²t/U,
   which is already exact for them. This feeds M_cr for lateral-torsional
   buckling and the 6.2.7 torsion check, both of which were ~20 % conservative.
+- **The warping constant comes off the mid-line, with the shear centre.**
+  I_w for a channel was being taken from the doubly-symmetric I formula,
+  which is not an approximation for a channel but the wrong formula — its
+  shear centre is beyond the back of the web, not at the centroid, and the
+  sectorial coordinate is measured about that. A **UPN 200's I_w was 32 %
+  low**, and with it every M_cr and lateral-torsional check on a channel.
+  DynFrame now walks the mid-line, solves for the shear centre and
+  integrates ∫ω̄²t ds. It reproduces the I-section closed form to 1e-12, and
+  puts a tee's and an angle's shear centre exactly on their mid-line
+  junction where theory requires I_w = 0. The shear centre is stored too.
 - **Shear areas** follow EN 1993-1-1 6.2.6(3). The `(2r)t_f` term was missing
   from the web shear area — on an IPE 300 the fillets are **321 mm² of shear
   area, 15 % of it** — and the flange shear area used the two flange

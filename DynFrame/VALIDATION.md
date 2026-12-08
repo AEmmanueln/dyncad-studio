@@ -280,6 +280,23 @@ the length and the cost becomes near-linear:
   lands within **1.4 %** of catalogue A, I, W_pl, I_t *and* A_v,z on the three
   fully-published UB sections — geometry, integration, torsion solve and
   shear clause together, with nothing to lean on.
+- **Warping constant and shear centre, from the mid-line.** I_w for a
+  *channel* had been taken from the doubly-symmetric I formula
+  t_f b³(h−t_f)²/24 — not an approximation but the wrong formula, since a
+  channel's shear centre is not at its centroid. DynFrame now computes the
+  thin-walled definition directly: walk the mid-line accumulating the
+  sectorial coordinate, move the pole to the shear centre (the pole making
+  the normalised coordinate orthogonal to both x and y), integrate
+  ∫ω̄²t ds — every integrand at most quadratic along a straight segment, so
+  each is integrated in closed form. It is validated where theory gives the
+  answer outright: a doubly-symmetric I reproduces the closed form to
+  **1e-12** on five sizes with the shear centre on the centroid (and that
+  closed form is within 0.5 % of published I_w); a tee and both an equal and
+  an **unequal** angle — the unequal one has I_xy ≠ 0, which is the case that
+  actually tests the pole solve — put the shear centre **exactly on the
+  junction** of their mid-lines (to 1e-14 mm) where theory requires I_w = 0,
+  and it comes out 1e-22. A UPN 200's shear centre lands 22 mm beyond the
+  back of the web, and its I_w was **32 % low**.
 - **Torsion constant, solved rather than summed.** The Prandtl stress
   function is solved on the real section outline (∇²φ = −2, φ = 0 on the
   boundary, I_t = 2∫φ dA) by finite volume with conjugate gradient, using

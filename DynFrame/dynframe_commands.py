@@ -5033,6 +5033,140 @@ def _torsion_prandtl(cons, thinwall=None, nthin=8, cap=460, tol=1e-9,
     It = 2.0 * float(phi[ins].sum()) * h * h
     return It if It > 0.0 else None
 
+# ── warping constant and shear centre, from the mid-line ────────────
+# Iw for a channel was being taken from the DOUBLY SYMMETRIC I formula,
+# tf b^3 (h - tf)^2 / 24. That is not an approximation for a channel, it is
+# the wrong formula: a channel's shear centre is not at its centroid, it sits
+# beyond the back of the web, and the sectorial coordinate is measured about
+# it. The answer came out about a third low. Tees and angles were given
+# Iw = 0, which is right, but by assertion rather than by calculation.
+#
+# Rather than reach for a channel formula, this computes the thin-walled
+# definition directly, which needs no remembered constants:
+#   - walk the mid-line accumulating the sectorial coordinate about a trial
+#     pole (the increment over a straight segment is the cross product
+#     (A - P) x (B - A), twice the swept triangle),
+#   - move the pole to the shear centre, which is the pole that makes the
+#     normalised sectorial coordinate orthogonal to both x and y,
+#   - Iw = Int(wbar^2 t ds).
+# Every integrand is at most quadratic along a straight segment, so each is
+# integrated in closed form rather than sampled.
+#
+# It reproduces tf b^3 (h - tf)^2 / 24 on a doubly symmetric I to the last
+# digit, puts a tee's and an angle's shear centre exactly on the junction of
+# their mid-lines - where theory says Iw must vanish, and it comes out 1e-22 -
+# and puts a UPN 200's 22 mm beyond the back of the web.
+def _midline(kind, d):
+    """The mid-line of an open thin-walled section, as (x1, y1, x2, y2, t).
+
+    Flanges are SPLIT where the web meets them: a web joins a flange at its
+    midpoint, and a mid-line that is not connected there carries no sectorial
+    coordinate across the junction. Returns None for a closed or solid
+    section, which has no thin-walled mid-line to speak of."""
+    if kind == "I":
+        h, b, tw, tf = d["h"], d["b"], d["tw"], d["tf"]
+        yf = (h - tf) / 2.0
+        return [(0.0, -yf, 0.0, yf, tw),
+                (-b / 2.0, yf, 0.0, yf, tf), (0.0, yf, b / 2.0, yf, tf),
+                (-b / 2.0, -yf, 0.0, -yf, tf), (0.0, -yf, b / 2.0, -yf, tf)]
+    if kind == "U":
+        h, b, tw, tf = d["h"], d["b"], d["tw"], d["tf"]
+        yf = (h - tf) / 2.0
+        xw = -b / 2.0 + tw / 2.0
+        return [(xw, -yf, xw, yf, tw),
+                (xw, yf, b / 2.0, yf, tf),
+                (xw, -yf, b / 2.0, -yf, tf)]
+    if kind == "T":
+        h, b, t = d["h"], d["b"], d["t"]
+        yf = h / 2.0 - t / 2.0
+        return [(-b / 2.0, yf, 0.0, yf, t), (0.0, yf, b / 2.0, yf, t),
+                (0.0, -h / 2.0, 0.0, yf, t)]
+    if kind == "L":
+        a, b, t = d["a"], d["b"], d["t"]
+        return [(t / 2.0, t / 2.0, a, t / 2.0, t),
+                (t / 2.0, t / 2.0, t / 2.0, b, t)]
+    return None
+
+
+def _warping_thin(segs):
+    """(Iw, (ex, ey)) for an open mid-line: the warping constant and the
+    shear centre measured FROM THE CENTROID. None if the mid-line is empty
+    or not connected."""
+    import math
+    if not segs:
+        return None
+
+    def key(x, y):
+        return (round(x, 6), round(y, 6))
+
+    At = sx = sy = 0.0
+    for (x1, y1, x2, y2, t) in segs:
+        L = math.hypot(x2 - x1, y2 - y1)
+        At += t * L
+        sx += t * L * (x1 + x2) / 2.0
+        sy += t * L * (y1 + y2) / 2.0
+    if At <= 0.0:
+        return None
+    cx, cy = sx / At, sy / At
+    S = [(x1 - cx, y1 - cy, x2 - cx, y2 - cy, t)
+         for (x1, y1, x2, y2, t) in segs]
+    Ix = Iy = Ixy = 0.0
+    for (x1, y1, x2, y2, t) in S:
+        L = math.hypot(x2 - x1, y2 - y1)
+        Ix += t * L * (y1 * y1 + y1 * y2 + y2 * y2) / 3.0
+        Iy += t * L * (x1 * x1 + x1 * x2 + x2 * x2) / 3.0
+        Ixy += t * L * (2 * x1 * y1 + x1 * y2 + x2 * y1 + 2 * x2 * y2) / 6.0
+
+    adj = {}; pos = {}
+    for (x1, y1, x2, y2, t) in S:
+        k1, k2 = key(x1, y1), key(x2, y2)
+        pos[k1] = (x1, y1); pos[k2] = (x2, y2)
+        adj.setdefault(k1, []).append(k2)
+        adj.setdefault(k2, []).append(k1)
+    w = {key(S[0][0], S[0][1]): 0.0}
+    stack = [key(S[0][0], S[0][1])]
+    while stack:
+        n = stack.pop()
+        x1, y1 = pos[n]
+        for o in adj.get(n, []):
+            if o in w:
+                continue
+            x2, y2 = pos[o]
+            w[o] = w[n] + (x1 * (y2 - y1) - y1 * (x2 - x1))
+            stack.append(o)
+    if len(w) != len(pos):
+        return None                      # the mid-line is not connected
+
+    Ixw = Iyw = 0.0
+    for (x1, y1, x2, y2, t) in S:
+        L = math.hypot(x2 - x1, y2 - y1)
+        w1, w2 = w[key(x1, y1)], w[key(x2, y2)]
+        Ixw += t * L * (2 * w1 * x1 + w1 * x2 + w2 * x1 + 2 * w2 * x2) / 6.0
+        Iyw += t * L * (2 * w1 * y1 + w1 * y2 + w2 * y1 + 2 * w2 * y2) / 6.0
+    # moving the pole from P to Q adds a*y - b*x, with (a, b) = P - Q; the
+    # shear centre is the pole that makes the result orthogonal to x and y:
+    #   a Ixy - b Iy = -Ixw ,  a Ix - b Ixy = -Iyw
+    det = Ix * Iy - Ixy * Ixy
+    if abs(det) < 1e-12 * max(1.0, abs(Ix * Iy)):
+        a = b = 0.0
+    else:
+        a = (Ixw * Ixy - Iy * Iyw) / det
+        b = (Ix * Ixw - Ixy * Iyw) / det
+    ws = {}
+    for k, (xx, yy) in pos.items():
+        ws[k] = w[k] + a * yy - b * xx
+    tot = 0.0
+    for (x1, y1, x2, y2, t) in S:
+        L = math.hypot(x2 - x1, y2 - y1)
+        tot += t * L * (ws[key(x1, y1)] + ws[key(x2, y2)]) / 2.0
+    m = tot / At
+    Iw = 0.0
+    for (x1, y1, x2, y2, t) in S:
+        L = math.hypot(x2 - x1, y2 - y1)
+        a1 = ws[key(x1, y1)] - m; a2 = ws[key(x2, y2)] - m
+        Iw += t * L * (a1 * a1 + a1 * a2 + a2 * a2) / 3.0
+    return max(Iw, 0.0), (-a, -b)
+
 def _torsion_warp(kind, d):
     """St-Venant torsion constant It and warping constant Iw (mm^4, mm^6)."""
     if kind in ("I", "U"):
@@ -5151,7 +5285,19 @@ def _section_db(name):
             if _solved is not None and _solved > It:
                 db["It_thin"] = It
                 It = _solved
+            # the warping constant and the shear centre come off the mid-line
+            try:
+                _wres = _warping_thin(_midline(kind, d))
+            except Exception as _e:
+                _wres = None
+                FreeCAD.Console.PrintWarning(
+                    "DynFrame: warping calc failed for %s (%s) - keeping the "
+                    "closed-form value\n" % (name, _e))
+            if _wres is not None:
+                db["Iw_old"] = Iw
+                Iw, db["ShearCentre"] = _wres
         db["It"] = It; db["Iw"] = Iw
+        db.setdefault("ShearCentre", (0.0, 0.0))
         db["iy"] = (db["Iy"] / db["A"]) ** 0.5 if db["A"] > 1e-9 else 0.0
         db["iz"] = (db["Iz"] / db["A"]) ** 0.5 if db["A"] > 1e-9 else 0.0
         for k, v in d.items():

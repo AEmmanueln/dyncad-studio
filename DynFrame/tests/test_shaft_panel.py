@@ -12,7 +12,8 @@ results pane that reads the wrong key out of the solved result.
 """
 import sys, os, json as _json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qtstub import W, Vis, Tabs, FreeCAD, FreeCADGui              # noqa: F401
+from qtstub import (W, Vis, Tabs, FreeCAD, FreeCADGui,            # noqa: F401
+                    FakeDoc, FakeObj)                             # noqa: F401
 
 import dynframe_commands as C
 import dynframe_shaft as S
@@ -512,58 +513,6 @@ print("drawing, empty       : no sections and no result still draw - the "
       "preview says so instead of dividing by a zero length")
 
 # ---- 12. OK builds the shaft; Cancel does not ------------------------
-class FakeDoc(object):
-    def __init__(s):
-        s.objs = []
-        s.sheets = {}
-        s.trans = []
-        s.recomputed = 0
-
-    def openTransaction(s, n): s.trans.append(("open", n))
-    def commitTransaction(s): s.trans.append(("commit",))
-    def abortTransaction(s): s.trans.append(("abort",))
-    def recompute(s): s.recomputed += 1
-
-    def addObject(s, typ, name):
-        o = FakeObj(typ, name + str(len(s.objs)), name)
-        s.objs.append(o)
-        if typ.startswith("Spreadsheet"):
-            s.sheets[name] = o
-        return o
-
-    def getObject(s, name): return s.sheets.get(name)
-    def getObjectsByLabel(s, lab):
-        return [o for o in s.objs if getattr(o, "Label", None) == lab]
-
-    @property
-    def Objects(s): return list(s.objs)
-
-
-class FakeObj(object):
-    """A document object with NO catch-all __getattr__, so hasattr() tells
-    the truth: that is what makes _set() go through addProperty the way it
-    does in FreeCAD, instead of silently setting a plain attribute."""
-
-    def __init__(s, typ, name, label):
-        s.TypeId = typ
-        s.Name = name
-        s.Label = label
-        s.props = {}
-        s.cells = {}
-        s.members = []
-
-    def addProperty(s, typ, name, *a, **k):
-        s.props[name] = typ
-        setattr(s, name, None)
-        return s
-
-    # spreadsheet
-    def set(s, k, v): s.cells[k] = v
-    def clearAll(s): s.cells.clear()
-    # group
-    def addObject(s, o): s.members.append(o)
-
-
 _doc = FakeDoc()
 FreeCAD.ActiveDocument = _doc
 ui2 = ui_cls(lambda: closed.__setitem__("n", closed["n"] + 1))

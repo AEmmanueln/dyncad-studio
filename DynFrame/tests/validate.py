@@ -7170,4 +7170,325 @@ print("generated geometry OK")
 
 
 
+print("\n== Spur gear generator (geometry, measurement, strength) ==")
+import dynframe_gear as _GG
+
+_gmat = _GG.material("42CrMo4, quenched and tempered")
+
+
+def _g(mn=3.0, z1=20, z2=40, beta=0.0, x1=0.0, x2=0.0, internal=False,
+       b=40.0, alpha=20.0):
+    return _GG.geometry(mn, z1, z2, beta, alpha, x1, x2, 1.0, 0.25,
+                        internal, b, b)
+
+
+# ---- the involute function, inverted ---------------------------------
+_w = 0.0
+for _a in [0.01 + 0.004 * k for k in range(350)]:
+    _v = _GG.inv(_a)
+    _b = _GG.inv_inverse(_v)
+    _w = max(_w, abs(_b - _a))
+assert _w < 1e-12, _w
+print("  inv() inverted over 0.01 to 1.41 rad: worst round trip %.1e rad "
+      "- the Newton solve is not drifting" % _w)
+
+# ---- the working pressure angle, from its defining equation ----------
+# inv(awt) = inv(at) + 2.(x1+x2).tan(at)/(z1+z2) for an external pair, and
+# the same with the differences for an internal one. Checked against the
+# equation rather than against a table, because the equation IS the
+# definition.
+_w = 0.0
+for (z1, z2, x1, x2, internal) in [(20, 40, 0.0, 0.0, False),
+                                   (17, 53, 0.4, -0.15, False),
+                                   (23, 97, -0.3, 0.55, False),
+                                   (20, 60, 0.0, 0.0, True),
+                                   (18, 72, 0.25, 0.4, True)]:
+    at = math.radians(20.0)
+    awt = _GG.working_angle(at, z1, z2, x1, x2, internal)
+    if internal:
+        want = _GG.inv(at) + 2.0 * (x2 - x1) * math.tan(at) / (z2 - z1)
+    else:
+        want = _GG.inv(at) + 2.0 * (x1 + x2) * math.tan(at) / (z1 + z2)
+    _w = max(_w, abs(_GG.inv(awt) - want))
+assert _w < 1e-15, _w
+print("  the working pressure angle satisfies inv(awt) = inv(at) + "
+      "2.xs.tan(at)/zs to %.1e over external and internal pairs" % _w)
+
+# ---- the centre distance, two ways -----------------------------------
+# a.cos(at) = aw.cos(awt) is the statement that the base circles do not
+# change when the centres are moved, which is the whole basis of a profile
+# shift. Checked against the geometry's own aw.
+_w = 0.0
+for (mn, z1, z2, beta, x1, x2, internal) in [
+        (3.0, 20, 40, 0.0, 0.0, 0.0, False),
+        (2.5, 17, 53, 15.0, 0.4, -0.15, False),
+        (4.0, 23, 97, 30.0, -0.3, 0.55, False),
+        (3.0, 20, 60, 0.0, 0.0, 0.0, True),
+        (2.0, 18, 72, 12.0, 0.25, 0.4, True)]:
+    g = _g(mn, z1, z2, beta, x1, x2, internal)
+    lhs = g["a0"] * math.cos(g["alpha_t"])
+    rhs = g["aw"] * math.cos(g["alpha_wt"])
+    _w = max(_w, abs(lhs - rhs) / max(1e-12, abs(lhs)))
+assert _w < 1e-14, _w
+print("  a.cos(at) = aw.cos(awt) holds to %.1e - the base circles do not "
+      "move when the centres do, which is what a profile shift is" % _w)
+
+# ---- the contact ratio, against a direct path of contact -------------
+# Built here from the two tangent lengths and the distance between the
+# tangent points, with no reference to the engine's own path.
+_w = 0.0
+for (mn, z1, z2, beta, x1, x2) in [(3.0, 20, 40, 0.0, 0.0, 0.0),
+                                   (2.0, 31, 44, 0.0, 0.3, -0.1),
+                                   (4.0, 19, 61, 20.0, 0.0, 0.0),
+                                   (2.5, 25, 25, 0.0, 0.0, 0.0)]:
+    g = _g(mn, z1, z2, beta, x1, x2)
+    ga = math.sqrt((g["da1"] / 2.0) ** 2 - (g["db1"] / 2.0) ** 2)
+    gb = math.sqrt((g["da2"] / 2.0) ** 2 - (g["db2"] / 2.0) ** 2)
+    path = ga + gb - g["aw"] * math.sin(g["alpha_wt"])
+    eps = path / (math.pi * g["mt"] * math.cos(g["alpha_t"]))
+    _w = max(_w, abs(eps - g["eps_alpha"]))
+assert _w < 1e-13, _w
+print("  the transverse contact ratio equals the path of contact over the "
+      "base pitch to %.1e, built independently of the engine's own path"
+      % _w)
+
+# ---- a symmetric pair must balance its slips at x1 = x2 --------------
+_x1, _x2 = _GG.distribute_correction(_GG.CORR_BALANCED, 0.6, 30, 30,
+                                     math.radians(20.0))
+assert abs(_x1 - _x2) < 1e-6, (_x1, _x2)
+_s1, _s2 = _GG.specific_slips(30, 30, math.radians(20.0), _x1, _x2)
+assert abs(_s1 - _s2) < 1e-6, (_s1, _s2)
+print("  a 30/30 pair balances its specific slips at x1 = x2 = %.6f, and "
+      "the two slips there are %.6f and %.6f - the balancer is not finding "
+      "an asymmetric answer to a symmetric problem" % (_x1, _s1, _s2))
+# ...and on an unequal pair it really does equalise them
+_x1, _x2 = _GG.distribute_correction(_GG.CORR_BALANCED, 0.5, 18, 54,
+                                     math.radians(20.0))
+_s1, _s2 = _GG.specific_slips(18, 54, math.radians(20.0), _x1, _x2)
+assert abs(_x1 + _x2 - 0.5) < 1e-9, (_x1, _x2)
+assert abs(_s1 - _s2) < 1e-4, (_s1, _s2)
+print("  an 18/54 pair balances at x1 = %+.6f, x2 = %+.6f, slips %.6f and "
+      "%.6f, with the sum still %.4f" % (_x1, _x2, _s1, _s2, _x1 + _x2))
+
+# ---- the span measurement, against the base pitch route --------------
+_w = 0.0
+for (mn, z, b, x) in [(1.0, 20, 0.0, 0.0), (2.5, 31, 0.0, 0.3141),
+                      (3.0, 17, 20.0, -0.25), (4.0, 48, 35.0, 0.5),
+                      (6.0, 101, 8.0, 0.75)]:
+    g = _g(mn, z, z + 13, b, x, 0.0)
+    an, at, bb = g["alpha_n"], g["alpha_t"], g["beta_b"]
+    st = g["mt"] * (math.pi / 2.0 + 2.0 * x * math.tan(an))
+    sbn = g["db1"] * (st / g["d1"] + _GG.inv(at)) * math.cos(bb)
+    pbn = math.pi * mn * math.cos(an)
+    for k in (2, 3, 5, 8):
+        a = _GG.span_measurement(g, 1, k)["W"]
+        _w = max(_w, abs(a - ((k - 1) * pbn + sbn)) / a)
+assert _w < 1e-14, _w
+assert abs(_GG.span_measurement(_g(1.0, 20, 40), 1, 3)["W"] - 7.6604) < 5e-5
+print("  the base tangent length is (k-1) base pitches plus the base tooth "
+      "thickness to %.1e, and m=1 z=20 over 3 teeth gives %.6f mm against "
+      "the table's 7.6604"
+      % (_w, _GG.span_measurement(_g(1.0, 20, 40), 1, 3)["W"]))
+
+# ---- the pin measurement, against a circle nestled in by brute force -
+def _pin_brute(g, dp):
+    """The pin centre radius found by putting a circle in the tooth space
+    and shrinking the fit, with no reference to the closed form."""
+    p = _GG._gear_part(g, 1)
+    rb = p["db"] / 2.0
+    st = g["mt"] * (math.pi / 2.0 + 2.0 * p["x"] * math.tan(g["alpha_n"]))
+    th = math.pi / p["z"] - (st / p["d"] + _GG.inv(g["alpha_t"]))
+
+    def dmin(rM):
+        def f(a):
+            r = rb / math.cos(a)
+            t = th + _GG.inv(a)
+            return math.hypot(r * math.cos(t) - rM, r * math.sin(t))
+        lo, hi, N = 1e-9, 1.4, 3000
+        best, ba = 1e9, lo
+        for i in range(N + 1):
+            a = lo + (hi - lo) * i / N
+            v = f(a)
+            if v < best:
+                best, ba = v, a
+        h = (hi - lo) / N
+        a1, a2 = max(lo, ba - h), min(hi, ba + h)
+        gr = (math.sqrt(5.0) - 1.0) / 2.0
+        for _ in range(100):
+            c = a2 - gr * (a2 - a1)
+            d = a1 + gr * (a2 - a1)
+            if f(c) < f(d):
+                a2 = d
+            else:
+                a1 = c
+        return f(0.5 * (a1 + a2))
+
+    lo, hi = rb, p["da"]
+    for _ in range(160):
+        mid = 0.5 * (lo + hi)
+        if dmin(mid) < dp / 2.0:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+_w = 0.0
+for (mn, z, b, x) in [(1.0, 20, 0.0, 0.0), (2.0, 31, 0.0, 0.25),
+                      (3.0, 24, 18.0, -0.2), (1.5, 9, 0.0, 0.5)]:
+    g = _g(mn, z, z + 9, b, x, 0.0)
+    dp = _GG.best_pin(g, 1)
+    ow = _GG.over_wires(g, 1, dp)
+    _w = max(_w, abs(ow["d_centre"] / 2.0 - _pin_brute(g, dp))
+             / _pin_brute(g, dp))
+assert _w < 1e-12, _w
+_bp = [_GG.best_pin(_g(1.0, z, z + 11), 1) for z in (12, 18, 20, 30, 48, 90)]
+assert all(1.60 <= v <= 1.80 for v in _bp), _bp
+print("  the pin centre circle matches a circle nestled into the space by "
+      "brute force to %.1e, and the recommended pin runs %.4f to %.4f "
+      "modules, the 1.7-ish of the pin tables" % (_w, min(_bp), max(_bp)))
+
+# ---- the two contact routes, related in closed form ------------------
+_w = 0.0
+for (mn, z1, z2, beta, x1, x2, internal) in [
+        (3.0, 20, 40, 0.0, 0.0, 0.0, False),
+        (3.0, 17, 43, 0.0, 0.35, -0.1, False),
+        (3.0, 22, 55, 20.0, 0.0, 0.0, False),
+        (4.0, 19, 61, 30.0, 0.4, 0.2, False),
+        (3.0, 24, 72, 0.0, 0.0, 0.0, True)]:
+    g = _g(mn, z1, z2, beta, x1, x2, internal)
+    r = _GG.check(g, 300.0, _gmat, _gmat, {"Kv": 1.1, "KHbeta": 1.2}, 7,
+                  _GG.METHOD_ISO, 40.0, 1500.0)
+    _w = max(_w, abs(r["H_route_ratio"] / r["H_route_ratio_expected"] - 1.0))
+assert _w < 1e-12, _w
+print("  ISO's contact stress over the direct Hertz pressure comes out as "
+      "Ze.Zb.cos(bb).sqrt(cos(awt)/cos(at)) to %.1e - the two routes are "
+      "one stress, not two opinions" % _w)
+
+# ---- and AGMA's pitting equation IS the Hertz solution ---------------
+_w = 0.0
+for (mn, z1, z2, beta, internal) in [(3.0, 20, 40, 0.0, False),
+                                     (3.0, 22, 55, 20.0, False),
+                                     (3.0, 24, 72, 0.0, True),
+                                     (2.5, 21, 80, 15.0, True)]:
+    g = _g(mn, z1, z2, beta, 0.0, 0.0, internal)
+    r = _GG.agma_check(g, 300.0, _gmat, _gmat, {"Kv": 1.1, "KH": 1.2}, 7,
+                       40.0, 1500.0)
+    _w = max(_w, abs(r["H_route_ratio"] / r["H_route_ratio_expected"] - 1.0))
+    if abs(beta) < 1e-12:
+        assert abs(r["sigma_H"] - r["sigma_H_hertz"]) < 1e-9, \
+            (r["sigma_H"], r["sigma_H_hertz"])
+assert _w < 1e-12, _w
+print("  AGMA's ZI is the Hertzian geometry at the pitch point, so on a "
+      "spur gear its contact stress IS the Hertz pressure to the digit, "
+      "and on a helical one it differs only by sqrt(mN.ZR.cos(bb)) (%.1e)"
+      % _w)
+# the two methods must NOT agree, or one of them is not being run
+_gi = _g(3.0, 20, 40)
+_iso = _GG.strength(_gi, 300.0, _gmat, _gmat, None, 7, _GG.METHOD_ISO, 40.0,
+                    1500.0)
+_agm = _GG.strength(_gi, 300.0, _gmat, _gmat, None, 7, _GG.METHOD_ANSI, 40.0,
+                    1500.0)
+_din = _GG.strength(_gi, 300.0, _gmat, _gmat, None, 7, _GG.METHOD_DIN, 40.0,
+                    1500.0)
+assert abs(_iso["sigma_H"] - _din["sigma_H"]) < 1e-12
+assert abs(_agm["sigma_H"] - _iso["sigma_H"]) > 1.0
+assert any("identical to the ISO" in n for n in _din["notes"])
+print("  ISO gives %.2f N/mm2 and AGMA %.2f on the same pair - a %.1f%% "
+      "difference, which is the contact-ratio credit ISO gives and AGMA "
+      "does not; DIN returns ISO's number and says so in the notes"
+      % (_iso["sigma_H"], _agm["sigma_H"],
+         100.0 * abs(_agm["sigma_H"] - _iso["sigma_H"]) / _iso["sigma_H"]))
+
+# ---- the factors against their published values ----------------------
+# Z_H at 20 degrees, no shift, no helix is the textbook 2.495.
+_zh = _GG.zone_factor(math.radians(20.0), math.radians(20.0), 0.0)
+assert abs(_zh - 2.495) < 5e-4, _zh
+# Z_E for steel on steel. Two figures are quoted in the literature and
+# both are right - they belong to different values of E, which is exactly
+# the kind of thing that gets taken for a discrepancy: ISO 6336 uses
+# E = 206000 and gets 189.8, while the older 191.6 comes from E = 210000.
+# Checking both pins the formula instead of one remembered number.
+_ze = _GG.elasticity_factor(206000.0, 0.3, 206000.0, 0.3)
+assert abs(_ze - 189.8) < 0.05, _ze
+_ze2 = _GG.elasticity_factor(210000.0, 0.3, 210000.0, 0.3)
+assert abs(_ze2 - 191.6) < 0.1, _ze2
+# AGMA's Qv runs the other way to the ISO grade, and K_v at Qv 6 and 5 m/s
+# is about 1.42 off the chart.
+assert _GG.agma_qv(11) == 6 and _GG.agma_qv(6) == 11
+_kv = _GG.dynamic_factor(5.0, 11)
+assert abs(_kv - 1.42) < 0.01, _kv
+# ...and the DIRECTION, which ran backwards once: a COARSER gear carries a
+# HIGHER dynamic factor, because its teeth meet less smoothly. The ISO
+# grade counts the opposite way to AGMA's Qv, so Kv must RISE with the ISO
+# grade. Qv is clamped to the 6..11 the AGMA formula covers, so grades
+# finer than 6 and coarser than 11 saturate rather than keep going, and the
+# series is non-decreasing overall and strictly rising where the formula
+# is live.
+_kvs = [_GG.dynamic_factor(5.0, q) for q in (4, 6, 8, 10, 12)]
+assert all(_kvs[i] <= _kvs[i + 1] for i in range(len(_kvs) - 1)), _kvs
+_live = [_GG.dynamic_factor(5.0, q) for q in (6, 7, 8, 9, 10, 11)]
+assert all(_live[i] < _live[i + 1] for i in range(len(_live) - 1)), _live
+assert abs(_kvs[0] - _kvs[1]) < 1e-12, "grade 4 saturates at Qv 11"
+print("  ZH = %.4f against the textbook 2.495; ZE = %.2f at E = 206000, "
+      "which is ISO 6336's 189.8, and %.2f at E = 210000, which is the "
+      "older 191.6 - the same formula, two values of E" % (_zh, _ze, _ze2))
+print("  Kv = %.4f at ISO grade 11 and 5 m/s against AGMA's chart value of "
+      "about 1.42, and Kv RISES as the ISO grade coarsens (%s over grades "
+      "6 to 11) - it ran backwards once and must not again"
+      % (_kv, ", ".join("%.3f" % v for v in _live)))
+
+# ---- a shifted pair's tooth thickness, measured off the real outline --
+# Measured ABOVE the reference circle on purpose. At the reference circle
+# the thickness is half the circular pitch whatever the pressure angle, so
+# a check there passes even when alpha has been handed to the profile in
+# the wrong unit - which is exactly how that went unnoticed once. Away
+# from it the thickness depends on alpha, and the check bites.
+_w = 0.0
+_cases = []
+for (mn, z, x, al) in [(3.0, 20, 0.0, 20.0), (3.0, 20, 0.35, 20.0),
+                       (2.0, 31, -0.2, 20.0), (5.0, 17, 0.5, 20.0),
+                       (3.0, 20, 0.0, 14.5), (3.0, 20, 0.0, 25.0)]:
+    _ar = math.radians(al)
+    _prof, _inf = C._gear_profile(mn, z, _ar, x, nseg=60)
+    for _f in (1.0, 1.03, 1.06):
+        _dy = mn * z * _f
+        _meas = C._profile_thickness_at(_prof, _dy / 2.0)
+        _form = C._gear_tooth_thickness(mn, z, _ar, x, _dy)
+        if _meas is None or _form is None or _form <= 0:
+            continue
+        # abs() on BOTH sides: a negative denominator once made this
+        # comparison pass on a number that was nowhere near right
+        _w = max(_w, abs(_meas - _form) / abs(_form))
+    _cases.append((mn, z, x, al))
+assert _w < 3e-3, _w
+# and the wrong unit must now FAIL this check, or it is not checking
+_prof_bad, _ = C._gear_profile(3.0, 20, 20.0, 0.0, nseg=60)   # degrees
+_bad_meas = C._profile_thickness_at(_prof_bad, 31.5)
+_good = C._gear_tooth_thickness(3.0, 20, math.radians(20.0), 0.0, 63.0)
+assert abs(_bad_meas - _good) / _good > 0.3, (_bad_meas, _good)
+print("  the tooth thickness measured off the generated outline agrees "
+      "with the involute formula to %.1e relative over %d gears at three "
+      "radii each, including 14.5 and 25 degree teeth - and handing the "
+      "profile degrees instead of radians moves it by %.0f%%, so the "
+      "check is a check" % (_w, len(_cases),
+                            100.0 * abs(_bad_meas - _good) / _good))
+
+# ---- an impossible pair is reported as impossible --------------------
+_bad = _GG.geometry(3.0, 20, 40, 15.0, 20.0, 0.1, 19.1273, 1.0, 0.25, True,
+                    30, 30)
+_bw = " ".join(_GG.geometry_warnings(_bad))
+assert _bad["eps_alpha"] < 0
+assert "cannot be negative" in _bw and "would not touch at all" in _bw
+assert "inside its base circle" in _bw
+assert "nonsense rather than shortened teeth" in _bw
+assert not _GG.geometry_warnings(
+    _GG.geometry(3.0, 20, 60, 15.0, 20.0, 0.0, 0.0, 1.0, 0.25, True, 30, 30))
+print("  a pair whose path of contact comes out negative is called "
+      "impossible in words, not printed as a contact ratio of %.4f, and a "
+      "sane internal pair raises nothing" % _bad["eps_alpha"])
+
+print("spur gear generator OK")
+
+
 print("\nALL RUNTIME CHECKS PASSED")

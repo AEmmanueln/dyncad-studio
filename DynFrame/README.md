@@ -91,21 +91,76 @@ that float around for springs are a minefield of unit conventions.
   doing: on an IPE 300 the four root fillets are 193 mm² of the 5381, and
   for a tapered channel the taper and the fillets pull opposite ways, so
   sharp is not even reliably the safe way to be wrong.
-- **Spur Gear Pair** — involute geometry throughout: working pressure angle
-  and centre distance of a shifted pair from inv(α_w) = inv(α) +
-  2(x₁+x₂)tanα/(z₁+z₂), contact ratio from the path of contact, undercut
-  limits, tip shortening. **No form-factor table**: root thickness comes from
-  the involute and the tooth is treated as the cantilever it is, and contact
-  is the Hertz line solution at the pitch point. Where a small gear's root
-  circle falls *inside* its base circle the section is taken at the base
-  circle and the command says so — below it there is no involute, only the
-  cutter's trochoid. **It cuts the solid too**, from the same involute the
-  numbers come from: exact flanks, circular tip and root arcs, a root fillet
-  solved tangent to both, the pair placed at the working centre distance and
-  phased so the teeth mesh, with a bore, an optional hub and an optional
-  lightening web. Then it *measures the tooth thickness back off the outline
-  it just drew* and prints it beside the involute formula, so the geometry
-  checks itself every time it is built.
+- **Spur Gear** — the Spur Gears Component Generator, as a non-modal docked
+  panel with a **Design** tab and a **Calculation** tab, a Results pane on
+  the right-hand chevron and a Summary of Messages on the bottom one.
+  - **Five design guides.** Module and Number of Teeth, Number of Teeth,
+    Center Distance, Total Unit Correction, or Module: whichever quantity
+    you ask it to work out greys out and is then *solved*, and the answer is
+    written back onto the tab. Where a guide cannot land exactly on the
+    centre distance asked for — tooth counts only move in whole teeth, and a
+    module snapped to a standard size only comes in ISO 54 steps — it says
+    so and reports the distance it actually reached, rather than printing
+    the target it missed. Reaching the distance by **Teeth Correction** or
+    by **Helix Angle** is offered where the guide supports it.
+  - **Five correction distributions**, including **balanced specific
+    slips**, which equalises the sliding at the two ends of the path of
+    contact — the one worth having, because it is what evens out scuffing
+    and pitting wear between pinion and wheel. It has no closed form and is
+    scanned and bisected on the slip difference. Pick *Without tapering*
+    while a guide needs a correction to reach the distance and the panel
+    tells you the correction was dropped and by how much the centres then
+    miss, instead of quietly missing.
+  - **Internal gearing**, helical teeth to 55° with a hand Flip, diametral
+    pitch as well as module, and per-gear unit addendum, clearance and root
+    fillet. Each gear is placed as a **Component**, a **Feature** or **No
+    Model** — the last leaving only its numbers behind, and saying so.
+  - **Four strength methods, and they are four calculations.** ISO 6336,
+    DIN 3990 and CSN 01 4686 share the Method B equations, so they return
+    the same numbers *and the panel says that out loud*, naming what
+    separates the standards in practice (DIN's own life curves and Part 41
+    annex, CSN's material tables) and that none of it is implemented.
+    **ANSI/AGMA 2001-D04** is a genuinely different formulation and runs as
+    one: AGMA's own Z_I and Y_J, its K factors, and allowables divided
+    rather than multiplied by the safety factor. On the same pair it comes
+    out about 11 % above ISO, which is the contact-ratio credit ISO gives
+    and AGMA does not.
+  - **Nothing is silently 1.0.** Every ISO or AGMA factor left at unity is
+    named in the Summary of Messages with what it covers, because a factor
+    quietly at 1.0 is the difference between a calculation and a number.
+  - **Contact stress is computed twice**, by the ISO factors and by the
+    direct Hertz line solution, and the two are related by an exact
+    closed-form factor that is *checked every run*; a breach says so and
+    tells you not to use the number. AGMA's pitting equation turns out to
+    **be** the Hertz solution — on a spur gear the two agree to the last
+    digit.
+  - **Eight dialogs**, as the generator has them: Preview (Dimensions, the
+    real **teeth in mesh**, and each gear against the **rack that generates
+    it**, each with Zoom All, a step either way and an animation either
+    way), Factors (whose rows change with the method), Accuracy, Heat
+    Treatment, Size Factor, Grinding Notches, Kinematic Diagram and Export
+    Tooth Shape (CSV, DXF or straight into a sketch).
+  - **Accuracy grades convert rather than copy.** ISO 1328, DIN 3961 and
+    CSN 01 4682 number from 1 (finest) to 12; AGMA 2000-A88's Q_v runs the
+    other way, 15 down to 3. Q_v = 17 − grade, and the dynamic factor is
+    built on Q_v — so picking an AGMA grade converts it.
+  - **A material library of 15 grades** with indicative ISO 6336-5 MQ
+    values at a stated hardness. A locked row is read-only and carries the
+    library figure; clear the box and the producer's own data goes in, and
+    changing material then does *not* overwrite what you typed.
+  - **It cuts the solids too**, from the same involute the numbers come
+    from: exact flanks, circular tip and root arcs, a root fillet solved
+    tangent to both, the pair placed at the working centre distance and
+    phased so the teeth mesh. Then it *measures the tooth thickness back
+    off the outline it just drew* — **halfway up the flank, not at the
+    reference circle**, because there the thickness is half the circular
+    pitch whatever the pressure angle and a comparison would agree even on
+    a profile built from the wrong angle — and prints it beside the
+    involute formula.
+  - **An impossible pair is called impossible.** A negative path of
+    contact, a tip circle inside its own base circle, a tip shortening of
+    whole modules: each is named in plain words rather than reported as a
+    contact ratio.
 - **Disc Cam** — rise, dwell, return and bottom dwell over the **whole
   revolution**, each of the six motion laws available for the rise and the
   return separately, with the pressure angle and the radius of curvature

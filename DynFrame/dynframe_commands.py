@@ -17,6 +17,10 @@ try:
 except Exception:                       # pragma: no cover
     shaftmod = None
 try:
+    import dynframe_gear as gearmod     # gear geometry + strength (pure)
+except Exception:                       # pragma: no cover
+    gearmod = None
+try:
     import dynframe_cfd as cfd            # OpenFOAM case driver (pure, testable)
 except Exception:                         # keep the workbench loading if absent
     cfd = None
@@ -22087,6 +22091,10 @@ def _gear_pair(m, z1, z2, alpha_deg=20.0, x1=0.0, x2=0.0, ha=1.0, c=0.25):
 def _gear_tooth_thickness(m, z, alpha, x, dy):
     """Tooth thickness on the circle of diameter dy, by the involute.
 
+    `alpha` is in RADIANS, as in every helper in this group. It is said
+    here because the name does not say it, and handing this one degrees
+    returns a number that looks like a length and is not one.
+
     At the reference circle the thickness is m(pi/2 + 2 x tan a). Carrying
     it to another radius is pure involute geometry:
         s_y = d_y ( s/d + inv(a) - inv(a_y) ),  cos(a_y) = db/d_y
@@ -22191,6 +22199,11 @@ def _gear_tooth_half(m, z, alpha, x, ha=1.0, c=0.25, rf=None, nseg=20,
     """One half of one tooth, from the root circle out to the tip, as points
     in order.
 
+    `alpha` is in RADIANS. Degrees here give a tooth of the right
+    thickness at the reference circle - that thickness is half the
+    circular pitch whatever the pressure angle - and the wrong shape
+    everywhere else, which is why it is easy to miss.
+
     The flank is the involute, exactly. Below the base circle a hobbed gear
     leaves a TROCHOID - the path of the cutter's tip corner - which depends
     on the cutter and not on the gear. Rather than pretend to that, the root
@@ -22241,6 +22254,8 @@ def _gear_tooth_half(m, z, alpha, x, ha=1.0, c=0.25, rf=None, nseg=20,
 def _gear_profile(m, z, alpha, x, ha=1.0, c=0.25, rf=None, nseg=20,
                   kk=0.0):
     """The whole gear outline as a closed list of points, teeth and roots.
+
+    `alpha` is in RADIANS.
 
     Each tooth is the half profile, its mirror, and the root arc to the next
     tooth. Built once and rotated, so every tooth is identical by
@@ -25445,209 +25460,2103 @@ class ShaftDesign:
         _SGDialog().show()
 
 
+def _gear_axis_dir(axis):
+    """The unit vector of the gear axis, by name."""
+    return {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(
+        str(axis).upper(), (0.0, 0.0, 1.0))
+
+
+def _rack_outline(mt, z, alpha_t, x, mn, ha=1.0, c=0.25, teeth=9, travel=0.0):
+    """The generating rack, as a polyline in the gear's own transverse plane.
+
+    The gear centre is the origin and the rack's pitch line sits at
+    y = r + x.mn, tangent to the reference circle withdrawn by the shift -
+    which is all a profile shift is. The rack rolls on the REFERENCE circle,
+    not on the withdrawn line, so `travel` is r.phi and the teeth stay in
+    step with a gear turned by phi.
+
+    Flanks are straight and inclined at the transverse pressure angle; the
+    half width is pi.mt/4 on the pitch line and narrows toward the tip by
+    h.tan(alpha_t), which is why a rack cuts an involute at all."""
+    import math
+    r = mt * z / 2.0
+    pl = r + x * mn
+    pt = math.pi * mt
+    add = (ha + c) * mn           # toward the gear: cuts the root
+    ded = ha * mn                 # away: cleared by the tip
+    ta = math.tan(alpha_t)
+    hw = pt / 4.0
+    pts = []
+    n0 = -(teeth // 2)
+    for k in range(n0, n0 + teeth + 1):
+        cx = k * pt + travel
+        # one tooth: root, up the flank, across the tip, down, root again
+        pts.append((cx - pt / 2.0, pl + ded))
+        pts.append((cx - hw - ded * ta, pl + ded))
+        pts.append((cx - hw + add * ta, pl - add))
+        pts.append((cx + hw - add * ta, pl - add))
+        pts.append((cx + hw + ded * ta, pl + ded))
+    pts.append((pts[-1][0] + pt / 2.0, pl + ded))
+    return pts, pl
+
+
+def _gear_build(doc, model, g, chk=None):
+    """Place the pair in the document and record the calculation on it.
+
+    Returns (made, notes). `made` is one entry per gear actually built, so
+    a No Model gear leaves nothing behind but the numbers - which is what
+    the generator's third option means."""
+    import math
+    G = gearmod
+    made = []
+    notes = []
+    if doc is None or g is None:
+        return made, ["There is no active document, so nothing was built."]
+    ax = _gear_axis_dir(model.get("axis", "Z"))
+    cen = model.get("centre") or [0.0, 0.0, 0.0]
+    # the second gear sits one working centre distance away, across the axis
+    off = (0.0, 0.0, 1.0) if abs(ax[2]) < 0.5 else (1.0, 0.0, 0.0)
+    phase = math.pi - math.pi / float(g["z2"])
+    for (i, lab, zz, xx, bb, ph, dist) in (
+            (1, "Gear1", g["z1"], g["x1"], model.get("b1"), 0.0, 0.0),
+            (2, "Gear2", g["z2"], g["x2"], model.get("b2"), phase, g["aw"])):
+        kind = model.get("kind%d" % i)
+        if kind == G.MODEL_NONE:
+            notes.append("%s is set to No Model, so only its numbers were "
+                         "written." % lab)
+            continue
+        prof, pinf = _gear_profile(g["mt"], zz, g["alpha_t"],
+                                   xx, ha=model.get("ha", 1.0),
+                                   c=model.get("c", 0.25),
+                                   rf=model.get("rf", 0.38),
+                                   nseg=24, kk=g["k"])
+        if not prof:
+            notes.append("%s could not be profiled - the involute does not "
+                         "close at %d teeth with x = %+.4f." % (lab, zz, xx))
+            continue
+        out = [_rot(q, ph) for q in prof] if abs(ph) > 1e-12 else prof
+        df = g["df%d" % i]
+        web_d = max(0.0, df - 4.0 * g["mn"])
+        solid, vol = _disc_solid(out, float(bb or 10.0), 0.0, 0.0, web_d, 0.0)
+        if solid is None:
+            notes.append("%s profiled but the solid would not build." % lab)
+            continue
+        c3 = (cen[0] + off[0] * dist, cen[1] + off[1] * dist,
+              cen[2] + off[2] * dist)
+        o = _place_disc(doc, solid, lab, c3, ax)
+        _set(o, "App::PropertyFloat", "NormalModule", g["mn"])
+        _set(o, "App::PropertyFloat", "TransverseModule", g["mt"])
+        _set(o, "App::PropertyInteger", "Teeth", zz)
+        _set(o, "App::PropertyFloat", "UnitCorrection", xx)
+        _set(o, "App::PropertyFloat", "NormalPressureAngle",
+             math.degrees(g["alpha_n"]))
+        _set(o, "App::PropertyFloat", "HelixAngle", math.degrees(g["beta"]))
+        _set(o, "App::PropertyFloat", "Facewidth", float(bb or 0.0))
+        _set(o, "App::PropertyFloat", "PitchDiameter", g["d%d" % i])
+        _set(o, "App::PropertyFloat", "TipDiameter", g["da%d" % i])
+        _set(o, "App::PropertyFloat", "RootDiameter", df)
+        _set(o, "App::PropertyFloat", "CentreDistance", g["aw"])
+        _set(o, "App::PropertyFloat", "BlankVolumeCalculated", vol)
+        # The generated flank, measured, against the involute it came from.
+        # Taken HALFWAY BETWEEN the reference and tip circles, not on the
+        # reference circle: there the thickness is half the circular pitch
+        # whatever the pressure angle, so a comparison there agrees even
+        # when the profile was built from the wrong angle entirely. Away
+        # from it the thickness depends on the angle and the check means
+        # something.
+        # ...and measured on the UNROTATED outline. The mesh phase turns
+        # gear 2 by half a pitch, which puts angle 0 in the middle of a
+        # space rather than a tooth, and the measurement would then return
+        # the space width - a perfectly good number for the wrong thing.
+        # The rotation is a placement; it cannot change a thickness.
+        dchk = 0.5 * (g["d%d" % i] + g["da%d" % i])
+        sm = _profile_thickness_at(prof, dchk / 2.0)
+        sa = _gear_tooth_thickness(g["mt"], zz, g["alpha_t"], xx, dchk)
+        kvol = 0.0
+        try:
+            kvol = float(solid.Volume)
+        except Exception:
+            pass
+        if kvol > 0 and vol > 0 and abs(kvol - vol) / vol > 1e-3:
+            notes.append("%s: the kernel measures %.1f mm3 but the outline "
+                         "integrates %.1f mm3, %+.2f%% apart. The blank is "
+                         "not the shape the numbers describe."
+                         % (lab, kvol, vol, 100.0 * (kvol - vol) / vol))
+        if sm is not None and sa:
+            notes.append("%s cut from %d points; tooth thickness at %.3f mm "
+                         "diameter, midway up the flank, measures %.5f mm "
+                         "off the generated outline against %.5f mm from "
+                         "the involute - %.1e mm apart."
+                         % (lab, len(out), dchk, sm, sa, abs(sm - sa)))
+            if sa > 0 and abs(sm - sa) / sa > 0.02:
+                notes.append(
+                    "%s: those two are %.2f%% apart. The solid is not the "
+                    "shape the numbers describe, so do not cut from it."
+                    % (lab, 100.0 * abs(sm - sa) / sa))
+        made.append((lab, o, vol, kvol))
+    if model.get("kind1") == G.MODEL_FEATURE or \
+            model.get("kind2") == G.MODEL_FEATURE:
+        notes.append("Feature placement cuts the teeth into a body you "
+                     "already have. FreeCAD has no assembly context here, "
+                     "so the gear is placed as its own solid at the same "
+                     "position instead - the geometry is identical, the "
+                     "parent link is not.")
+    return made, notes
+
+
+def _gear_classes():
+    """The Spur Gears Component Generator panel, built the way the generator
+    builds it: a Design tab that sizes the pair from one of five design
+    guides, a Calculation tab that carries the loads, the materials and the
+    strength method, a Results pane the right-hand chevron opens and a
+    Summary of Messages the bottom one opens, and a Preview dialog whose
+    four tabs show the dimensions, the real teeth in mesh, and each gear
+    against the rack that generates it.
+
+    Built in a factory so the Qt classes only exist when a panel is asked
+    for - the module has to import under a test harness with no Qt."""
+    import math
+    from PySide import QtCore
+
+    G = gearmod
+
+    def _qt(name, fallback):
+        """A Qt enum if this build carries it under that name, the integer
+        from Qt's own headers otherwise - so the preview stays drawable
+        where an enum has moved."""
+        try:
+            v = getattr(QtCore.Qt, name)
+        except Exception:
+            return fallback
+        return v if isinstance(v, int) or hasattr(v, "__int__") else fallback
+
+    PEN_BASE = (90, 150, 240)        # base circle: blue, dotted
+    PEN_PITCH = (225, 90, 90)        # pitch circle: red, dash-dot
+    PEN_ACTION = (120, 190, 255)     # line of action: blue
+    PEN_BODY = (150, 158, 170)
+    PEN_FILL = (78, 84, 94)
+    PEN_FILL2 = (96, 124, 160)
+
+    class _GCanvas(QW.QWidget):
+        """Shared drawing surface: a world-to-screen fit, the dotted base
+        and dash-dot pitch pens, and the one place that decides what the
+        view is looking at."""
+
+        def __init__(self, ui, mode="dim"):
+            super(_GCanvas, self).__init__()
+            self.ui = ui
+            self.mode = mode
+            self.zoom_all = True
+            self.phi = 0.0            # gear 1 rotation, radians
+            self.setMinimumHeight(220)
+
+        def sizeHint(self):
+            try:
+                return QtCore.QSize(560, 360)
+            except Exception:
+                return QW.QWidget.sizeHint(self)
+
+        def paintEvent(self, _ev):
+            try:
+                self._draw()
+            except Exception as e:
+                FreeCAD.Console.PrintError(
+                    "DynFrame: gear preview draw failed (%s)\n" % e)
+
+        # ---- helpers -------------------------------------------------
+        def _pen(self, rgb, width=1, style=None):
+            p = QtGui.QPen(QtGui.QColor(*rgb), width)
+            if style is not None:
+                p.setStyle(style)
+            return p
+
+        def _fit(self, qp, box, w, h, pad=24):
+            """box is (xmin, ymin, xmax, ymax) in millimetres."""
+            bw = max(1e-6, box[2] - box[0])
+            bh = max(1e-6, box[3] - box[1])
+            sc = min((w - 2 * pad) / bw, (h - 2 * pad) / bh)
+            cx = 0.5 * (box[0] + box[2])
+            cy = 0.5 * (box[1] + box[3])
+
+            def P(x, y):
+                return QtCore.QPointF(w / 2.0 + (x - cx) * sc,
+                                      h / 2.0 - (y - cy) * sc)
+            return P, sc
+
+        def _circle(self, qp, P, sc, cx, cy, d, rgb, style=None, width=1):
+            if d <= 0:
+                return
+            qp.setBrush(QtGui.QColor(0, 0, 0, 0))
+            qp.setPen(self._pen(rgb, width, style))
+            c = P(cx, cy)
+            r = d * sc / 2.0
+            qp.drawEllipse(c, r, r)
+
+        def _poly(self, qp, P, pts, fill, line, closed=True):
+            if not pts:
+                return
+            qpoly = QtGui.QPolygonF([P(p[0], p[1]) for p in pts])
+            qp.setBrush(QtGui.QColor(*fill))
+            qp.setPen(self._pen(line, 1))
+            if closed:
+                qp.drawPolygon(qpoly)
+            else:
+                qp.drawPolyline(qpoly)
+
+        # ---- the views -----------------------------------------------
+        def _draw(self):
+            w = max(60, self.width()); h = max(60, self.height())
+            qp = QtGui.QPainter(self)
+            try:
+                qp.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            except Exception:
+                pass
+            qp.fillRect(0, 0, w, h, QtGui.QColor(42, 44, 48))
+            g = self.ui.geom
+            if g is None:
+                qp.setPen(QtGui.QColor(150, 150, 150))
+                qp.drawText(14, h // 2,
+                            "No geometry yet - press Calculate.")
+                qp.end(); return
+            try:
+                if self.mode == "dim":
+                    self._draw_dims(qp, g, w, h)
+                elif self.mode == "mesh":
+                    self._draw_mesh(qp, g, w, h)
+                else:
+                    self._draw_rack(qp, g, w, h,
+                                    1 if self.mode == "rack1" else 2)
+            finally:
+                qp.end()
+
+        def _box_pair(self, g, pad=1.08):
+            a = g["aw"]
+            r1 = max(g["da1"], g["df1"]) / 2.0
+            if g["internal"]:
+                r2 = max(g["df2"], g["da2"]) / 2.0
+                return (-r1 * pad, -r2 * pad, a + r2 * pad, r2 * pad)
+            r2 = max(g["da2"], g["df2"]) / 2.0
+            return (-r1 * pad, -max(r1, r2) * pad,
+                    a + r2 * pad, max(r1, r2) * pad)
+
+        def _draw_dims(self, qp, g, w, h):
+            """The Dimensions view: both gears as their four circles, the
+            line of centres, the pitch point and the working angle."""
+            P, sc = self._fit(qp, self._box_pair(g), w, h)
+            a = g["aw"]
+            dot = _qt("DotLine", 3)
+            dashdot = _qt("DashDotLine", 4)
+            for (cx, suffix) in ((0.0, "1"), (a, "2")):
+                self._circle(qp, P, sc, cx, 0.0, g["da" + suffix],
+                             (205, 212, 225), None, 2)
+                self._circle(qp, P, sc, cx, 0.0, g["df" + suffix],
+                             PEN_BODY, None, 1)
+                self._circle(qp, P, sc, cx, 0.0, g["d" + suffix],
+                             PEN_PITCH, dashdot, 1)
+                self._circle(qp, P, sc, cx, 0.0, g["db" + suffix],
+                             PEN_BASE, dot, 1)
+            qp.setPen(self._pen((120, 126, 136), 1, dashdot))
+            qp.drawLine(P(-g["da1"] / 2.0 - 6, 0.0), P(a + g["da2"] / 2.0 + 6,
+                                                       0.0))
+            # the pitch point and the line of action through it
+            self._line_of_action(qp, P, sc, g)
+            qp.setPen(QtGui.QColor(225, 230, 240))
+            qp.drawText(int(P(0.0, 0.0).x()) - 14,
+                        int(P(0.0, -g["da1"] / 2.0).y()) + 16,
+                        "z1 = %d" % g["z1"])
+            qp.drawText(int(P(a, 0.0).x()) - 14,
+                        int(P(a, -g["da2"] / 2.0).y()) + 16,
+                        "z2 = %d" % g["z2"])
+            qp.drawText(12, 18, "a = %.4f mm    atw = %.4f deg    "
+                                "ea = %.4f" % (a, math.degrees(g["alpha_wt"]),
+                                               g["eps_alpha"]))
+            if self.ui.model.get("show_wires"):
+                for (i, cx) in ((1, 0.0), (2, a)):
+                    ow = G.over_wires(g, i, self.ui.model.get("pin%d" % i)
+                                      or None)
+                    if not ow:
+                        continue
+                    qp.setPen(self._pen((240, 190, 90), 1))
+                    r = ow["chord"] / 2.0
+                    qp.drawLine(P(cx - r, 0.0), P(cx + r, 0.0))
+                    qp.drawText(int(P(cx, 0.0).x()) - 30,
+                                int(P(cx, 0.0).y()) - 6,
+                                "M = %.4f" % ow["M"])
+
+        def _line_of_action(self, qp, P, sc, g):
+            """The common tangent to the two base circles through the pitch
+            point, with the path of contact drawn heavier on it."""
+            awt = g["alpha_wt"]
+            if awt <= 0:
+                return
+            px = g["dw1"] / 2.0
+            ux, uy = math.sin(awt), math.cos(awt)
+            t1 = -(px * ux)                     # foot from gear 1's centre
+            t2 = (g["aw"] - px) * ux            # ...and from gear 2's
+            if g["internal"]:
+                t2 = -t2
+            qp.setPen(self._pen(PEN_ACTION, 1))
+            qp.drawLine(P(px + t1 * ux, t1 * uy),
+                        P(px + t2 * ux, t2 * uy))
+            # the active part: half the path either side of the pitch point
+            half = g["path"] / 2.0
+            qp.setPen(self._pen(PEN_ACTION, 3))
+            qp.drawLine(P(px - half * ux, -half * uy),
+                        P(px + half * ux, half * uy))
+            qp.setBrush(QtGui.QColor(*PEN_PITCH))
+            qp.setPen(self._pen(PEN_PITCH, 1))
+            qp.drawEllipse(P(px, 0.0), 3.0, 3.0)
+
+        def _tooth_points(self, g, which):
+            """One gear's whole outline, cached - rebuilding 36 involute
+            teeth on every animation frame would make the preview crawl."""
+            key = (which, round(g["mn"], 9), g["z%d" % which],
+                   round(g["x%d" % which], 9), round(g["alpha_t"], 12),
+                   round(g["k"], 9), round(g["beta"], 9))
+            cache = self.ui._prof_cache
+            if key in cache:
+                return cache[key]
+            prof, _inf = _gear_profile(
+                g["mt"], g["z%d" % which], g["alpha_t"],
+                g["x%d" % which], ha=self.ui.model.get("ha", 1.0),
+                c=self.ui.model.get("c", 0.25),
+                rf=self.ui.model.get("rf", 0.38), nseg=14, kk=g["k"])
+            cache[key] = prof or []
+            if len(cache) > 8:
+                cache.pop(next(iter(cache)))
+            return cache[key]
+
+        def _draw_mesh(self, qp, g, w, h):
+            """The real teeth, in mesh, turned by the animation angle."""
+            box = self._box_pair(g)
+            if not self.zoom_all:
+                # look at the mesh itself: a window around the pitch point
+                px = g["dw1"] / 2.0
+                s = max(6.0 * g["mn"], g["path"] * 0.8)
+                box = (px - s, -s * 0.75, px + s, s * 0.75)
+            P, sc = self._fit(qp, box, w, h)
+            a = g["aw"]
+            dot = _qt("DotLine", 3)
+            dashdot = _qt("DashDotLine", 4)
+            phi1 = self.phi
+            # gear 2 turns the other way for an external pair, the same way
+            # for an internal one, and by the ratio either way
+            phi2 = (phi1 / g["u"]) if g["internal"] else (-phi1 / g["u"])
+            ph2 = math.pi - math.pi / float(g["z2"])
+            for (which, cx, rot) in ((1, 0.0, phi1), (2, a, ph2 + phi2)):
+                pts = self._tooth_points(g, which)
+                if not pts:
+                    continue
+                out = [(cx + p[0] * math.cos(rot) - p[1] * math.sin(rot),
+                        p[0] * math.sin(rot) + p[1] * math.cos(rot))
+                       for p in pts]
+                self._poly(qp, P, out, PEN_FILL if which == 1 else PEN_FILL2,
+                           PEN_BODY)
+                self._circle(qp, P, sc, cx, 0.0, g["db%d" % which],
+                             PEN_BASE, dot, 1)
+                self._circle(qp, P, sc, cx, 0.0, g["d%d" % which],
+                             PEN_PITCH, dashdot, 1)
+            self._line_of_action(qp, P, sc, g)
+            qp.setPen(QtGui.QColor(225, 230, 240))
+            qp.drawText(12, 18, "turned %.2f deg of gear 1   (%s)"
+                        % (math.degrees(phi1),
+                           "whole set" if self.zoom_all else "the mesh"))
+
+        def _draw_rack(self, qp, g, w, h, which):
+            """One gear against the rack that generates it - the clearest
+            picture there is of where an involute comes from."""
+            z = g["z%d" % which]
+            x = g["x%d" % which]
+            r = g["d%d" % which] / 2.0
+            ra = g["da%d" % which] / 2.0
+            phi = self.phi if which == 1 else self.phi / g["u"]
+            travel = -r * phi
+            pts, pl = _rack_outline(g["mt"], z, g["alpha_t"], x, g["mn"],
+                                    ha=self.ui.model.get("ha", 1.0),
+                                    c=self.ui.model.get("c", 0.25),
+                                    teeth=9, travel=travel)
+            span = 4.5 * math.pi * g["mt"]
+            if self.zoom_all:
+                box = (-max(ra, span) * 1.05, -ra * 1.1,
+                       max(ra, span) * 1.05, pl + 2.0 * g["mn"])
+            else:
+                box = (-span * 0.45, pl - 4.0 * g["mn"],
+                       span * 0.45, pl + 2.0 * g["mn"])
+            P, sc = self._fit(qp, box, w, h)
+            dot = _qt("DotLine", 3)
+            dashdot = _qt("DashDotLine", 4)
+            prof = self._tooth_points(g, which)
+            if prof:
+                out = [(p[0] * math.cos(phi) - p[1] * math.sin(phi),
+                        p[0] * math.sin(phi) + p[1] * math.cos(phi))
+                       for p in prof]
+                self._poly(qp, P, out, PEN_FILL, PEN_BODY)
+            self._circle(qp, P, sc, 0.0, 0.0, g["db%d" % which], PEN_BASE,
+                         dot, 1)
+            self._circle(qp, P, sc, 0.0, 0.0, g["d%d" % which], PEN_PITCH,
+                         dashdot, 1)
+            self._poly(qp, P, pts, PEN_FILL2, PEN_BODY, closed=False)
+            qp.setPen(self._pen(PEN_PITCH, 1, dashdot))
+            qp.drawLine(P(box[0], pl), P(box[2], pl))
+            qp.setPen(QtGui.QColor(225, 230, 240))
+            qp.drawText(12, 18, "gear %d, z = %d, x = %+.4f; the rack has "
+                                "rolled %.3f mm" % (which, z, x, travel))
+
+    def _dsp(lo, hi, val, dec=4, step=0.1):
+        s = QW.QDoubleSpinBox()
+        s.setDecimals(dec); s.setRange(lo, hi)
+        s.setSingleStep(step); s.setValue(val)
+        return s
+
+    def _isp(lo, hi, val):
+        s = QW.QSpinBox()
+        s.setRange(lo, hi); s.setValue(val)
+        return s
+
+    def _radios(box, names, current, on_change):
+        """A column of radio buttons in a group box, returned as a dict so
+        the caller reads them by name rather than by index."""
+        v = QW.QVBoxLayout(box)
+        out = {}
+        for n in names:
+            b = QW.QRadioButton(n)
+            b.setChecked(n == current)
+            b.toggled.connect(on_change)
+            v.addWidget(b)
+            out[n] = b
+        return out
+
+    class _GUi(object):
+        """The panel. The model is a plain dict throughout, so every control
+        edits data the geometry and the strength check read directly and
+        nothing has to be scraped back out of a widget."""
+
+        def __init__(self, on_done):
+            self.on_done = on_done
+            self.model = G.new_model()
+            self.geom = None
+            self.chk = None
+            self.msgs = []
+            self.made = []
+            self._prof_cache = {}
+            self.canvases = []
+            self._loading = True
+            self.root = self._build()
+            self._loading = False
+            # the material rows are built empty and filled from the library
+            # here: without this a freshly opened panel shows four zeros in
+            # a locked row while calculating with the library's values,
+            # which is worse than showing nothing
+            self._material_changed()
+            self.calculate()
+
+        # ================= construction ==============================
+        def _build(self):
+            root = QW.QWidget()
+            lay = QW.QVBoxLayout(root)
+            self.tabs = QW.QTabWidget()
+            self.tabs.addTab(self._design_tab(), "Design")
+            self.tabs.addTab(self._calc_tab(), "Calculation")
+            split = QW.QHBoxLayout()
+            split.addWidget(self.tabs, 1)
+            self.results = self._results_pane()
+            split.addWidget(self.results)
+            lay.addLayout(split)
+
+            self.messages = self._messages_pane()
+            lay.addWidget(self.messages)
+
+            row = QW.QHBoxLayout()
+            self.btn_chev = QW.QPushButton(">>")
+            self.btn_chev.setToolTip("Show or hide the Results pane")
+            self.btn_chev.setMaximumWidth(34)
+            self.btn_chev.clicked.connect(self._toggle_results)
+            row.addWidget(self.btn_chev)
+            self.btn_msg = QW.QPushButton("v")
+            self.btn_msg.setToolTip("Show or hide the Summary of Messages")
+            self.btn_msg.setMaximumWidth(34)
+            self.btn_msg.clicked.connect(self._toggle_messages)
+            row.addWidget(self.btn_msg)
+            b = QW.QPushButton("Calculate")
+            b.setToolTip("Size the pair from the design guide, run the "
+                         "strength check and fill the Results pane")
+            b.clicked.connect(self.calculate)
+            row.addWidget(b)
+            row.addStretch(1)
+            ok = QW.QPushButton("OK")
+            ok.setToolTip("Build the gears and write the calculation to the "
+                          "document")
+            ok.clicked.connect(self._ok)
+            row.addWidget(ok)
+            ca = QW.QPushButton("Cancel")
+            ca.clicked.connect(self._cancel)
+            row.addWidget(ca)
+            lay.addLayout(row)
+            self.results.setVisible(False)
+            self.messages.setVisible(False)
+            return root
+
+        # ---- Design tab ---------------------------------------------
+        def _design_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            self.canvas = _GCanvas(self, "dim")
+            self.canvas.setToolTip(
+                "The pair as the numbers describe it. It redraws on every "
+                "Calculate - this is the graphical preview.")
+            self.canvases.append(self.canvas)
+            lay.addWidget(self.canvas)
+
+            com = QW.QGroupBox("Common")
+            cf = QW.QFormLayout(com)
+            self.cb_guide = QW.QComboBox()
+            self.cb_guide.addItems(list(G.DESIGN_GUIDES))
+            self.cb_guide.setCurrentIndex(
+                list(G.DESIGN_GUIDES).index(m["guide"]))
+            self.cb_guide.setToolTip(
+                "Which quantity the generator is to work out. The field it "
+                "calculates is the one that greys out.")
+            self.cb_guide.currentIndexChanged.connect(self._guide_changed)
+            cf.addRow("Design Guide", self.cb_guide)
+
+            rr = QW.QHBoxLayout()
+            self.sp_ratio = _dsp(0.01, 1000.0, m["ratio"], 4, 0.1)
+            self.sp_ratio.setToolTip("The ratio of the two tooth counts.")
+            self.sp_ratio.valueChanged.connect(self._edit)
+            rr.addWidget(self.sp_ratio)
+            self.chk_internal = QW.QCheckBox("Internal")
+            self.chk_internal.setToolTip(
+                "Run the pinion inside the wheel. The gear with more teeth "
+                "becomes the internal one.")
+            self.chk_internal.toggled.connect(self._edit)
+            rr.addWidget(self.chk_internal)
+            cf.addRow("Desired Gear Ratio", _wrap(rr))
+
+            self.sp_mn = _dsp(0.01, 500.0, m["mn"], 4, 0.25)
+            self.sp_mn.setToolTip("Normal module: the reference diameter per "
+                                  "tooth, measured in the normal plane.")
+            self.sp_mn.valueChanged.connect(self._edit)
+            self.row_mn = self.sp_mn
+            cf.addRow("Module", self.sp_mn)
+            self.sp_dp = _dsp(0.01, 500.0, m["dp"], 4, 0.5)
+            self.sp_dp.setToolTip("Diametral pitch: teeth per inch of "
+                                  "reference diameter. The inch counterpart "
+                                  "of the module.")
+            self.sp_dp.valueChanged.connect(self._edit)
+            cf.addRow("Diametral Pitch", self.sp_dp)
+
+            self.sp_aw = _dsp(0.01, 1e5, m["aw"], 4, 1.0)
+            self.sp_aw.setToolTip("Shortest distance between the two axes.")
+            self.sp_aw.valueChanged.connect(self._edit)
+            cf.addRow("Center Distance", self.sp_aw)
+
+            self.sp_alpha = _dsp(5.0, 45.0, m["alpha_n"], 3, 0.5)
+            self.sp_alpha.setToolTip("Normal pressure angle. 20 degrees is "
+                                     "the standard tooth.")
+            self.sp_alpha.valueChanged.connect(self._edit)
+            cf.addRow("Pressure Angle", self.sp_alpha)
+
+            hr = QW.QHBoxLayout()
+            self.sp_beta = _dsp(0.0, 55.0, m["beta"], 4, 1.0)
+            self.sp_beta.setToolTip("Helix angle at the reference cylinder. "
+                                    "Positive only - use Flip for the hand.")
+            self.sp_beta.valueChanged.connect(self._edit)
+            hr.addWidget(self.sp_beta)
+            self.btn_flip_beta = QW.QPushButton("Flip")
+            self.btn_flip_beta.setToolTip("Switch the helix hand")
+            self.btn_flip_beta.setMaximumWidth(50)
+            self.btn_flip_beta.clicked.connect(self._flip_helix)
+            hr.addWidget(self.btn_flip_beta)
+            self.lbl_hand = QW.QLabel("right")
+            hr.addWidget(self.lbl_hand)
+            cf.addRow("Helix Angle", _wrap(hr))
+
+            self.cb_corr = QW.QComboBox()
+            self.cb_corr.addItems(list(G.CORRECTION_METHODS))
+            self.cb_corr.setCurrentIndex(
+                list(G.CORRECTION_METHODS).index(m["corr_method"]))
+            self.cb_corr.setToolTip(
+                "How the total correction is split between the two gears. "
+                "Balanced specific slips equalises the sliding at the two "
+                "ends of the path of contact.")
+            self.cb_corr.currentIndexChanged.connect(self._edit)
+            cf.addRow("Unit Correction Distribution", self.cb_corr)
+
+            self.sp_xs = _dsp(-10.0, 10.0, m["x_sum"], 5, 0.05)
+            self.sp_xs.setToolTip("Sum of the two unit corrections.")
+            self.sp_xs.valueChanged.connect(self._edit)
+            cf.addRow("Total Unit Correction", self.sp_xs)
+
+            xr = QW.QHBoxLayout()
+            self.sp_x1 = _dsp(-10.0, 10.0, m["x1"], 5, 0.05)
+            self.sp_x1.valueChanged.connect(self._edit)
+            self.sp_x2 = _dsp(-10.0, 10.0, m["x2"], 5, 0.05)
+            self.sp_x2.valueChanged.connect(self._edit)
+            xr.addWidget(QW.QLabel("x1")); xr.addWidget(self.sp_x1)
+            xr.addWidget(QW.QLabel("x2")); xr.addWidget(self.sp_x2)
+            cf.addRow("Unit Correction", _wrap(xr))
+
+            pv = QW.QHBoxLayout()
+            self.btn_preview = QW.QPushButton("Preview...")
+            self.btn_preview.setToolTip(
+                "Open the Preview dialog: the dimensions, the real teeth in "
+                "mesh, and each gear against the rack that generates it.")
+            self.btn_preview.clicked.connect(self._open_preview)
+            pv.addWidget(self.btn_preview)
+            self.btn_kin = QW.QPushButton("Kinematic Diagram...")
+            self.btn_kin.clicked.connect(self._open_kinematic)
+            pv.addWidget(self.btn_kin)
+            self.btn_exp = QW.QPushButton("Export Tooth Shape...")
+            self.btn_exp.clicked.connect(self._open_export)
+            pv.addWidget(self.btn_exp)
+            pv.addStretch(1)
+            cf.addRow("", _wrap(pv))
+            lay.addWidget(com)
+
+            gr = QW.QHBoxLayout()
+            self.gear_boxes = []
+            for i in (1, 2):
+                box = QW.QGroupBox("Gear %d" % i)
+                gf = QW.QFormLayout(box)
+                cb = QW.QComboBox()
+                cb.addItems(list(G.MODEL_KINDS))
+                cb.setCurrentIndex(list(G.MODEL_KINDS).index(
+                    m["kind%d" % i]))
+                cb.setToolTip("Component builds a solid of its own, Feature "
+                              "cuts the teeth into a body you already have, "
+                              "No Model inserts only the calculation.")
+                cb.currentIndexChanged.connect(self._edit)
+                gf.addRow("Type", cb)
+                bf = QW.QPushButton("Cylindrical Face")
+                bf.setToolTip("Pick the cylinder the gear is to sit on")
+                bf.clicked.connect(lambda _c=False, k=i: self._pick(k, "face"))
+                gf.addRow("", bf)
+                sp = QW.QHBoxLayout()
+                bp = QW.QPushButton("Start plane")
+                bp.setToolTip("Pick the planar face or work plane the gear "
+                              "starts from")
+                bp.clicked.connect(lambda _c=False, k=i: self._pick(k, "plane"))
+                sp.addWidget(bp)
+                cf2 = QW.QCheckBox("Flip")
+                cf2.setToolTip("Turn the gear round on its start plane")
+                cf2.toggled.connect(self._edit)
+                sp.addWidget(cf2)
+                gf.addRow("", _wrap(sp))
+                lz = QW.QLabel("")
+                gf.addRow("Selected", lz)
+                sz = _isp(4, 2000, m["z%d" % i])
+                sz.setToolTip("Number of teeth")
+                sz.valueChanged.connect(self._edit)
+                gf.addRow("Number of Teeth", sz)
+                sb = _dsp(0.1, 1e4, m["b%d" % i], 3, 1.0)
+                sb.setToolTip("Facewidth: the axial width of the blank")
+                sb.valueChanged.connect(self._edit)
+                gf.addRow("Facewidth", sb)
+                self.gear_boxes.append(
+                    {"box": box, "kind": cb, "face": bf, "plane": bp,
+                     "flip": cf2, "sel": lz, "z": sz, "b": sb})
+                gr.addWidget(box)
+            lay.addLayout(gr)
+
+            self.more_d = self._design_more()
+            lay.addWidget(self.more_d)
+            row = QW.QHBoxLayout()
+            self.btn_more_d = QW.QPushButton("More >>")
+            self.btn_more_d.setToolTip("Show the rest of the Design options")
+            self.btn_more_d.clicked.connect(self._toggle_more_d)
+            row.addStretch(1); row.addWidget(self.btn_more_d)
+            lay.addLayout(row)
+            self.more_d.setVisible(False)
+            lay.addStretch(1)
+            return page
+
+        def _design_more(self):
+            box = QW.QGroupBox("More Options")
+            h = QW.QHBoxLayout(box)
+            m = self.model
+            b1 = QW.QGroupBox("Input Type")
+            self.rb_input = _radios(b1, list(G.INPUT_TYPES), m["input_type"],
+                                    self._edit)
+            h.addWidget(b1)
+            b2 = QW.QGroupBox("Size Type")
+            self.rb_size = _radios(b2, list(G.SIZE_TYPES), m["size_type"],
+                                   self._edit)
+            h.addWidget(b2)
+            b3 = QW.QGroupBox("Reaching Center Distance")
+            self.rb_reach = _radios(b3, list(G.REACH_METHODS), m["reach"],
+                                    self._edit)
+            h.addWidget(b3)
+            b4 = QW.QGroupBox("Unit Tooth Sizes")
+            f = QW.QFormLayout(b4)
+            self.sp_ha = _dsp(0.1, 3.0, m["ha"], 4, 0.05)
+            self.sp_ha.valueChanged.connect(self._edit)
+            self.sp_ha.setToolTip("Addendum, in modules")
+            f.addRow("Unit Addendum", self.sp_ha)
+            self.sp_c = _dsp(0.0, 1.0, m["c"], 4, 0.05)
+            self.sp_c.valueChanged.connect(self._edit)
+            self.sp_c.setToolTip("Bottom clearance, in modules")
+            f.addRow("Unit Clearance", self.sp_c)
+            self.sp_rf = _dsp(0.0, 1.0, m["rf"], 4, 0.02)
+            self.sp_rf.valueChanged.connect(self._edit)
+            self.sp_rf.setToolTip("Root fillet radius, in modules")
+            f.addRow("Unit Root Fillet", self.sp_rf)
+            self.chk_g2sz = QW.QCheckBox("Gear 2")
+            self.chk_g2sz.setToolTip("Give gear 2 its own tooth sizes")
+            self.chk_g2sz.toggled.connect(self._edit)
+            f.addRow("", self.chk_g2sz)
+            self.sp_ha2 = _dsp(0.1, 3.0, m["ha2"], 4, 0.05)
+            self.sp_ha2.valueChanged.connect(self._edit)
+            f.addRow("Unit Addendum, gear 2", self.sp_ha2)
+            self.sp_c2 = _dsp(0.0, 1.0, m["c2"], 4, 0.05)
+            self.sp_c2.valueChanged.connect(self._edit)
+            f.addRow("Unit Clearance, gear 2", self.sp_c2)
+            self.sp_rf2 = _dsp(0.0, 1.0, m["rf2"], 4, 0.02)
+            self.sp_rf2.valueChanged.connect(self._edit)
+            f.addRow("Unit Root Fillet, gear 2", self.sp_rf2)
+            h.addWidget(b4)
+            self.chk_snap = QW.QCheckBox("Snap to a standard module")
+            self.chk_snap.setChecked(bool(m["snap_module"]))
+            self.chk_snap.setToolTip(
+                "Round a calculated module to the nearest ISO 54 preferred "
+                "size. A module nobody stocks is not a design.")
+            self.chk_snap.toggled.connect(self._edit)
+            h.addWidget(self.chk_snap)
+            return box
+
+        # ---- Calculation tab ----------------------------------------
+        def _calc_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            top = QW.QHBoxLayout()
+            self.cb_method = QW.QComboBox()
+            self.cb_method.addItems(list(G.STRENGTH_METHODS))
+            self.cb_method.setCurrentIndex(
+                list(G.STRENGTH_METHODS).index(m["method"]))
+            self.cb_method.setToolTip(
+                "Which strength method to run. The Factors dialog changes "
+                "with it, because the factors are not the same set.")
+            self.cb_method.currentIndexChanged.connect(self._edit)
+            top.addWidget(QW.QLabel("Method of Strength Calculation"))
+            top.addWidget(self.cb_method, 1)
+            lay.addLayout(top)
+
+            ld = QW.QGroupBox("Loads")
+            lf = QW.QFormLayout(ld)
+            self.sp_power = _dsp(0.0, 1e6, m["power"], 4, 0.5)
+            self.sp_power.valueChanged.connect(self._edit)
+            self.sp_power.setToolTip("Power through the mesh, kW")
+            lf.addRow("Power", self.sp_power)
+            self.sp_speed = _dsp(0.0, 1e6, m["speed"], 3, 10.0)
+            self.sp_speed.valueChanged.connect(self._edit)
+            self.sp_speed.setToolTip("Speed of gear 1, rev/min")
+            lf.addRow("Speed", self.sp_speed)
+            self.sp_torque = _dsp(0.0, 1e9, m["torque"], 4, 1.0)
+            self.sp_torque.valueChanged.connect(self._edit)
+            self.sp_torque.setToolTip("Torque on gear 1, N.m")
+            lf.addRow("Torque", self.sp_torque)
+            self.sp_eff = _dsp(0.01, 1.0, m["efficiency"], 4, 0.01)
+            self.sp_eff.valueChanged.connect(self._edit)
+            self.sp_eff.setToolTip("Gearing efficiency - the share of the "
+                                   "power that reaches gear 2")
+            lf.addRow("Efficiency", self.sp_eff)
+            lay.addWidget(ld)
+
+            mv = QW.QGroupBox("Material Values")
+            mh = QW.QHBoxLayout(mv)
+            self.mat_rows = []
+            for i in (1, 2):
+                col = QW.QGroupBox("Gear %d" % i)
+                cf = QW.QFormLayout(col)
+                cb = QW.QComboBox()
+                cb.addItems(sorted(G.GEAR_MATERIALS.keys()))
+                try:
+                    cb.setCurrentIndex(sorted(G.GEAR_MATERIALS.keys()).index(
+                        m["mat%d" % i]))
+                except Exception:
+                    pass
+                cb.currentIndexChanged.connect(self._material_changed)
+                cf.addRow("Material", cb)
+                lock = QW.QCheckBox("From the material database")
+                lock.setChecked(bool(m["mat%d_locked" % i]))
+                lock.setToolTip(G.MATERIAL_WARNING)
+                lock.toggled.connect(self._material_changed)
+                cf.addRow("", lock)
+                sF = _dsp(0.0, 1e5, 0.0, 2, 10.0)
+                sF.valueChanged.connect(self._edit)
+                cf.addRow("Allowable Bending Stress", sF)
+                sH = _dsp(0.0, 1e5, 0.0, 2, 10.0)
+                sH.valueChanged.connect(self._edit)
+                cf.addRow("Allowable Contact Stress", sH)
+                sE = _dsp(1.0, 1e7, 0.0, 1, 1000.0)
+                sE.valueChanged.connect(self._edit)
+                cf.addRow("Modulus of Elasticity", sE)
+                sn = _dsp(0.0, 0.5, 0.0, 4, 0.01)
+                sn.valueChanged.connect(self._edit)
+                cf.addRow("Poisson's Ratio", sn)
+                bh = QW.QPushButton("Heat Treatment...")
+                bh.clicked.connect(lambda _c=False, k=i: self._open_heat(k))
+                cf.addRow("", bh)
+                lh = QW.QLabel(m["heat%d" % i])
+                cf.addRow("Treatment", lh)
+                self.mat_rows.append({"mat": cb, "lock": lock, "sF": sF,
+                                      "sH": sH, "E": sE, "nu": sn,
+                                      "heat": lh, "btn": bh})
+                mh.addWidget(col)
+            lay.addWidget(mv)
+
+            inp = QW.QGroupBox("Inputs")
+            if_ = QW.QFormLayout(inp)
+            lr = QW.QHBoxLayout()
+            self.sp_life = _dsp(1.0, 1e9, m["life"], 1, 1000.0)
+            self.sp_life.valueChanged.connect(self._edit)
+            self.sp_life.setToolTip("Required life, hours")
+            lr.addWidget(self.sp_life)
+            self.cb_life = QW.QComboBox()
+            self.cb_life.addItems(["(choose)"] +
+                                  ["%s - %g h" % (n, v)
+                                   for (n, v) in G.LIFE_PRESETS])
+            self.cb_life.setToolTip("Pick a typical life for the kind of "
+                                    "machine this drives")
+            self.cb_life.currentIndexChanged.connect(self._life_preset)
+            lr.addWidget(self.cb_life, 1)
+            if_.addRow("Required Life", _wrap(lr))
+
+            ar = QW.QHBoxLayout()
+            self.cb_accstd = QW.QComboBox()
+            self.cb_accstd.addItems(list(G.ACCURACY_STANDARDS))
+            self.cb_accstd.currentIndexChanged.connect(self._edit)
+            ar.addWidget(self.cb_accstd, 1)
+            self.lbl_grade = QW.QLabel("grade %d" % m["quality"])
+            ar.addWidget(self.lbl_grade)
+            self.btn_acc = QW.QPushButton("Accuracy...")
+            self.btn_acc.clicked.connect(self._open_accuracy)
+            ar.addWidget(self.btn_acc)
+            if_.addRow("Standard", _wrap(ar))
+
+            fr = QW.QHBoxLayout()
+            self.btn_factors = QW.QPushButton("Factors...")
+            self.btn_factors.setToolTip(
+                "Set the strength factors. Every one left at 1.0 is named "
+                "in the Summary of Messages, because a silent 1.0 is not a "
+                "calculation.")
+            self.btn_factors.clicked.connect(self._open_factors)
+            fr.addWidget(self.btn_factors)
+            self.btn_sizef = QW.QPushButton("Size Factor...")
+            self.btn_sizef.clicked.connect(self._open_sizefactor)
+            fr.addWidget(self.btn_sizef)
+            self.btn_notch = QW.QPushButton("Grinding Notches...")
+            self.btn_notch.clicked.connect(self._open_notch)
+            fr.addWidget(self.btn_notch)
+            fr.addStretch(1)
+            if_.addRow("", _wrap(fr))
+            lay.addWidget(inp)
+
+            self.more_c = self._calc_more()
+            lay.addWidget(self.more_c)
+            row = QW.QHBoxLayout()
+            self.btn_more_c = QW.QPushButton("More >>")
+            self.btn_more_c.clicked.connect(self._toggle_more_c)
+            row.addStretch(1); row.addWidget(self.btn_more_c)
+            lay.addLayout(row)
+            self.more_c.setVisible(False)
+            lay.addStretch(1)
+            return page
+
+        def _calc_more(self):
+            box = QW.QGroupBox("More Options")
+            h = QW.QHBoxLayout(box)
+            m = self.model
+            b1 = QW.QGroupBox("Type of Load Calculation")
+            self.rb_load = _radios(b1, list(G.LOAD_TYPES), m["load_type"],
+                                   self._edit)
+            h.addWidget(b1)
+            b2 = QW.QGroupBox("Type of Strength Calculation")
+            self.rb_strength = _radios(b2, list(G.STRENGTH_TYPES),
+                                       m["strength_type"], self._edit)
+            h.addWidget(b2)
+            b3 = QW.QGroupBox("Limit Values")
+            f = QW.QFormLayout(b3)
+            self.sp_shmin = _dsp(0.1, 10.0, m["SHmin"], 3, 0.05)
+            self.sp_shmin.valueChanged.connect(self._edit)
+            self.sp_shmin.setToolTip("Minimal factor of safety in contact")
+            f.addRow("Minimal Factor of Safety, contact", self.sp_shmin)
+            self.sp_sfmin = _dsp(0.1, 10.0, m["SFmin"], 3, 0.05)
+            self.sp_sfmin.valueChanged.connect(self._edit)
+            self.sp_sfmin.setToolTip("Minimal factor of safety in bending")
+            f.addRow("Minimal Factor of Safety, bending", self.sp_sfmin)
+            h.addWidget(b3)
+            return box
+
+        # ---- the two panes -------------------------------------------
+        def _results_pane(self):
+            box = QW.QGroupBox("Results")
+            v = QW.QVBoxLayout(box)
+            self.res_tree = QW.QTreeWidget()
+            self.res_tree.setColumnCount(3)
+            self.res_tree.setHeaderLabels(["Quantity", "Value", "Unit"])
+            v.addWidget(self.res_tree)
+            try:
+                box.setMinimumWidth(330)
+            except Exception:
+                pass
+            return box
+
+        def _messages_pane(self):
+            box = QW.QGroupBox("Summary of Messages")
+            v = QW.QVBoxLayout(box)
+            self.msg_list = QW.QListWidget()
+            v.addWidget(self.msg_list)
+            try:
+                box.setMaximumHeight(170)
+            except Exception:
+                pass
+            return box
+
+        def _toggle_results(self):
+            on = not self.results.isVisible()
+            self.results.setVisible(on)
+            self.btn_chev.setText("<<" if on else ">>")
+
+        def _toggle_messages(self):
+            on = not self.messages.isVisible()
+            self.messages.setVisible(on)
+            self.btn_msg.setText("^" if on else "v")
+
+        def _toggle_more_d(self):
+            on = not self.more_d.isVisible()
+            self.more_d.setVisible(on)
+            self.btn_more_d.setText("More <<" if on else "More >>")
+
+        def _toggle_more_c(self):
+            on = not self.more_c.isVisible()
+            self.more_c.setVisible(on)
+            self.btn_more_c.setText("More <<" if on else "More >>")
+
+        # ================= model <-> widgets =========================
+        def _scrape(self):
+            """Every control into the model. One direction, one place."""
+            m = self.model
+            m["guide"] = self.cb_guide.currentText()
+            m["ratio"] = float(self.sp_ratio.value())
+            m["internal"] = bool(self.chk_internal.isChecked())
+            m["mn"] = float(self.sp_mn.value())
+            m["dp"] = float(self.sp_dp.value())
+            m["aw"] = float(self.sp_aw.value())
+            m["alpha_n"] = float(self.sp_alpha.value())
+            m["beta"] = float(self.sp_beta.value())
+            m["corr_method"] = self.cb_corr.currentText()
+            m["x_sum"] = float(self.sp_xs.value())
+            m["x1"] = float(self.sp_x1.value())
+            m["x2"] = float(self.sp_x2.value())
+            for (d, k) in ((self.rb_input, "input_type"),
+                           (self.rb_size, "size_type"),
+                           (self.rb_reach, "reach"),
+                           (self.rb_load, "load_type"),
+                           (self.rb_strength, "strength_type")):
+                for (name, btn) in d.items():
+                    if btn.isChecked():
+                        m[k] = name
+                        break
+            m["snap_module"] = bool(self.chk_snap.isChecked())
+            m["ha"] = float(self.sp_ha.value())
+            m["c"] = float(self.sp_c.value())
+            m["rf"] = float(self.sp_rf.value())
+            m["gear2_sizes"] = bool(self.chk_g2sz.isChecked())
+            m["ha2"] = float(self.sp_ha2.value())
+            m["c2"] = float(self.sp_c2.value())
+            m["rf2"] = float(self.sp_rf2.value())
+            for (i, gb) in enumerate(self.gear_boxes, start=1):
+                m["kind%d" % i] = gb["kind"].currentText()
+                m["z%d" % i] = int(gb["z"].value())
+                m["b%d" % i] = float(gb["b"].value())
+                m["flip%d" % i] = bool(gb["flip"].isChecked())
+            m["method"] = self.cb_method.currentText()
+            m["power"] = float(self.sp_power.value())
+            m["speed"] = float(self.sp_speed.value())
+            m["torque"] = float(self.sp_torque.value())
+            m["efficiency"] = float(self.sp_eff.value())
+            for (i, mr) in enumerate(self.mat_rows, start=1):
+                m["mat%d" % i] = mr["mat"].currentText()
+                m["mat%d_locked" % i] = bool(mr["lock"].isChecked())
+                m["sFlim%d" % i] = float(mr["sF"].value())
+                m["sHlim%d" % i] = float(mr["sH"].value())
+                m["E%d" % i] = float(mr["E"].value())
+                m["nu%d" % i] = float(mr["nu"].value())
+            m["life"] = float(self.sp_life.value())
+            m["acc_standard"] = self.cb_accstd.currentText()
+            m["SHmin"] = float(self.sp_shmin.value())
+            m["SFmin"] = float(self.sp_sfmin.value())
+            m["factors"]["SHmin"] = m["SHmin"]
+            m["factors"]["SFmin"] = m["SFmin"]
+
+        def _edit(self, *_a):
+            if self._loading:
+                return
+            self._scrape()
+            self.refresh()
+
+        def _guide_changed(self, *_a):
+            self._edit()
+
+        def _flip_helix(self):
+            self.model["beta_left"] = not self.model.get("beta_left")
+            self.refresh()
+
+        def _life_preset(self, *_a):
+            if self._loading:
+                return
+            i = self.cb_life.currentIndex() - 1
+            if 0 <= i < len(G.LIFE_PRESETS):
+                self.model["life"] = G.LIFE_PRESETS[i][1]
+                self._loading = True
+                self.sp_life.setValue(self.model["life"])
+                self._loading = False
+            self.refresh()
+
+        def _material_changed(self, *_a):
+            """A locked row takes the library values; an unlocked one keeps
+            whatever the user typed. Switching material while unlocked would
+            silently overwrite their numbers, so it does not."""
+            if self._loading:
+                return
+            self._scrape()
+            self._loading = True
+            for (i, mr) in enumerate(self.mat_rows, start=1):
+                lk = bool(mr["lock"].isChecked())
+                if lk:
+                    d = G.material(mr["mat"].currentText())
+                    mr["sF"].setValue(d["sigma_Flim"])
+                    mr["sH"].setValue(d["sigma_Hlim"])
+                    mr["E"].setValue(d["E"])
+                    mr["nu"].setValue(d["nu"])
+            self._loading = False
+            self._scrape()
+            self.refresh()
+
+        def _pick(self, which, what):
+            """Take the current 3D selection as the face or plane."""
+            try:
+                sel = FreeCADGui.Selection.getSelectionEx()
+            except Exception:
+                sel = []
+            if not sel or not getattr(sel[0], "SubElementNames", None):
+                err("Select a face in the 3D view first, then press the "
+                    "button again."); return
+            name = "%s.%s" % (sel[0].Object.Name, sel[0].SubElementNames[0])
+            self.model["%s%d" % (what, which)] = name
+            try:
+                shp = sel[0].SubObjects[0]
+                if what == "face" and hasattr(shp, "Surface"):
+                    c = shp.Surface.Center
+                    self.model["centre"] = [float(c.x), float(c.y),
+                                            float(c.z)]
+            except Exception:
+                pass
+            self.refresh()
+
+        # ---- enabling rules -----------------------------------------
+        def refresh(self):
+            m = self.model
+            guide = m["guide"]
+            self._loading = True
+            try:
+                self.lbl_hand.setText("left" if m.get("beta_left")
+                                      else "right")
+                size_mod = (m["size_type"] == G.SIZE_MODULE)
+                self.sp_mn.setVisible(size_mod)
+                self.sp_dp.setVisible(not size_mod)
+                mod_solved = guide in (G.GUIDE_MODULE_TEETH, G.GUIDE_MODULE)
+                self.sp_mn.setEnabled(size_mod and not mod_solved)
+                self.sp_dp.setEnabled((not size_mod) and not mod_solved)
+                self.sp_aw.setEnabled(guide != G.GUIDE_CENTRE)
+                corr = m["corr_method"]
+                self.sp_xs.setEnabled(guide != G.GUIDE_CORRECTION
+                                      and corr != G.CORR_NONE)
+                self.sp_x1.setEnabled(corr == G.CORR_USER)
+                self.sp_x2.setEnabled(False)
+                teeth_solved = guide in (G.GUIDE_MODULE_TEETH, G.GUIDE_TEETH)
+                by_ratio = (m["input_type"] == G.INPUT_RATIO)
+                self.sp_ratio.setEnabled(by_ratio)
+                self.gear_boxes[0]["z"].setEnabled(not teeth_solved)
+                self.gear_boxes[1]["z"].setEnabled(
+                    (not teeth_solved) and not by_ratio)
+                for b in self.rb_reach.values():
+                    b.setEnabled(guide == G.GUIDE_MODULE_TEETH)
+                self.sp_beta.setEnabled(
+                    not (guide == G.GUIDE_MODULE_TEETH
+                         and m["reach"] == G.REACH_HELIX))
+                on2 = bool(m["gear2_sizes"])
+                for w in (self.sp_ha2, self.sp_c2, self.sp_rf2):
+                    w.setEnabled(on2)
+                for (i, gb) in enumerate(self.gear_boxes, start=1):
+                    live = (m["kind%d" % i] != G.MODEL_NONE)
+                    for k in ("face", "plane", "flip"):
+                        gb[k].setEnabled(live)
+                    gb["sel"].setText(
+                        "%s / %s" % (m["face%d" % i] or "-",
+                                     m["plane%d" % i] or "-"))
+                lt = m["load_type"]
+                self.sp_power.setEnabled(lt != G.LOAD_TSP)
+                self.sp_speed.setEnabled(lt != G.LOAD_PTS)
+                self.sp_torque.setEnabled(lt != G.LOAD_PST)
+                strength_off = (m["method"] == G.METHOD_NONE)
+                for w in (self.btn_factors, self.btn_sizef, self.btn_notch,
+                          self.sp_shmin, self.sp_sfmin):
+                    w.setEnabled(not strength_off)
+                for mr in self.mat_rows:
+                    live = not bool(mr["lock"].isChecked())
+                    for k in ("sF", "sH", "E", "nu"):
+                        mr[k].setEnabled(live)
+                    mr["btn"].setEnabled(not strength_off)
+                for (i, mr) in enumerate(self.mat_rows, start=1):
+                    mr["heat"].setText(m["heat%d" % i])
+                self.lbl_grade.setText("grade %d" % m["quality"])
+            finally:
+                self._loading = False
+
+        # ================= the calculation ===========================
+        def calculate(self):
+            """Size the pair from the design guide, then check it.
+
+            The guide decides which field is an answer rather than an
+            input, so the solved values are written back onto the tab -
+            that is the whole point of a design guide, and a panel that
+            kept showing the old number would be lying about what it
+            calculated."""
+            self._scrape()
+            m = self.model
+            msgs = []
+            self.geom = None
+            self.chk = None
+            mn = m["mn"] if m["size_type"] == G.SIZE_MODULE \
+                else (25.4 / m["dp"] if m["dp"] > 0 else 0.0)
+            if mn <= 0:
+                self._show([], ["The module works out as zero, so there is "
+                                "no gear to calculate."])
+                return
+            try:
+                mn, z1, z2, beta, xs, aw, notes = G.solve_design(
+                    m["guide"], mn, m["z1"], m["z2"], m["aw"], m["ratio"],
+                    m["beta"], m["alpha_n"], m["x_sum"], m["internal"],
+                    m["reach"], m["snap_module"])
+            except Exception as e:
+                self._show([], ["The design guide could not be solved: %s"
+                                % e])
+                return
+            msgs.extend(notes)
+            at = G.transverse_pressure_angle(m["alpha_n"], beta)
+            # A guide that chases a centre distance does it by correcting
+            # the teeth, so asking for Without tapering at the same time is
+            # a contradiction: the correction would be thrown away and the
+            # distance would quietly miss. Keep the user's choice and say
+            # what it costs, rather than overruling them in silence.
+            if m["corr_method"] == G.CORR_NONE and abs(xs) > 1e-9:
+                a0 = G.centre_distance(mn, z1, z2, beta, m["alpha_n"],
+                                       0.0, 0.0, m["internal"])
+                msgs.append(
+                    "The design guide needed a total correction of %+.5f to "
+                    "put the centres %.4f mm apart, but the distribution is "
+                    "set to %s, which leaves both gears uncorrected. The "
+                    "correction has been dropped and the centres come out "
+                    "%.4f mm apart instead, %+.4f mm from the %.4f asked "
+                    "for. Choose another distribution to reach it."
+                    % (xs, aw, G.CORR_NONE, a0, a0 - aw, aw))
+                xs = 0.0
+            if m["corr_method"] == G.CORR_USER:
+                x1, x2 = m["x1"], xs - m["x1"]
+            else:
+                x1, x2 = G.distribute_correction(
+                    m["corr_method"], xs, z1, z2, at, m["x1"], m["internal"])
+            g = G.geometry(mn, z1, z2, beta, m["alpha_n"], x1, x2,
+                           m["ha"], m["c"], m["internal"], m["b1"], m["b2"])
+            if g is None:
+                self._show([], ["No involute pair exists for z = %d/%d at "
+                                "module %g%s." % (z1, z2, mn,
+                                                  " as an internal pair"
+                                                  if m["internal"] else "")])
+                return
+            self.geom = g
+            # write the solved values back where the user can see them
+            m["mn"] = mn
+            m["dp"] = 25.4 / mn if mn > 0 else 0.0
+            m["z1"], m["z2"] = z1, z2
+            m["beta"] = beta
+            m["x_sum"] = x1 + x2 if not m["internal"] else x2 - x1
+            m["x1"], m["x2"] = x1, x2
+            m["aw"] = g["aw"]
+            m["ratio"] = g["u"]
+            self._loading = True
+            try:
+                self.sp_mn.setValue(mn); self.sp_dp.setValue(m["dp"])
+                self.sp_beta.setValue(beta)
+                self.sp_xs.setValue(m["x_sum"])
+                self.sp_x1.setValue(x1); self.sp_x2.setValue(x2)
+                self.sp_aw.setValue(g["aw"])
+                self.sp_ratio.setValue(g["u"])
+                self.gear_boxes[0]["z"].setValue(z1)
+                self.gear_boxes[1]["z"].setValue(z2)
+            finally:
+                self._loading = False
+            msgs.extend(G.geometry_warnings(g))
+
+            P, n, T = G.loads(m["load_type"], m["power"], m["speed"],
+                              m["torque"], m["efficiency"])
+            m["power"], m["speed"], m["torque"] = P, n, T
+            self._loading = True
+            try:
+                self.sp_power.setValue(P); self.sp_speed.setValue(n)
+                self.sp_torque.setValue(T)
+            finally:
+                self._loading = False
+
+            if m["method"] != G.METHOD_NONE:
+                mat1, mat2 = G.model_materials(m)
+                try:
+                    self.chk = G.strength(g, T, mat1, mat2, m["factors"],
+                                          m["quality"], m["method"],
+                                          min(m["b1"], m["b2"]), n)
+                except Exception as e:
+                    msgs.append("The strength check failed: %s" % e)
+                if self.chk:
+                    msgs.extend(self.chk.get("notes") or [])
+                    msgs.extend(self._verdict())
+            else:
+                msgs.append("Strength calculation is off, so this is "
+                            "geometry only - no stress and no safety "
+                            "factor has been worked out.")
+            self._show(self._rows(), msgs)
+            self._repaint()
+
+        def _verdict(self):
+            """What the safety factors mean, said plainly."""
+            c = self.chk or {}
+            out = []
+            m = self.model
+            for (k, lim, what) in (("SH1", m["SHmin"], "contact, gear 1"),
+                                   ("SH2", m["SHmin"], "contact, gear 2"),
+                                   ("SF1", m["SFmin"], "bending, gear 1"),
+                                   ("SF2", m["SFmin"], "bending, gear 2")):
+                v = c.get(k)
+                if v is None:
+                    continue
+                if v < lim:
+                    out.append("FAILS in %s: safety %.3f against the %.3f "
+                               "required." % (what, v, lim))
+            if not out and c.get("SH1"):
+                out.append("Passes: the lowest safety is %.3f in contact and "
+                           "%.3f in bending, against %.3f and %.3f required."
+                           % (min(c.get("SH1", 9e9), c.get("SH2", 9e9)),
+                              min(c.get("SF1", 9e9), c.get("SF2", 9e9)),
+                              m["SHmin"], m["SFmin"]))
+            return out
+
+        # ---- filling the panes ---------------------------------------
+        def _rows(self):
+            """The Results pane, grouped: the pair, then each gear, then the
+            strength check."""
+            g = self.geom
+            if g is None:
+                return []
+            vals = G.result_values(g)
+            out = [("== Gearing ==", "", "")]
+            for (lab, key, unit) in G.RESULT_ROWS:
+                out.append((lab, vals.get(key), unit))
+            for i in (1, 2):
+                out.append(("== Gear %d ==" % i, "", ""))
+                for (lab, key, unit) in G.GEAR_RESULT_ROWS:
+                    out.append((lab, vals.get("%s%d" % (key, i),
+                                              vals.get(key)), unit))
+                mv = G.measurements(g, i, self.model.get("pin%d" % i) or None,
+                                    self.model.get("spank%d" % i) or None)
+                for (lab, key, unit) in G.PREVIEW_ROWS:
+                    if key in ("alpha_t_deg", "alpha_w_deg", "alpha_wt_deg",
+                               "d", "db", "df"):
+                        continue          # already above, in the pair block
+                    out.append((lab, mv.get(key), unit))
+            if self.chk:
+                out.append(("== Strength check ==", "", ""))
+                for (lab, key, unit) in G.CHECK_RESULT_ROWS:
+                    out.append((lab, self.chk.get(key), unit))
+                out.append(("Permissible contact stress (sHP1)",
+                            self.chk.get("sigma_HP1"), "N/mm2"))
+                out.append(("Permissible contact stress (sHP2)",
+                            self.chk.get("sigma_HP2"), "N/mm2"))
+                out.append(("Permissible bending stress (sFP1)",
+                            self.chk.get("sigma_FP1"), "N/mm2"))
+                out.append(("Permissible bending stress (sFP2)",
+                            self.chk.get("sigma_FP2"), "N/mm2"))
+            out.append(("== Loads ==", "", ""))
+            out.append(("Power", self.model["power"], "kW"))
+            out.append(("Speed, gear 1", self.model["speed"], "rpm"))
+            out.append(("Speed, gear 2",
+                        self.model["speed"] / g["u"] if g["u"] else 0.0,
+                        "rpm"))
+            out.append(("Torque, gear 1", self.model["torque"], "N.m"))
+            out.append(("Torque, gear 2",
+                        self.model["torque"] * g["u"]
+                        * self.model["efficiency"], "N.m"))
+            return out
+
+        def _show(self, rows, msgs):
+            self.msgs = list(msgs)
+            self.res_tree.clear()
+            for (lab, val, unit) in rows:
+                if isinstance(val, float):
+                    txt = "%.6g" % val
+                elif val is None:
+                    txt = "-"
+                else:
+                    txt = str(val)
+                QW.QTreeWidgetItem(self.res_tree, [str(lab), txt, str(unit)])
+            self.msg_list.clear()
+            for t in self.msgs:
+                self.msg_list.addItem(str(t))
+            if self.msgs and not self.messages.isVisible():
+                self._toggle_messages()
+
+        def _repaint(self):
+            for c in getattr(self, "canvases", []):
+                try:
+                    c.update()
+                except Exception:
+                    pass
+
+        # ---- the dialogs ---------------------------------------------
+        def _open_preview(self):
+            if self.geom is None:
+                self.calculate()
+            _GPreviewDlg(self).exec_()
+
+        def _open_factors(self):
+            _GFactors(self).exec_()
+            self.calculate()
+
+        def _open_accuracy(self):
+            _GAccuracy(self).exec_()
+            self.calculate()
+
+        def _open_heat(self, which):
+            _GHeat(self, which).exec_()
+            self.refresh()
+
+        def _open_kinematic(self):
+            if self.geom is None:
+                self.calculate()
+            _GKinematic(self).exec_()
+
+        def _open_export(self):
+            if self.geom is None:
+                self.calculate()
+            _GExport(self).exec_()
+
+        def _open_sizefactor(self):
+            _GSizeFactor(self).exec_()
+            self.calculate()
+
+        def _open_notch(self):
+            _GNotch(self).exec_()
+            self.calculate()
+
+        # ---- finishing ------------------------------------------------
+        def _ok(self):
+            self.calculate()
+            if self.geom is None:
+                err("There is nothing to build - the pair did not solve.")
+                return
+            doc = FreeCAD.ActiveDocument
+            if doc is None:
+                doc = FreeCAD.newDocument("Gears")
+            made, notes = _gear_build(doc, self.model, self.geom, self.chk)
+            self.made = made
+            rows = [(a, b, c) for (a, b, c) in self._rows()
+                    if not str(a).startswith("==")]
+            _sheet_out(doc, "SpurGears",
+                       "SPUR GEARS mn=%g z=%d/%d beta=%g x=%+g/%+g a=%g"
+                       % (self.geom["mn"], self.geom["z1"], self.geom["z2"],
+                          math.degrees(self.geom["beta"]), self.geom["x1"],
+                          self.geom["x2"], self.geom["aw"]),
+                       ["Quantity", "Value", "Unit"], rows)
+            try:
+                doc.recompute()
+            except Exception:
+                pass
+            self._show(self._rows(), list(self.msgs) + list(notes))
+            self.on_done()
+
+        def _cancel(self):
+            self.on_done()
+
+    # ================= the dialogs ===============================
+    def _ok_cancel(dlg, on_ok=None):
+        row = QW.QHBoxLayout()
+        row.addStretch(1)
+        ok = QW.QPushButton("OK")
+
+        def _go():
+            if on_ok:
+                on_ok()
+            dlg.accept()
+        ok.clicked.connect(_go)
+        row.addWidget(ok)
+        ca = QW.QPushButton("Cancel")
+        ca.clicked.connect(dlg.reject)
+        row.addWidget(ca)
+        return row
+
+    class _GFactors(QW.QDialog):
+        """The Factors dialog. Its rows change with the method, because the
+        factor sets are not the same - an AGMA calculation has no KHalpha
+        and an ISO one has no rim thickness factor. Leaving a field blank
+        means 'work it out', which is not the same as 1.0, and the two are
+        shown apart."""
+
+        def __init__(self, ui):
+            super(_GFactors, self).__init__(_mw())
+            self.ui = ui
+            meth = ui.model["method"]
+            self.setWindowTitle("Factors - %s" % meth)
+            rows, defaults = G.factor_rows(meth)
+            meaning = G.factor_meaning(meth)
+            v = QW.QVBoxLayout(self)
+            lab = QW.QLabel(
+                "A factor left at its default of 1.0 contributes nothing and "
+                "is named in the Summary of Messages, so it cannot pass for a "
+                "calculation. Tick Auto to have one worked out from the "
+                "geometry and speed instead.")
+            lab.setWordWrap(True)
+            v.addWidget(lab)
+            f = QW.QFormLayout()
+            self.fields = {}
+            cur = dict(ui.model["factors"])
+            for (key, label, lo, hi, dec) in rows:
+                h = QW.QHBoxLayout()
+                sp = _dsp(lo, hi, float(cur.get(key) if cur.get(key)
+                                        is not None
+                                        else (defaults.get(key) or 1.0)),
+                          dec, 0.05)
+                h.addWidget(sp)
+                auto = QW.QCheckBox("Auto")
+                auto.setToolTip("Work this factor out from the geometry, "
+                                "face width and pitch line velocity")
+                can_auto = defaults.get(key, 1.0) is None
+                auto.setEnabled(can_auto)
+                auto.setChecked(can_auto and cur.get(key) is None)
+                h.addWidget(auto)
+                tip = meaning.get(key)
+                if tip:
+                    sp.setToolTip(tip)
+                f.addRow(label, _wrap(h))
+                self.fields[key] = (sp, auto)
+            v.addLayout(f)
+            v.addLayout(_ok_cancel(self, self._apply))
+
+        def _apply(self):
+            fa = self.ui.model["factors"]
+            for (key, (sp, auto)) in self.fields.items():
+                fa[key] = None if auto.isChecked() else float(sp.value())
+            if "SHmin" in fa and fa["SHmin"]:
+                self.ui.model["SHmin"] = float(fa["SHmin"])
+            if "SFmin" in fa and fa["SFmin"]:
+                self.ui.model["SFmin"] = float(fa["SFmin"])
+            if "SH" in fa and fa["SH"]:
+                self.ui.model["SHmin"] = float(fa["SH"])
+            if "SF" in fa and fa["SF"]:
+                self.ui.model["SFmin"] = float(fa["SF"])
+
+    class _GAccuracy(QW.QDialog):
+        """The Accuracy dialog: a standard and a precision grade.
+
+        ISO 1328, DIN 3961 and CSN 01 4682 number from 1 (finest) to 12.
+        AGMA 2000-A88's Qv runs the OTHER WAY, 15 down to 3, so picking a
+        grade here converts rather than copies - the dynamic factor is
+        built on Qv and a transcribed number would make a fine gear read
+        as a rough one."""
+
+        def __init__(self, ui):
+            super(_GAccuracy, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Accuracy")
+            v = QW.QVBoxLayout(self)
+            f = QW.QFormLayout()
+            self.cb_std = QW.QComboBox()
+            self.cb_std.addItems(list(G.ACCURACY_STANDARDS))
+            try:
+                self.cb_std.setCurrentIndex(list(G.ACCURACY_STANDARDS).index(
+                    ui.model["acc_standard"]))
+            except Exception:
+                pass
+            self.cb_std.currentIndexChanged.connect(self._std_changed)
+            f.addRow("Standard", self.cb_std)
+            self.cb_grade = QW.QComboBox()
+            f.addRow("Precision Specification", self.cb_grade)
+            self.lbl = QW.QLabel("")
+            self.lbl.setWordWrap(True)
+            f.addRow("", self.lbl)
+            v.addLayout(f)
+            v.addLayout(_ok_cancel(self, self._apply))
+            self._std_changed()
+
+        def _std_changed(self, *_a):
+            std = self.cb_std.currentText()
+            grades = G.ACCURACY_GRADES.get(std, tuple(range(1, 13)))
+            self.cb_grade.clear()
+            self.cb_grade.addItems([str(x) for x in grades])
+            iso = int(self.ui.model["quality"])
+            want = (17 - iso) if std == "AGMA 2000-A88" else iso
+            try:
+                self.cb_grade.setCurrentIndex(
+                    [str(x) for x in grades].index(str(want)))
+            except Exception:
+                pass
+            if std == "AGMA 2000-A88":
+                self.lbl.setText(
+                    "AGMA's Qv counts the opposite way to the ISO grade: Qv "
+                    "15 is the finest and Qv 3 the coarsest, where ISO 1 is "
+                    "the finest. Qv = 17 - ISO grade, and the dynamic factor "
+                    "is built on Qv.")
+            else:
+                self.lbl.setText(
+                    "Grade 1 is the finest and 12 the coarsest. The dynamic "
+                    "factor is worked out from AGMA's Qv, which is 17 minus "
+                    "this grade.")
+
+        def _apply(self):
+            std = self.cb_std.currentText()
+            try:
+                v = int(self.cb_grade.currentText())
+            except Exception:
+                return
+            self.ui.model["acc_standard"] = std
+            self.ui.model["quality"] = (17 - v) if std == "AGMA 2000-A88" \
+                else v
+
+    class _GHeat(QW.QDialog):
+        """The Heat Treatment dialog, for one gear."""
+
+        def __init__(self, ui, which):
+            super(_GHeat, self).__init__(_mw())
+            self.ui = ui
+            self.which = int(which)
+            self.setWindowTitle("Heat Treatment - Gear %d" % self.which)
+            v = QW.QVBoxLayout(self)
+            lab = QW.QLabel(
+                "The treatment decides which flank strength applies and "
+                "which factors are no longer 1.0 - a nitrided flank must "
+                "not be given the work-hardening credit that a soft wheel "
+                "running against a hard pinion gets. Changing it here "
+                "records the choice; the allowable stresses come from the "
+                "material row, so pick a material whose treatment matches.")
+            lab.setWordWrap(True)
+            v.addWidget(lab)
+            self.lw = QW.QListWidget()
+            for t in G.HEAT_TREATMENTS:
+                self.lw.addItem(t)
+            try:
+                self.lw.setCurrentRow(list(G.HEAT_TREATMENTS).index(
+                    ui.model["heat%d" % self.which]))
+            except Exception:
+                pass
+            v.addWidget(self.lw)
+            v.addLayout(_ok_cancel(self, self._apply))
+
+        def _apply(self):
+            i = self.lw.currentRow()
+            if 0 <= i < len(G.HEAT_TREATMENTS):
+                self.ui.model["heat%d" % self.which] = G.HEAT_TREATMENTS[i]
+
+    class _GSizeFactor(QW.QDialog):
+        """The Size Factor dialog. AGMA leaves Ks at 1.0 until there is
+        evidence for more; the usual evidence is a coarse pitch, so the
+        suggestion here is read off the module and said to be a
+        suggestion."""
+
+        def __init__(self, ui):
+            super(_GSizeFactor, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Size Factor")
+            v = QW.QVBoxLayout(self)
+            g = ui.geom
+            mn = g["mn"] if g else ui.model["mn"]
+            sug = 1.0 if mn <= 5.0 else min(1.5, 1.0 + (mn - 5.0) * 0.02)
+            lab = QW.QLabel(
+                "At a normal module of %.3f mm the usual allowance is about "
+                "%.3f. AGMA gives no formula for Ks and leaves it at 1.0 "
+                "unless the tooth is large enough for the material's "
+                "strength to fall off with section, so this is a suggestion "
+                "and not a standard value." % (mn, sug))
+            lab.setWordWrap(True)
+            v.addWidget(lab)
+            f = QW.QFormLayout()
+            self.sp = _dsp(0.5, 3.0, float(
+                ui.model["factors"].get("Ks") or sug), 4, 0.01)
+            f.addRow("Size Factor (Ks)", self.sp)
+            v.addLayout(f)
+            v.addLayout(_ok_cancel(self, self._apply))
+
+        def _apply(self):
+            self.ui.model["factors"]["Ks"] = float(self.sp.value())
+
+    class _GNotch(QW.QDialog):
+        """Teeth with Grinding Notches Factor. A grinding notch at the root
+        is a stress raiser on top of the fillet, so it multiplies the root
+        fillet concentration rather than replacing it."""
+
+        def __init__(self, ui):
+            super(_GNotch, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Teeth with Grinding Notches Factor")
+            v = QW.QVBoxLayout(self)
+            lab = QW.QLabel(
+                "A grinding notch left where the wheel ran out at the root "
+                "raises the bending stress above what the fillet alone "
+                "gives. It multiplies the root fillet concentration Kf "
+                "rather than replacing it, so a notch factor of 1.2 on a "
+                "fillet Kf of 1.6 gives 1.92.")
+            lab.setWordWrap(True)
+            v.addWidget(lab)
+            f = QW.QFormLayout()
+            self.chk = QW.QCheckBox("The teeth have grinding notches")
+            self.chk.setChecked(bool(ui.model.get("notch")))
+            f.addRow("", self.chk)
+            self.sp = _dsp(1.0, 2.0, float(ui.model.get("notch_factor")
+                                           or 1.2), 3, 0.05)
+            f.addRow("Notch Factor", self.sp)
+            self.lbl = QW.QLabel("")
+            f.addRow("Resulting Kf", self.lbl)
+            v.addLayout(f)
+            self.chk.toggled.connect(self._show)
+            self.sp.valueChanged.connect(self._show)
+            v.addLayout(_ok_cancel(self, self._apply))
+            self._show()
+
+        def _base(self):
+            fa = self.ui.model["factors"]
+            kf = fa.get("Kf")
+            return float(kf if kf else 1.6) / float(
+                self.ui.model.get("notch_factor") or 1.0
+                if self.ui.model.get("notch") else 1.0)
+
+        def _show(self, *_a):
+            b = self._base()
+            k = b * (float(self.sp.value()) if self.chk.isChecked() else 1.0)
+            self.lbl.setText("%.4f  (fillet %.4f x notch %.4f)"
+                             % (k, b, float(self.sp.value())
+                                if self.chk.isChecked() else 1.0))
+
+        def _apply(self):
+            b = self._base()
+            on = bool(self.chk.isChecked())
+            self.ui.model["notch"] = on
+            self.ui.model["notch_factor"] = float(self.sp.value())
+            self.ui.model["factors"]["Kf"] = b * (
+                float(self.sp.value()) if on else 1.0)
+
+    class _GPreviewDlg(QW.QDialog):
+        """The Preview dialog. Four tabs, as the generator has them: the
+        dimensions as circles, the real teeth in mesh, and each gear
+        against the rack that generates it - which is the clearest picture
+        there is of where an involute comes from. Each tab carries Zoom
+        All, a step either way and an animation either way, and the Results
+        pane down the right switches between the two gears."""
+
+        def __init__(self, ui):
+            super(_GPreviewDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Preview")
+            self.which = 1
+            self.timer = None
+            self.dir = 1
+            v = QW.QVBoxLayout(self)
+            split = QW.QHBoxLayout()
+            self.tabs = QW.QTabWidget()
+            self.canvases = []
+            for (mode, title) in (("dim", "Dimensions"),
+                                  ("mesh", "Teeth mesh"),
+                                  ("rack1", "Pinion and rack mesh"),
+                                  ("rack2", "Gear and rack mesh")):
+                page = QW.QWidget()
+                pv = QW.QVBoxLayout(page)
+                c = _GCanvas(ui, mode)
+                pv.addWidget(c, 1)
+                self.canvases.append(c)
+                pv.addLayout(self._controls(c, mode))
+                self.tabs.addTab(page, title)
+            try:
+                self.tabs.currentChanged.connect(self._tab_changed)
+            except Exception:
+                pass
+            split.addWidget(self.tabs, 1)
+            split.addWidget(self._results())
+            v.addLayout(split)
+            row = QW.QHBoxLayout()
+            row.addStretch(1)
+            cl = QW.QPushButton("Close")
+            cl.clicked.connect(self.accept)
+            row.addWidget(cl)
+            v.addLayout(row)
+            try:
+                self.resize(960, 700)
+            except Exception:
+                pass
+            self._fill()
+
+        def _controls(self, c, mode):
+            row = QW.QHBoxLayout()
+            za = QW.QCheckBox("Zoom All")
+            za.setChecked(True)
+            za.setToolTip("On shows the whole set, off looks at the mesh "
+                          "itself")
+            za.toggled.connect(lambda on, cc=c: self._zoom(cc, on))
+            row.addWidget(za)
+            if mode == "dim":
+                wc = QW.QCheckBox("Dimension between wires")
+                wc.setChecked(bool(self.ui.model.get("show_wires")))
+                wc.setToolTip("Draw the measurement over (or between) wires "
+                              "on the picture")
+                wc.toggled.connect(self._wires)
+                row.addWidget(wc)
+                row.addStretch(1)
+                return row
+            for (txt, tip, fn) in (
+                    ("<|", "Rotate back one step",
+                     lambda: self._step(c, -1)),
+                    ("|>", "Rotate forward one step",
+                     lambda: self._step(c, +1)),
+                    ("<<", "Animate backward",
+                     lambda: self._anim(c, -1)),
+                    (">>", "Animate forward",
+                     lambda: self._anim(c, +1)),
+                    ("||", "Stop", lambda: self._anim(c, 0))):
+                b = QW.QPushButton(txt)
+                b.setToolTip(tip)
+                b.setMaximumWidth(44)
+                b.clicked.connect(fn)
+                row.addWidget(b)
+            row.addStretch(1)
+            return row
+
+        def _results(self):
+            box = QW.QGroupBox("Results")
+            v = QW.QVBoxLayout(box)
+            row = QW.QHBoxLayout()
+            for i in (1, 2):
+                b = QW.QPushButton("Gear %d" % i)
+                b.setToolTip("Show gear %d's measurements" % i)
+                b.clicked.connect(lambda _c=False, k=i: self._pick(k))
+                row.addWidget(b)
+            v.addLayout(row)
+            self.tree = QW.QTreeWidget()
+            self.tree.setColumnCount(3)
+            self.tree.setHeaderLabels(["Quantity", "Value", "Unit"])
+            v.addWidget(self.tree)
+            pr = QW.QFormLayout()
+            self.sp_pin = _dsp(0.0, 1e4, 0.0, 4, 0.1)
+            self.sp_pin.setToolTip("Wire or ball diameter. 0 uses the size "
+                                   "that touches the flank at the reference "
+                                   "circle, where the reading is least "
+                                   "sensitive to the pin being wrong.")
+            self.sp_pin.valueChanged.connect(lambda _v: self._fill())
+            pr.addRow("Wire diameter", self.sp_pin)
+            self.sp_span = _isp(0, 200, 0)
+            self.sp_span.setToolTip("Teeth to span for the chordal "
+                                    "dimension. 0 picks the count that puts "
+                                    "the jaws on the middle of the flank.")
+            self.sp_span.valueChanged.connect(lambda _v: self._fill())
+            pr.addRow("Teeth spanned", self.sp_span)
+            v.addLayout(pr)
+            try:
+                box.setMinimumWidth(340)
+            except Exception:
+                pass
+            return box
+
+        def _pick(self, which):
+            self.which = int(which)
+            self._fill()
+
+        def _wires(self, on):
+            self.ui.model["show_wires"] = bool(on)
+            for c in self.canvases:
+                c.update()
+
+        def _zoom(self, c, on):
+            c.zoom_all = bool(on)
+            c.update()
+
+        def _step(self, c, d):
+            g = self.ui.geom
+            if g is None:
+                return
+            # a step is a twelfth of a tooth pitch, so a whole tooth takes
+            # twelve and the mesh visibly progresses
+            c.phi += d * (2.0 * math.pi / g["z1"]) / 12.0
+            c.update()
+
+        def _anim(self, c, d):
+            if self.timer is not None:
+                try:
+                    self.timer.stop()
+                except Exception:
+                    pass
+                self.timer = None
+            if d == 0:
+                return
+            self.dir = d
+            self.timer = QtCore.QTimer(self)
+            self.timer.timeout.connect(lambda: self._step(c, self.dir))
+            self.timer.start(60)
+
+        def _tab_changed(self, _i):
+            self._anim(None, 0)
+
+        def reject(self):
+            self._anim(None, 0)
+            return QW.QDialog.reject(self)
+
+        def accept(self):
+            self._anim(None, 0)
+            self.ui.model["pin%d" % self.which] = float(self.sp_pin.value())
+            self.ui.model["spank%d" % self.which] = int(self.sp_span.value())
+            return QW.QDialog.accept(self)
+
+        def _fill(self):
+            g = self.ui.geom
+            self.tree.clear()
+            if g is None:
+                QW.QTreeWidgetItem(self.tree,
+                                   ["Press Calculate first", "", ""])
+                return
+            i = self.which
+            mv = G.measurements(g, i, float(self.sp_pin.value()) or None,
+                                int(self.sp_span.value()) or None)
+            QW.QTreeWidgetItem(self.tree, ["Gear %d" % i, "", ""])
+            for (lab, key, unit) in G.PREVIEW_ROWS:
+                v = mv.get(key)
+                txt = ("%.6g" % v) if isinstance(v, float) else (
+                    "-" if v is None else str(v))
+                QW.QTreeWidgetItem(self.tree, [lab, txt, unit])
+            if not mv.get("W_ok", True) and mv.get("W"):
+                QW.QTreeWidgetItem(self.tree, [
+                    "Chordal dimension warning",
+                    "the jaws touch at %.4f mm, outside the flank between "
+                    "%.4f and %.4f" % (mv.get("W_dM", 0.0), mv.get("df", 0.0),
+                                       mv.get("da", 0.0)), ""])
+            for c in self.canvases:
+                c.update()
+
+    class _GKinematic(QW.QDialog):
+        """The Kinematic Diagram: what each shaft turns at and carries."""
+
+        def __init__(self, ui):
+            super(_GKinematic, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Kinematic Diagram")
+            v = QW.QVBoxLayout(self)
+            g = ui.geom
+            m = ui.model
+            t = QW.QTreeWidget()
+            t.setColumnCount(3)
+            t.setHeaderLabels(["Quantity", "Gear 1", "Gear 2"])
+            if g is not None:
+                n1 = m["speed"]
+                n2 = n1 / g["u"] if g["u"] else 0.0
+                T1 = m["torque"]
+                T2 = T1 * g["u"] * m["efficiency"]
+                w1 = 2.0 * math.pi * n1 / 60.0
+                w2 = 2.0 * math.pi * n2 / 60.0
+                v1 = math.pi * g["d1"] * 1e-3 * n1 / 60.0
+                rows = [
+                    ("Number of Teeth", g["z1"], g["z2"]),
+                    ("Pitch Diameter (mm)", g["d1"], g["d2"]),
+                    ("Speed (rpm)", n1, n2),
+                    ("Angular Velocity (rad/s)", w1, w2),
+                    ("Torque (N.m)", T1, T2),
+                    ("Power (kW)", m["power"],
+                     m["power"] * m["efficiency"]),
+                    ("Direction", "as drawn",
+                     "same" if g["internal"] else "reversed"),
+                    ("Pitch Line Velocity (m/s)", v1, v1),
+                ]
+                for (lab, a, b) in rows:
+                    fa = ("%.6g" % a) if isinstance(a, float) else str(a)
+                    fb = ("%.6g" % b) if isinstance(b, float) else str(b)
+                    QW.QTreeWidgetItem(t, [lab, fa, fb])
+            v.addWidget(t)
+            lab = QW.QLabel(
+                "An external pair reverses the direction; an internal pair "
+                "does not. The pitch line velocity is the same on both "
+                "gears, which is what makes them a pair - if it were not, "
+                "they would be sliding rather than rolling.")
+            lab.setWordWrap(True)
+            v.addWidget(lab)
+            row = QW.QHBoxLayout()
+            row.addStretch(1)
+            cl = QW.QPushButton("Close")
+            cl.clicked.connect(self.accept)
+            row.addWidget(cl)
+            v.addLayout(row)
+            try:
+                self.resize(520, 420)
+            except Exception:
+                pass
+
+    class _GExport(QW.QDialog):
+        """Export Tooth Shape: the generated outline as points, so the
+        flank can be taken into a sketch, a wire EDM program or a
+        measuring machine."""
+
+        def __init__(self, ui):
+            super(_GExport, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Export Tooth Shape")
+            v = QW.QVBoxLayout(self)
+            f = QW.QFormLayout()
+            self.cb_gear = QW.QComboBox()
+            self.cb_gear.addItems(["Gear 1", "Gear 2"])
+            f.addRow("Gear", self.cb_gear)
+            self.cb_what = QW.QComboBox()
+            self.cb_what.addItems(["One tooth", "Whole gear"])
+            f.addRow("Extent", self.cb_what)
+            self.sp_n = _isp(4, 400, 24)
+            self.sp_n.setToolTip("Points per flank. The flank is the exact "
+                                 "involute sampled this finely, not an arc "
+                                 "fitted to it.")
+            f.addRow("Points per flank", self.sp_n)
+            self.cb_fmt = QW.QComboBox()
+            self.cb_fmt.addItems(["CSV (x,y)", "DXF polyline",
+                                  "FreeCAD sketch"])
+            f.addRow("Format", self.cb_fmt)
+            self.ed_path = QW.QLineEdit(
+                os.path.join(os.path.expanduser("~"), "tooth.csv"))
+            f.addRow("File", self.ed_path)
+            v.addLayout(f)
+            self.lbl = QW.QLabel("")
+            self.lbl.setWordWrap(True)
+            v.addWidget(self.lbl)
+            v.addLayout(_ok_cancel(self, self._apply))
+
+        def _apply(self):
+            g = self.ui.geom
+            if g is None:
+                err("Press Calculate first - there is no profile to export.")
+                return
+            which = 1 if self.cb_gear.currentIndex() == 0 else 2
+            prof, _inf = _gear_profile(
+                g["mt"], g["z%d" % which], g["alpha_t"],
+                g["x%d" % which], ha=self.ui.model.get("ha", 1.0),
+                c=self.ui.model.get("c", 0.25),
+                rf=self.ui.model.get("rf", 0.38),
+                nseg=int(self.sp_n.value()), kk=g["k"])
+            if not prof:
+                err("The profile would not generate, so there is nothing "
+                    "to export."); return
+            if self.cb_what.currentIndex() == 0:
+                n = max(1, len(prof) // max(1, g["z%d" % which]))
+                prof = prof[:n]
+            fmt = self.cb_fmt.currentIndex()
+            path = self.ed_path.text()
+            try:
+                if fmt == 2:
+                    doc = FreeCAD.ActiveDocument or \
+                        FreeCAD.newDocument("Gears")
+                    import Draft
+                    Draft.makeWire([FreeCAD.Vector(p[0], p[1], 0.0)
+                                    for p in prof], closed=False)
+                    doc.recompute()
+                    self.lbl.setText("%d points placed as a wire in the "
+                                     "document." % len(prof))
+                    return
+                with open(path, "w") as fh:
+                    if fmt == 0:
+                        fh.write("x,y\n")
+                        for p in prof:
+                            fh.write("%.9f,%.9f\n" % (p[0], p[1]))
+                    else:
+                        fh.write("0\nSECTION\n2\nENTITIES\n0\nPOLYLINE\n"
+                                 "8\n0\n66\n1\n70\n0\n")
+                        for p in prof:
+                            fh.write("0\nVERTEX\n8\n0\n10\n%.9f\n20\n%.9f\n"
+                                     % (p[0], p[1]))
+                        fh.write("0\nSEQEND\n0\nENDSEC\n0\nEOF\n")
+                self.lbl.setText("%d points written to %s" % (len(prof),
+                                                              path))
+            except Exception as e:
+                err("The tooth shape could not be written:\n\n%s" % e)
+
+    class _GTask(object):
+        """Docked Task-panel host, beside the 3D view where it belongs."""
+
+        def __init__(self):
+            self.ui = _GUi(self._done)
+            self.form = self.ui.root
+
+        def _done(self):
+            _close_task_dialog()
+
+        def getStandardButtons(self):
+            return 0                  # the panel carries its own buttons
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def accept(self):
+            _close_task_dialog(); return True
+
+        def reject(self):
+            _close_task_dialog(); return True
+
+    class _GDialog(QW.QDialog):
+        """Floating fallback for when the Task panel is unavailable."""
+
+        def __init__(self):
+            super(_GDialog, self).__init__(_mw())
+            self.setWindowTitle("Spur Gears Component Generator")
+            self.ui = _GUi(self.close)
+            v = QW.QVBoxLayout(self)
+            v.addWidget(self.ui.root)
+            try:
+                self.resize(1060, 820)
+            except Exception:
+                pass
+
+    return _GUi, _GTask, _GDialog
+
+
 class SpurGearPair:
+    """The Spur Gears Component Generator: size the pair from one of five
+    design guides, distribute the correction, check the strength by ISO
+    6336, DIN 3990, CSN 01 4686 or ANSI/AGMA 2001-D04, and generate the
+    gears."""
+
     def GetResources(self):
-        return {"Pixmap": _icon("gear"), "MenuText": "Spur Gear Pair",
-                "ToolTip": "Involute geometry, contact ratio, undercut, "
-                           "profile shift, root bending and Hertzian "
-                           "contact stress.", "Accel": "M, G"}
+        return {"Pixmap": _icon("gear"), "MenuText": "Spur Gear",
+                "ToolTip": "Spur Gears Component Generator - size the pair "
+                           "from the module, the tooth counts, the centre "
+                           "distance or the total correction; distribute "
+                           "the correction, including balanced specific "
+                           "slips; check contact and root bending to ISO "
+                           "6336 or ANSI/AGMA; and see the real teeth in "
+                           "mesh and against the rack that cuts them.",
+                "Accel": "M, G"}
 
     def IsActive(self):
         return True
 
     def Activated(self):
-        import math
-        doc = FreeCAD.ActiveDocument
-        vals = form_dialog("Spur Gear Pair", [
-            {"key": "_i", "kind": "info", "default":
-             "Everything here follows from the involute. The working "
-             "pressure angle of a shifted pair comes from\n"
-             "   inv(aw) = inv(a) + 2(x1+x2) tan(a)/(z1+z2)\n"
-             "and the centre distance from that. The contact ratio is the "
-             "path of contact over the base pitch - below 1 the teeth let "
-             "go before the next pair takes over.\n\nNo form-factor table is "
-             "used: the root thickness is taken from the involute and the "
-             "tooth treated as the cantilever it is. The contact stress is "
-             "the Hertz line solution at the pitch point."},
-            {"key": "m", "label": "Module m (mm)", "kind": "float",
-             "default": 3.0, "decimals": 3},
-            {"key": "z1", "label": "Teeth, pinion", "kind": "int",
-             "default": 20, "min": 6, "max": 400},
-            {"key": "z2", "label": "Teeth, wheel", "kind": "int",
-             "default": 40, "min": 6, "max": 400},
-            {"key": "alpha", "label": "Pressure angle (deg)", "kind": "float",
-             "default": 20.0, "decimals": 2},
-            {"key": "x1", "label": "Profile shift x1", "kind": "float",
-             "default": 0.0, "decimals": 3},
-            {"key": "x2", "label": "Profile shift x2", "kind": "float",
-             "default": 0.0, "decimals": 3},
-            {"key": "b", "label": "Face width b (mm)", "kind": "float",
-             "default": 30.0},
-            {"key": "T", "label": "Pinion torque (N.m)", "kind": "float",
-             "default": 150.0},
-            {"key": "Kf", "label": "Root fillet stress concentration",
-             "kind": "float", "default": 1.6, "decimals": 2},
-            {"key": "E", "label": "E of both gears (N/mm2)", "kind": "float",
-             "default": 206000.0},
-            {"key": "_g", "kind": "info", "default":
-             "A solid is cut from the SAME involute the numbers come from, "
-             "not from an approximation of it: each flank is the exact "
-             "involute sampled at the spacing below, the tip and root arcs "
-             "are circular, and the root is closed with a fillet tangent to "
-             "both. The pair is placed at the working centre distance and "
-             "phased so the teeth mesh.\n\nThe tooth thickness is then "
-             "MEASURED back off the generated outline and compared with the "
-             "involute formula, so the geometry checks itself every time it "
-             "is built."},
-            {"key": "gen", "label": "Generate the gears as solids",
-             "kind": "combo", "options": ["Yes", "No"], "default": "Yes"},
-            {"key": "bore1", "label": "Pinion bore (mm, 0 = none)",
-             "kind": "float", "default": 20.0},
-            {"key": "bore2", "label": "Wheel bore (mm, 0 = none)",
-             "kind": "float", "default": 25.0},
-            {"key": "hub_d", "label": "Hub diameter (mm, 0 = none)",
-             "kind": "float", "default": 0.0},
-            {"key": "web_t", "label": "Web thickness (mm, 0 = solid blank)",
-             "kind": "float", "default": 0.0},
-            {"key": "nseg", "label": "Involute points per flank",
-             "kind": "int", "default": 40, "min": 6, "max": 400},
-        ])
-        if not vals:
+        if gearmod is None:
+            err("The gear module could not be loaded, so the generator "
+                "cannot open."); return
+        try:
+            _GUi, _GTask, _GDialog = _gear_classes()
+        except Exception as e:
+            err("The gear panel could not be built:\n\n%s" % e); return
+        if _cfd_dock(lambda: _GTask()):
             return
-        G = _gear_pair(vals["m"], int(vals["z1"]), int(vals["z2"]),
-                       vals["alpha"], vals["x1"], vals["x2"])
-        if G is None:
-            err("Check the module and tooth numbers."); return
-        Ft = 2.0 * vals["T"] * 1e3 / G["d1"]
-        Fr = Ft * math.tan(G["alpha_w"])
-        bend1 = _gear_bending(Ft, vals["b"], vals["m"], int(vals["z1"]),
-                              G["alpha"], vals["x1"], G["df1"], vals["Kf"])
-        bend2 = _gear_bending(Ft, vals["b"], vals["m"], int(vals["z2"]),
-                              G["alpha"], vals["x2"], G["df2"], vals["Kf"])
-        hz = _gear_contact(Ft, vals["b"], G["d1"], G["u"], G["alpha_w"],
-                           vals["E"], 0.3, vals["E"], 0.3)
-        msgs = []
-        if G["eps"] < 1.2:
-            msgs.append("Contact ratio %.3f: below about 1.2 the drive gets "
-                        "noisy, and below 1 the teeth let go before the next "
-                        "pair takes over." % G["eps"])
-        if int(vals["z1"]) < G["zmin"] and vals["x1"] < G["xmin1"]:
-            msgs.append("The pinion has %d teeth where %.1f is the undercut "
-                        "limit at this pressure angle. It needs a shift of "
-                        "at least %.3f; it has %.3f."
-                        % (int(vals["z1"]), G["zmin"], G["xmin1"], vals["x1"]))
-        if abs(G["k"]) > 1e-9:
-            msgs.append("The tips are shortened by k = %.4f module to keep "
-                        "the tip clearance at the opened-up centre distance."
-                        % G["k"])
-        rows = [("Module", vals["m"], "mm"),
-                ("Teeth z1 / z2", "%d / %d" % (int(vals["z1"]),
-                                               int(vals["z2"])), "-"),
-                ("Ratio u", G["u"], "-"),
-                ("Pressure angle", vals["alpha"], "deg"),
-                ("Working pressure angle", math.degrees(G["alpha_w"]), "deg"),
-                ("Reference centre distance", G["a0"], "mm"),
-                ("Working centre distance", G["aw"], "mm"),
-                ("Reference diameter d1 / d2", "%.3f / %.3f"
-                 % (G["d1"], G["d2"]), "mm"),
-                ("Base diameter", "%.3f / %.3f" % (G["db1"], G["db2"]), "mm"),
-                ("Tip diameter", "%.3f / %.3f" % (G["da1"], G["da2"]), "mm"),
-                ("Root diameter", "%.3f / %.3f" % (G["df1"], G["df2"]), "mm"),
-                ("Base pitch", G["pb"], "mm"),
-                ("Path of contact", G["path"], "mm"),
-                ("Contact ratio", G["eps"], "-"),
-                ("Undercut limit (teeth)", G["zmin"], "-"),
-                ("Tangential force Ft", Ft, "N"),
-                ("Radial force Fr", Fr, "N")]
-        for (lab, bd) in (("pinion", bend1), ("wheel", bend2)):
-            if not bd:
-                continue
-            rows += [("Critical section, %s" % lab, bd[3],
-                      "mm (base circle)" if bd[4] else "mm (root circle)"),
-                     ("Thickness there, %s" % lab, bd[1], "mm"),
-                     ("Root bending, %s" % lab, bd[0], "N/mm2")]
-        if (bend1 and bend1[4]) or (bend2 and bend2[4]):
-            msgs.append("The root circle falls inside the base circle, "
-                        "where the flank is the cutter's trochoid and not "
-                        "an involute. The section is taken at the base "
-                        "circle instead, which is thinner than the real "
-                        "root - so the bending stress is on the high side.")
-        if hz:
-            rows += [("Hertz contact pressure", hz[0], "N/mm2"),
-                     ("Contact half width", hz[1], "mm")]
-        made = []
-        if doc is not None and vals.get("gen") == "Yes":
-            phase = math.pi - math.pi / float(int(vals["z2"]))
-            for (lab, z, xs, bore, df, cx, ph) in (
-                    ("Pinion", int(vals["z1"]), vals["x1"], vals["bore1"],
-                     G["df1"], 0.0, 0.0),
-                    ("Wheel", int(vals["z2"]), vals["x2"], vals["bore2"],
-                     G["df2"], G["aw"], phase)):
-                prof, pinf = _gear_profile(vals["m"], z, G["alpha"], xs,
-                                           nseg=int(vals["nseg"]),
-                                           kk=G["k"])
-                if not prof:
-                    continue
-                # measure the generated outline against the involute formula
-                sm = _profile_thickness_at(prof, vals["m"] * z / 2.0)
-                sa = _gear_tooth_thickness(vals["m"], z, G["alpha"], xs,
-                                           vals["m"] * z)
-                web_d = max(0.0, df - 4.0 * vals["m"])
-                out = [_rot(q, ph) for q in prof] if abs(ph) > 1e-12 else prof
-                solid, vol = _disc_solid(out, vals["b"], bore,
-                                         vals["hub_d"], web_d, vals["web_t"])
-                if solid is None:
-                    continue
-                o = _place_disc(doc, solid, "Gear_" + lab, (cx, 0.0, 0.0))
-                _set(o, "App::PropertyFloat", "GearModule", vals["m"])
-                _set(o, "App::PropertyInteger", "GearTeeth", z)
-                _set(o, "App::PropertyFloat", "GearShift", xs)
-                _set(o, "App::PropertyFloat", "GearPressureAngle",
-                     vals["alpha"])
-                kvol = 0.0
-                try:
-                    kvol = float(solid.Volume)
-                except Exception:
-                    pass
-                made.append((lab, len(prof), sm, sa, vol, kvol))
-                rows.append(("Blank volume, %s" % lab.lower(), vol, "mm3"))
-                if sm is not None and sa:
-                    rows.append(("Tooth thickness at reference, %s "
-                                 "(generated / involute)" % lab.lower(),
-                                 "%.5f / %.5f" % (sm, sa), "mm"))
-        for (lab, npt, sm, sa, vol, kvol) in made:
-            t = "%s cut from %d points, blank %.1f mm3" % (lab, npt, vol)
-            if kvol > 0.0 and vol > 0.0:
-                t += " (the kernel measures %.1f, %+.4f%%)" % (
-                    kvol, 100.0 * (kvol - vol) / vol)
-            if sm is not None and sa:
-                t += "; tooth thickness measured off the generated flank "\
-                     "%.5f mm against %.5f from the involute (%.1e mm out)" \
-                     % (sm, sa, abs(sm - sa))
-            msgs.append(t)
-        if doc is not None:
-            _sheet_out(doc, "SpurGearPair",
-                       "SPUR GEAR PAIR m=%g z=%d/%d alpha=%g x=%g/%g"
-                       % (vals["m"], int(vals["z1"]), int(vals["z2"]),
-                          vals["alpha"], vals["x1"], vals["x2"]),
-                       ["Quantity", "Value", "Unit"], rows)
-            doc.recompute()
-        info("Spur gear pair\n\n"
-             "m = %g, z = %d/%d, ratio %.4f\n"
-             "Working pressure angle %.4f deg, centre distance %.4f mm "
-             "(reference %.4f)\n"
-             "Contact ratio %.4f over a %.3f mm path of contact\n\n"
-             "Ft = %.0f N, Fr = %.0f N\n"
-             "Root bending %.0f / %.0f N/mm2 on the real root section "
-             "(Kf = %.2f)\n"
-             "Hertz contact %.0f N/mm2 over a %.4f mm half-width%s"
-             % (vals["m"], int(vals["z1"]), int(vals["z2"]), G["u"],
-                math.degrees(G["alpha_w"]), G["aw"], G["a0"], G["eps"],
-                G["path"], Ft, Fr,
-                bend1[0] if bend1 else 0.0, bend2[0] if bend2 else 0.0,
-                vals["Kf"], hz[0] if hz else 0.0, hz[1] if hz else 0.0,
-                ("\n\n" + "\n".join(msgs)) if msgs else ""))
-
+        _GDialog().show()
 
 class DiscCam:
     def GetResources(self):

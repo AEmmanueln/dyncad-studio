@@ -475,9 +475,10 @@ def solve_design(guide, mn, z1, z2, aw_target, ratio, beta_deg,
                  reach=REACH_CORRECTION, snap_module=False):
     """Solve for whichever quantity the Design Guide names.
 
-    Returns (mn, z1, z2, beta_deg, x_sum, notes). Everything passed in that
-    is not being solved for is returned unchanged, so the caller can put the
-    answer straight back on the Design tab."""
+    Returns (mn, z1, z2, beta_deg, x_sum, aw, notes) - the centre distance
+    among them, because three of the five guides change it. Everything
+    passed in that is not being solved for is returned unchanged, so the
+    caller can put the answer straight back on the Design tab."""
     notes = []
     mn = float(mn); z1 = int(z1); z2 = int(z2)
     beta_deg = float(beta_deg)
@@ -1165,6 +1166,360 @@ def check(g, torque1_nm, material1, material2, factors=None, quality=7,
     return out
 
 
+def load_sharing_ratio(g):
+    """AGMA's load sharing ratio m_N.
+
+    For a spur gear AGMA sets it to 1 and puts the whole tangential load on
+    one tooth. For a helical gear it is p_N/(0.95.Z), the normal base pitch
+    over the length of the line of action, which is how AGMA credits the
+    overlap - so it is NOT 1 continued to helical gears, and treating it as
+    1 there overstates the contact stress."""
+    if abs(g["beta"]) < 1e-12:
+        return 1.0
+    Z = g["path"]
+    pN = math.pi * g["mn"] * math.cos(g["alpha_n"])
+    if Z <= 0:
+        return 1.0
+    return pN / (0.95 * Z)
+
+
+def agma_geometry_factor_I(g, mN=None):
+    """AGMA's pitting geometry factor Z_I (the old I).
+
+        Z_I = cos(awt).sin(awt)/(2.mN) . u/(u +- 1)
+
+    This is the Hertzian geometry at the pitch point and nothing else,
+    which is why the AGMA contact stress comes out as the direct Hertz
+    solution - see agma_check."""
+    if mN is None:
+        mN = load_sharing_ratio(g)
+    u = g["u"]
+    den = (u - 1.0) if g["internal"] else (u + 1.0)
+    if den == 0 or mN <= 0:
+        return 0.0
+    return (math.cos(g["alpha_wt"]) * math.sin(g["alpha_wt"])
+            / (2.0 * mN)) * (u / den)
+
+
+def agma_geometry_factor_J(g, which, YFYS, Yeps=1.0, Ybeta=1.0):
+    """AGMA's bending geometry factor Y_J, derived from the tooth this
+    pair actually has rather than read off a chart.
+
+    Equating the unfactored AGMA and ISO root stresses,
+
+        (Ft/(b.mt)).(1/YJ) = (Ft/(b.mn)).YF.YS.Yb.Ye
+        =>  YJ = cos(beta)/(YF.YS.Yb.Ye)
+
+    so both routes measure the same root section and differ only in their
+    factors. AGMA's charted J instead assumes the load at the highest point
+    of single tooth contact with its own tip relief, so a value off the
+    chart can sit 20 to 40 per cent above this one."""
+    d = YFYS * Yeps * Ybeta
+    if d <= 0:
+        return 0.0
+    return math.cos(g["beta"]) / d
+
+
+AGMA_FACTORS = {
+    "Ko": 1.0,          # overload - the duty, AGMA's name for KA
+    "Kv": None,         # dynamic, from Qv; None means work it out
+    "Ks": 1.0,          # size
+    "KH": None,         # load distribution; None means work it out from b/d
+    "KB": 1.0,          # rim thickness - thin-rimmed gears only
+    "ZR": 1.0,          # surface condition
+    "ZN": 1.0,          # stress cycle, pitting
+    "YN": 1.0,          # stress cycle, bending
+    "ZW": 1.0,          # hardness ratio
+    "Ytheta": 1.0,      # temperature
+    "YZ": 1.0,          # reliability
+    "SH": 1.0,
+    "SF": 1.0,
+}
+
+AGMA_FACTOR_MEANING = {
+    "Ko": "overload factor - shock and duty from the driven machine. 1.0 "
+          "is a uniform drive.",
+    "Ks": "size factor - AGMA leaves it at 1.0 until there is evidence for "
+          "more; a coarse-pitch gear may want 1.25 to 1.5.",
+    "KB": "rim thickness factor - above 1.0 only for a thin-rimmed gear "
+          "whose rim bends under the tooth load.",
+    "ZR": "surface condition factor for pitting - above 1.0 for a rough or "
+          "damaged flank.",
+    "ZN": "stress cycle factor for pitting - 1.0 is 1e7 cycles; fewer "
+          "cycles allow more stress.",
+    "YN": "stress cycle factor for bending - 1.0 is 3e6 cycles.",
+    "ZW": "hardness ratio factor - a hard pinion work-hardens a softer "
+          "wheel, which only helps the wheel.",
+    "Ytheta": "temperature factor - 1.0 below about 120 C.",
+    "YZ": "reliability factor - 1.0 is one failure in 100; 1.25 is one in "
+          "10000.",
+}
+
+
+def agma_check(g, torque1_nm, material1, material2, factors=None, quality=7,
+               b=None, speed1_rpm=None):
+    """The ANSI/AGMA 2001-D04 / 2101-D04 strength check.
+
+    This is a different calculation from ISO 6336, not the same one with
+    different labels: the stresses are built from AGMA's own geometry
+    factors Z_I and Y_J and its own K factors, and the allowables are
+    divided rather than multiplied by the safety factor.
+
+        sH = ZE.sqrt( Ft.Ko.Kv.Ks.(KH/(dw1.b)).(ZR/ZI) )
+        sF = Ft.Ko.Kv.Ks.(1/(b.mt)).(KH.KB/YJ)
+        sHP = sHlim.ZN.ZW/(SH.Yt.YZ)      sFP = sFlim.YN/(SF.Yt.YZ)
+
+    Returns the same shape of dict as check(), plus the identity below.
+
+    The one thing worth knowing: with ZR = 1 and a spur gear, AGMA's
+    pitting equation is ALGEBRAICALLY the direct Hertz line solution at the
+    pitch point. Substituting ZI and dw1 = d1.cos(at)/cos(awt) gives
+
+        sH(AGMA)^2 = ZE^2.Ft.K.2.(u+1)/(d1.b.u.cos(at).sin(awt))
+
+    which is the Hertz pressure for two cylinders of radius
+    (d/2).sin(awt). So the ratio sH(ISO)/sH(AGMA) must come out as
+    Ze.Zb.cos(bb).sqrt(cos(awt)/cos(at)) - exactly the ISO-to-Hertz ratio.
+    That identity is checked here, and a breach means one of the two
+    routes is wrong."""
+    f = dict(AGMA_FACTORS)
+    f.update(factors or {})
+    notes = []
+    bw = float(b or min([v for v in (g["b1"], g["b2"]) if v] or [0.0]))
+    if bw <= 0:
+        return {"notes": ["No face width, so there is nothing to check."]}
+    d1 = g["d1"]
+    Ft0 = tangential_force(torque1_nm, d1)
+    Ft, Fr, Fa = force_components(Ft0, g["alpha_t"], g["beta"])
+    out = {"Ft": Ft, "Fr": Fr, "Fa": Fa, "b": bw, "notes": notes,
+           "method": METHOD_ANSI, "quality": quality,
+           "torque1": float(torque1_nm), "torque2": float(torque1_nm) * g["u"]}
+    v = None
+    if speed1_rpm:
+        v = math.pi * d1 * 1e-3 * float(speed1_rpm) / 60.0
+        out["v"] = v
+        out["speed2"] = float(speed1_rpm) / g["u"]
+
+    Ko = float(f["Ko"])
+    Kv = float(f["Kv"]) if f["Kv"] is not None else (
+        dynamic_factor(v, quality) if v else 1.0)
+    Ks = float(f["Ks"])
+    KH = float(f["KH"]) if f["KH"] is not None else face_load_factor(
+        bw, d1, f.get("stiffness", "medium"))
+    KB = float(f["KB"])
+    ZR = float(f["ZR"])
+    mN = load_sharing_ratio(g)
+    ZI = agma_geometry_factor_I(g, mN)
+    ZE = elasticity_factor(material1["E"], material1["nu"],
+                           material2["E"], material2["nu"])
+    out.update({"Ko": Ko, "Kv": Kv, "Ks": Ks, "KH": KH, "KB": KB,
+                "ZR": ZR, "mN": mN, "ZI": ZI, "ZE": ZE,
+                # the ISO names too, so one Results pane serves both routes
+                "KA": Ko, "KHbeta": KH, "KHalpha": 1.0, "ZEfactor": ZE})
+    dw1 = g["dw1"]
+    if ZI <= 0 or dw1 <= 0:
+        notes.append("AGMA's pitting geometry factor came out at zero, so "
+                     "there is no contact stress to report.")
+        return out
+    sH = ZE * math.sqrt(Ft * Ko * Kv * Ks * (KH / (dw1 * bw)) * (ZR / ZI))
+    out["sigma_H"] = sH
+
+    # ---- the identity: AGMA's pitting equation IS the Hertz solution --
+    # Substituting ZI and the true normal load per unit length,
+    # w = Ft.K/(b.cos(awt).cos(bb)), every term cancels except
+    #
+    #     sH(AGMA) / p(Hertz) = sqrt( mN . ZR . cos(bb) )
+    #
+    # so for a spur gear with ZR = 1 the two are the SAME NUMBER, and a
+    # helical gear differs only by the overlap credit mN and the base
+    # helix. Anything else means one of the two is wrong.
+    rho1 = 0.5 * g["dw1"] * math.sin(g["alpha_wt"])
+    rho2 = (-1.0 if g["internal"] else 1.0) * \
+        0.5 * g["dw2"] * math.sin(g["alpha_wt"])
+    w = (Ft * Ko * Kv * Ks * KH
+         / (bw * math.cos(g["alpha_wt"]) * math.cos(g["beta_b"])))
+    pH = hertz_line(w, rho1, rho2, material1["E"], material1["nu"],
+                    material2["E"], material2["nu"])
+    out["sigma_H_hertz"] = pH
+    if pH > 0:
+        ratio = sH / pH
+        expect = math.sqrt(mN * ZR * math.cos(g["beta_b"]))
+        out["H_route_ratio"] = ratio
+        out["H_route_ratio_expected"] = expect
+        if expect > 0 and abs(ratio / expect - 1.0) > 1e-9:
+            notes.append(
+                "AGMA's pitting equation and the direct Hertzian solution "
+                "come out %.6f apart where the algebra says %.6f. They are "
+                "the same formula rearranged, so one of the two is wrong - "
+                "do not use this contact stress." % (ratio, expect))
+
+    # bending: the same real tooth section the ISO route measures
+    for i in (1, 2):
+        zn = g["zn%d" % i]
+        rb = root_bending(g["mn"], zn, g["alpha_n"], g["x%d" % i],
+                          g["df%d" % i], bw, Ft, f.get("Kf", 1.6),
+                          g["ha"])
+        if rb is None:
+            notes.append("The tooth root section of gear %d could not be "
+                         "found, so its bending stress is missing." % i)
+            continue
+        YFYS = rb[5]
+        YJ = agma_geometry_factor_J(g, i, YFYS,
+                                    contact_ratio_factor_F(g["eps_alpha"]),
+                                    helix_factor_F(g["beta"], g["eps_beta"]))
+        out["YJ%d" % i] = YJ
+        out["YFYS%d" % i] = YFYS
+        if YJ <= 0:
+            continue
+        out["sigma_F%d" % i] = (Ft * Ko * Kv * Ks
+                                * (1.0 / (bw * g["mt"]))
+                                * (KH * KB / YJ))
+
+    Yt = float(f["Ytheta"]); YZ = float(f["YZ"])
+    SH = float(f["SH"]); SF = float(f["SF"])
+    ZN = float(f["ZN"]); YN = float(f["YN"]); ZW = float(f["ZW"])
+    for (i, mat) in ((1, material1), (2, material2)):
+        out["sigma_HP%d" % i] = (mat["sigma_Hlim"] * ZN * (ZW if i == 2
+                                                           else 1.0)
+                                 / (SH * Yt * YZ))
+        out["sigma_FP%d" % i] = mat["sigma_Flim"] * YN / (SF * Yt * YZ)
+        if out.get("sigma_H"):
+            out["SH%d" % i] = out["sigma_HP%d" % i] / out["sigma_H"]
+        sf = out.get("sigma_F%d" % i)
+        if sf:
+            out["SF%d" % i] = out["sigma_FP%d" % i] / sf
+    notes.append(
+        "AGMA's bending geometry factor YJ is derived from the tooth root "
+        "section this pair actually has (YJ1 = %.4f, YJ2 = %.4f), not read "
+        "off AGMA's J chart. The chart assumes the load at the highest "
+        "point of single tooth contact with AGMA's own tip relief, so a "
+        "charted J can sit 20 to 40 per cent above these and give a lower "
+        "bending stress." % (out.get("YJ1", 0.0), out.get("YJ2", 0.0)))
+    unset = [k for k in AGMA_FACTOR_MEANING
+             if abs(float(f.get(k, 1.0)) - 1.0) < 1e-12]
+    out["unset_factors"] = unset
+    if unset:
+        notes.append(
+            "These AGMA factors are at 1.0 because nothing was entered for "
+            "them: %s. Each is explained in the Factors dialog."
+            % ", ".join(sorted(unset)))
+    return out
+
+
+def strength(g, torque1_nm, material1, material2, factors=None, quality=7,
+             method=METHOD_ISO, b=None, speed1_rpm=None):
+    """The strength check for whichever method the panel names.
+
+    ANSI/AGMA 2001-D04 is a genuinely different formulation and goes to
+    agma_check; everything else goes to the ISO 6336 Method B route in
+    check(). Offering four names for one calculation would be four labels
+    on one answer, so the note this adds says exactly what each name gets
+    you here.
+
+    ISO 6336 was developed from DIN 3990, and the Method B equations the
+    two share - the zone, elasticity, contact-ratio and helix factors, the
+    dynamic factor, the face and transverse load factors, and the tooth
+    form - are the ones used here. What separates them in practice is the
+    life and material data: DIN 3990's own Z_NT and Y_NT curves and its
+    Part 41 annex for vehicle gears, and CSN 01 4686's material tables.
+    None of that is implemented, every life factor is at 1.0, and so the
+    three names return the same numbers. That is said out loud rather than
+    left to be discovered."""
+    if method == METHOD_ANSI:
+        return agma_check(g, torque1_nm, material1, material2, factors,
+                          quality, b, speed1_rpm)
+    out = check(g, torque1_nm, material1, material2, factors, quality,
+                method, b, speed1_rpm)
+    notes = out.setdefault("notes", [])
+    if method == METHOD_DIN:
+        notes.append(
+            "DIN 3990 shares its Method B equations with ISO 6336, which is "
+            "what ran. The two part company over the life and material data "
+            "- DIN's own Z_NT and Y_NT curves and its Part 41 annex for "
+            "vehicle gears - and none of that is implemented, so this "
+            "answer is identical to the ISO 6336 one.")
+    elif method == METHOD_CSN:
+        notes.append(
+            "CSN 01 4686 follows DIN 3990's formulas with its own material "
+            "and factor tables. The formulas ran; the CSN tables are not "
+            "implemented, so this answer is identical to the ISO 6336 one. "
+            "The accuracy grades under CSN do come from its own table.")
+    return out
+
+
+# Which factors the Factors dialog offers, per method: the key in the
+# factors dict, the label, the range and the number of decimals. The sets
+# are different because the methods are different - an AGMA calculation
+# has no K_Halpha and an ISO one has no rim thickness factor.
+FACTOR_ROWS_ISO = (
+    ("KA", "Application Factor (KA)", 0.5, 5.0, 3),
+    ("Kv", "Dynamic Factor (Kv)", 0.0, 5.0, 4),
+    ("KHbeta", "Face Load Factor, contact (KHb)", 0.0, 5.0, 4),
+    ("KHalpha", "Transverse Load Factor, contact (KHa)", 0.0, 5.0, 4),
+    ("KFbeta", "Face Load Factor, bending (KFb)", 0.0, 5.0, 4),
+    ("KFalpha", "Transverse Load Factor, bending (KFa)", 0.0, 5.0, 4),
+    ("ZNT", "Life Factor, pitting (ZNT)", 0.1, 5.0, 4),
+    ("ZL", "Lubricant Factor (ZL)", 0.1, 2.0, 4),
+    ("ZV", "Velocity Factor (ZV)", 0.1, 2.0, 4),
+    ("ZR", "Roughness Factor (ZR)", 0.1, 2.0, 4),
+    ("ZW", "Work Hardening Factor (ZW)", 0.1, 2.0, 4),
+    ("ZX", "Size Factor, pitting (ZX)", 0.1, 2.0, 4),
+    ("YNT", "Life Factor, bending (YNT)", 0.1, 5.0, 4),
+    ("YdrelT", "Relative Notch Sensitivity (YdrelT)", 0.1, 2.0, 4),
+    ("YRrelT", "Relative Surface Factor (YRrelT)", 0.1, 2.0, 4),
+    ("YX", "Size Factor, bending (YX)", 0.1, 2.0, 4),
+    ("Kf", "Root Fillet Stress Concentration (Kf)", 1.0, 4.0, 3),
+    ("SHmin", "Minimal Factor of Safety, contact", 0.1, 10.0, 3),
+    ("SFmin", "Minimal Factor of Safety, bending", 0.1, 10.0, 3),
+)
+
+FACTOR_ROWS_AGMA = (
+    ("Ko", "Overload Factor (Ko)", 0.5, 5.0, 3),
+    ("Kv", "Dynamic Factor (Kv)", 0.0, 5.0, 4),
+    ("Ks", "Size Factor (Ks)", 0.5, 3.0, 4),
+    ("KH", "Load Distribution Factor (KH)", 0.0, 5.0, 4),
+    ("KB", "Rim Thickness Factor (KB)", 1.0, 3.0, 4),
+    ("ZR", "Surface Condition Factor (ZR)", 0.5, 3.0, 4),
+    ("ZN", "Stress Cycle Factor, pitting (ZN)", 0.1, 5.0, 4),
+    ("YN", "Stress Cycle Factor, bending (YN)", 0.1, 5.0, 4),
+    ("ZW", "Hardness Ratio Factor (ZW)", 0.5, 2.0, 4),
+    ("Ytheta", "Temperature Factor (Yt)", 0.5, 3.0, 4),
+    ("YZ", "Reliability Factor (YZ)", 0.5, 3.0, 4),
+    ("Kf", "Root Fillet Stress Concentration (Kf)", 1.0, 4.0, 3),
+    ("SH", "Factor of Safety, pitting (SH)", 0.1, 10.0, 3),
+    ("SF", "Factor of Safety, bending (SF)", 0.1, 10.0, 3),
+)
+
+# The Legacy ANSI set: AGMA 218.01 / 2001-B88, where the geometry factors
+# are I and J and the elastic coefficient is Cp.
+FACTOR_ROWS_LEGACY = (
+    ("Ko", "Overload Factor (Ko)", 0.5, 5.0, 3),
+    ("Kv", "Dynamic Factor (Kv)", 0.0, 5.0, 4),
+    ("Ks", "Size Factor (Ks)", 0.5, 3.0, 4),
+    ("KH", "Load Distribution Factor (Km)", 0.0, 5.0, 4),
+    ("KB", "Rim Thickness Factor (KB)", 1.0, 3.0, 4),
+    ("ZR", "Surface Condition Factor (Cf)", 0.5, 3.0, 4),
+    ("Kf", "Root Fillet Stress Concentration (Kf)", 1.0, 4.0, 3),
+    ("SH", "Factor of Safety, pitting (SH)", 0.1, 10.0, 3),
+    ("SF", "Factor of Safety, bending (SF)", 0.1, 10.0, 3),
+)
+
+
+def factor_rows(method):
+    """The Factors dialog's rows for one method, and the dict of defaults
+    they edit."""
+    if method == METHOD_ANSI:
+        return FACTOR_ROWS_AGMA, dict(AGMA_FACTORS)
+    return FACTOR_ROWS_ISO, dict(DEFAULT_FACTORS)
+
+
+def factor_meaning(method):
+    """What each factor left at 1.0 actually covers, for the method named."""
+    if method == METHOD_ANSI:
+        return dict(AGMA_FACTOR_MEANING)
+    return dict(UNSET_FACTOR_MEANING)
+
+
 def geometry_warnings(g):
     """Everything about a pair's geometry that an engineer has to be told
     rather than left to notice: undercut, a knife-edge tip, a contact ratio
@@ -1195,7 +1550,32 @@ def geometry_warnings(g):
         elif sa is not None and sa <= 0:
             out.append("Gear %d's teeth come to a point: the correction has "
                        "run out of tooth." % i)
-    if g["eps_alpha"] < 1.0:
+    # A tip circle that does not reach the base circle contributes nothing
+    # to the path of contact, and the sqrt is clamped to zero to keep it
+    # real. That clamp makes the contact ratio read HIGHER than the teeth
+    # can deliver, so it has to be said rather than left in the number.
+    for i in (1, 2):
+        ra = g["da%d" % i] / 2.0
+        rb = g["db%d" % i] / 2.0
+        if (g["internal"] and i == 2 and ra < rb) or \
+                (not (g["internal"] and i == 2) and ra < rb):
+            out.append(
+                "Gear %d's tip circle (%.4f mm diameter) is inside its base "
+                "circle (%.4f mm), so none of its tip is an involute and "
+                "none of it reaches the line of action. The path of contact "
+                "has been clamped at that end, which makes the contact "
+                "ratio below read higher than these teeth can deliver."
+                % (i, g["da%d" % i], g["db%d" % i]))
+    if g["eps_alpha"] <= 0.0:
+        out.append(
+            "The transverse contact ratio is %.4f. A contact ratio cannot "
+            "be negative or zero: the path of contact came out %.4f mm, "
+            "which means the tip circles never reach the line of action and "
+            "these two gears would not touch at all. This is not a gear "
+            "pair - the inputs that produced it are wrong, most often a "
+            "correction or a centre distance that the tooth counts cannot "
+            "reach." % (g["eps_alpha"], g["path"]))
+    elif g["eps_alpha"] < 1.0:
         out.append(
             "The transverse contact ratio is %.4f, below 1: one pair of "
             "teeth lets go before the next takes over, so the drive hammers "
@@ -1212,7 +1592,14 @@ def geometry_warnings(g):
             "assemble: the pinion tips foul the wheel tips as they pass. "
             "About 10 is the practical minimum for a 20 degree pair."
             % (g["z2"] - g["z1"]))
-    if abs(g["k"]) > 1e-9:
+    if abs(g["k"]) > 1.0:
+        out.append(
+            "The tip shortening has come out at %.4f of the module. A real "
+            "one is a few hundredths: anything approaching a whole module "
+            "means the total correction and the centre distance do not "
+            "belong to the same pair, and the tip diameters above are "
+            "nonsense rather than shortened teeth." % g["k"])
+    elif abs(g["k"]) > 1e-9:
         out.append(
             "The tips are shortened by %.4f of the module (k = %.4f) so the "
             "pair keeps its bottom clearance at the opened-up centre "
@@ -1222,6 +1609,397 @@ def geometry_warnings(g):
 
 
 # What the Results pane shows, in the generator's order: (label, key, unit).
+# ---------------------------------------------------------------------------
+# Materials
+#
+# Indicative ISO 6336-5 figures for material quality MQ at the hardness
+# named, which is what a generator can offer before anyone has chosen a
+# supplier. They are close to measured values for these grades, but they are
+# a group minimum and not a certificate: a final calculation belongs on the
+# producer's own data, and the panel says so where it offers them. Each
+# entry is (sigma_Hlim, sigma_Flim, E, nu, hardness note).
+# ---------------------------------------------------------------------------
+GEAR_MATERIALS = {
+    "S235 (St 37), normalized": (315.0, 125.0, 206000.0, 0.30, "120 HB"),
+    "E295 (St 50), normalized": (375.0, 140.0, 206000.0, 0.30, "160 HB"),
+    "C45, normalized": (450.0, 160.0, 206000.0, 0.30, "190 HB"),
+    "C45, quenched and tempered": (530.0, 180.0, 206000.0, 0.30, "220 HB"),
+    "42CrMo4, quenched and tempered": (680.0, 220.0, 206000.0, 0.30,
+                                       "280 HB"),
+    "34CrNiMo6, quenched and tempered": (740.0, 240.0, 206000.0, 0.30,
+                                         "310 HB"),
+    "16MnCr5, case hardened": (1500.0, 430.0, 206000.0, 0.30, "60 HRC"),
+    "18CrNiMo7-6, case hardened": (1500.0, 460.0, 206000.0, 0.30, "60 HRC"),
+    "42CrMo4, nitrided": (1250.0, 425.0, 206000.0, 0.30, "600 HV"),
+    "42CrMo4, induction hardened": (1140.0, 310.0, 206000.0, 0.30, "55 HRC"),
+    "GJL-250 (grey cast iron)": (320.0, 70.0, 118000.0, 0.26, "180 HB"),
+    "GJS-600-3 (nodular iron)": (490.0, 185.0, 173000.0, 0.28, "230 HB"),
+    "GS-52 (cast steel)": (320.0, 140.0, 206000.0, 0.30, "150 HB"),
+    "CuSn12 (tin bronze)": (230.0, 70.0, 110000.0, 0.35, "90 HB"),
+    "PA66 (polyamide)": (35.0, 30.0, 3000.0, 0.40, "-"),
+}
+
+DEFAULT_MATERIAL = "42CrMo4, quenched and tempered"
+
+MATERIAL_WARNING = (
+    "These are indicative ISO 6336-5 figures for material quality MQ at the "
+    "hardness shown. They are a minimum for a group of materials, not a "
+    "certificate for the one you will buy: for a final calculation clear "
+    "the box and enter the producer's own values."
+)
+
+# The treatment decides which flank strength applies and which of the ISO
+# factors are no longer 1.0 - a nitrided flank, for instance, must not be
+# given the work-hardening credit a soft wheel gets.
+HEAT_TREATMENTS = (
+    "Without heat treatment",
+    "Through hardened",
+    "Case hardened (carburized)",
+    "Nitrided",
+    "Nitrocarburized",
+    "Flame or induction hardened, root hardened",
+    "Flame or induction hardened, root not hardened",
+)
+
+# Service life presets, in hours - the values the Required Life field's
+# drop-down offers.
+LIFE_PRESETS = (
+    ("Household machines", 2000.0),
+    ("Hand tools", 1000.0),
+    ("Agricultural machinery", 4000.0),
+    ("Machine tools", 20000.0),
+    ("Industrial gear units", 25000.0),
+    ("Continuous process plant", 100000.0),
+    ("Marine main drives", 50000.0),
+    ("Lifting gear", 8000.0),
+)
+
+
+def material(name):
+    """One material as the strength check wants it, by name.
+
+    An unknown name comes back as the default rather than as None, because
+    a missing material must not silently zero the permissible stress - that
+    would read as a safety factor of zero rather than as a mistake."""
+    v = GEAR_MATERIALS.get(name)
+    if v is None:
+        v = GEAR_MATERIALS[DEFAULT_MATERIAL]
+    return {"name": name if name in GEAR_MATERIALS else DEFAULT_MATERIAL,
+            "sigma_Hlim": v[0], "sigma_Flim": v[1], "E": v[2], "nu": v[3],
+            "hardness": v[4]}
+
+
+def new_model():
+    """The panel's state, as a plain dict.
+
+    Everything the generator holds lives here and nothing is scraped back
+    out of a widget, so the solver reads exactly what the panel shows."""
+    return {
+        # --- Design tab, Common -------------------------------------
+        "guide": GUIDE_MODULE_TEETH,
+        "ratio": 2.0,
+        "internal": False,
+        "size_type": SIZE_MODULE,
+        "mn": 3.0,
+        "dp": 8.0,                     # diametral pitch, 1/in
+        "aw": 90.0,                    # desired centre distance
+        "alpha_n": 20.0,
+        "beta": 0.0,
+        "beta_left": False,            # helix hand, the Flip button
+        "corr_method": CORR_NONE,
+        "x_sum": 0.0,
+        "x1": 0.0, "x2": 0.0,
+        "input_type": INPUT_RATIO,
+        "reach": REACH_CORRECTION,
+        "snap_module": True,
+        # --- Design tab, the two gears ------------------------------
+        "kind1": MODEL_COMPONENT, "kind2": MODEL_COMPONENT,
+        "z1": 18, "z2": 36,
+        "b1": 30.0, "b2": 30.0,
+        "face1": "", "face2": "",
+        "plane1": "", "plane2": "",
+        "flip1": False, "flip2": False,
+        # --- Unit tooth sizes (More) --------------------------------
+        "ha": 1.0, "c": 0.25, "rf": 0.38,
+        "gear2_sizes": False,
+        "ha2": 1.0, "c2": 0.25, "rf2": 0.38,
+        # --- Calculation tab ----------------------------------------
+        "method": METHOD_ISO,
+        "load_type": LOAD_PST,
+        "strength_type": STRENGTH_CHECK,
+        "power": 10.0, "speed": 1500.0, "torque": 63.66,
+        "efficiency": 0.98,
+        "mat1": DEFAULT_MATERIAL, "mat2": DEFAULT_MATERIAL,
+        "mat1_locked": True, "mat2_locked": True,
+        "sHlim1": 0.0, "sFlim1": 0.0, "E1": 0.0, "nu1": 0.0,
+        "sHlim2": 0.0, "sFlim2": 0.0, "E2": 0.0, "nu2": 0.0,
+        "heat1": "Through hardened", "heat2": "Through hardened",
+        "life": 25000.0,
+        "acc_standard": ACCURACY_STANDARDS[0],
+        "quality": 7,
+        "factors": dict(DEFAULT_FACTORS),
+        "SHmin": 1.0, "SFmin": 1.5,
+        # --- placement ----------------------------------------------
+        "centre": [0.0, 0.0, 0.0],
+        "axis": "Z",
+        # --- Preview dialog ------------------------------------------
+        "pin1": 0.0, "pin2": 0.0,       # 0 = use the recommended pin
+        "spank1": 0, "spank2": 0,       # 0 = use the recommended count
+        "show_wires": False,
+    }
+
+
+def model_materials(model):
+    """The two materials the check should use: the library entry while the
+    row is locked, and whatever the user typed once it is not."""
+    out = []
+    for i in (1, 2):
+        m = material(model.get("mat%d" % i))
+        if not model.get("mat%d_locked" % i, True):
+            for (k, mk) in (("sigma_Hlim", "sHlim%d"), ("sigma_Flim", "sFlim%d"),
+                            ("E", "E%d"), ("nu", "nu%d")):
+                v = model.get(mk % i)
+                if v:
+                    m[k] = float(v)
+            m["name"] = "user"
+        out.append(m)
+    return out
+
+
+def pitches(g):
+    """The four circular pitches the Preview dialog lists.
+
+    `p` is the normal circular pitch, the arc from one tooth to the next
+    measured in the normal plane; `pt` is the same arc in the plane of
+    rotation; `pbt` is the transverse base pitch, which is also the
+    spacing of the contact points along the line of action, and `pb` the
+    normal base pitch, which is what a span measurement divides into."""
+    if g is None:
+        return {}
+    return {
+        "p": math.pi * g["mn"],
+        "pt": math.pi * g["mt"],
+        "pbt": math.pi * g["mt"] * math.cos(g["alpha_t"]),
+        "pb": math.pi * g["mn"] * math.cos(g["alpha_n"]),
+    }
+
+
+def _gear_part(g, which):
+    """The one gear's own numbers, so the measurement helpers below do not
+    each have to spell out the 1/2 suffixes."""
+    i = 2 if int(which) == 2 else 1
+    return {
+        "z": g["z%d" % i], "x": g["x%d" % i],
+        "d": g["d%d" % i], "db": g["db%d" % i],
+        "da": g["da%d" % i], "df": g["df%d" % i],
+        "b": g["b%d" % i], "zn": g["zn%d" % i],
+        "internal": bool(g["internal"]) and i == 2,
+    }
+
+
+def span_teeth(g, which):
+    """How many teeth a span measurement should reach across.
+
+    The jaws of a gear-tooth micrometer sit on a line tangent to the base
+    circle, so the two outermost flanks are touched at the radius
+
+        d_M = sqrt(db^2 + W^2)
+
+    and the span is only worth taking if that radius falls on the working
+    part of the flank. Choosing the count so d_M lands on the reference
+    circle puts it in the middle of the flank, which is why this solves
+    W = d sin(at) for the count and then rounds."""
+    if g is None:
+        return 0
+    p = _gear_part(g, which)
+    if p["internal"] or p["db"] <= 0:
+        return 0
+    mn = g["mn"]; an = g["alpha_n"]; at = g["alpha_t"]
+    target = p["d"] * math.sin(at)
+    denom = mn * math.cos(an)
+    if denom <= 0:
+        return 0
+    k = 0.5 + (target / denom - p["z"] * inv(at)
+               - 2.0 * p["x"] * math.tan(an)) / math.pi
+    k = int(round(k))
+    return max(1, min(p["z"] // 2 if p["z"] > 2 else 1, k))
+
+
+def span_measurement(g, which, k=None):
+    """The base tangent length over `k` teeth, the count used, and the
+    diameter at which the jaws touch.
+
+    This is DIN 3960's
+
+        W = mn.cos(an).[pi.(k - 0.5) + z.inv(at)] + 2.x.mn.sin(an)
+
+    measured in the normal plane, so a helical gear's reading is taken
+    with the micrometer turned to the helix. The contact diameter comes
+    back with it because a span whose contact falls below the active root
+    or above the tip is a reading that cannot be taken, and the caller
+    has no other way to know."""
+    if g is None:
+        return None
+    p = _gear_part(g, which)
+    if p["internal"] or p["db"] <= 0:
+        return None
+    if k is None:
+        k = span_teeth(g, which)
+    k = int(k)
+    if k < 1:
+        return None
+    mn = g["mn"]; an = g["alpha_n"]; at = g["alpha_t"]
+    W = (mn * math.cos(an) * (math.pi * (k - 0.5) + p["z"] * inv(at))
+         + 2.0 * p["x"] * mn * math.sin(an))
+    dM = math.sqrt(p["db"] ** 2 + W ** 2)
+    return {"W": W, "k": k, "dM": dM,
+            "reachable": (p["df"] < dM < p["da"])}
+
+
+def best_pin(g, which):
+    """The pin or ball diameter that touches the flank at the reference
+    circle, which is where a measurement is least sensitive to the pin
+    being slightly the wrong size.
+
+    Setting the contact pressure angle to at in the relation below turns
+    the transcendental involute equation into the closed form
+
+        aM = at + pi/(2.z) - 2.x.tan(an)/z
+
+    and the pin follows from dp = db.(tan(aM) - tan(at)). For a 20 degree
+    uncorrected gear this lands near 1.73 modules, which is the figure the
+    pin tables give."""
+    if g is None:
+        return 0.0
+    p = _gear_part(g, which)
+    if p["db"] <= 0 or p["z"] < 1:
+        return 0.0
+    an = g["alpha_n"]; at = g["alpha_t"]
+    sgn = -1.0 if p["internal"] else 1.0
+    aM = at + sgn * (math.pi / (2.0 * p["z"])
+                     - 2.0 * p["x"] * math.tan(an) / p["z"])
+    if not (0.0 < aM < math.pi / 2.0):
+        return 0.0
+    return abs(p["db"] * (math.tan(aM) - math.tan(at)))
+
+
+def over_wires(g, which, pin_d=None):
+    """The dimension over (for an internal gear, between) two wires.
+
+    A pin of radius r nestled in a tooth space has its centre on an
+    involute of the same base circle, rotated by r/rb, so the centre sits
+    at the pressure angle given by
+
+        inv(aM) = dp/db + inv(at) + 2.x.tan(an)/z - pi/(2.z)
+
+    An odd tooth count has no space diametrically opposite, so the two
+    pins are one half-space off and the reading closes by cos(pi/(2.z))."""
+    if g is None:
+        return None
+    p = _gear_part(g, which)
+    if p["db"] <= 0 or p["z"] < 1:
+        return None
+    if pin_d is None:
+        pin_d = best_pin(g, which)
+    pin_d = float(pin_d)
+    if pin_d <= 0:
+        return None
+    an = g["alpha_n"]; at = g["alpha_t"]
+    sgn = -1.0 if p["internal"] else 1.0
+    invM = (sgn * (pin_d / p["db"] - math.pi / (2.0 * p["z"]))
+            + inv(at) + 2.0 * p["x"] * math.tan(an) / p["z"])
+    if invM <= 0:
+        return None
+    aM = inv_inverse(invM)
+    if aM is None:
+        return None
+    # the circle the pin CENTRES sit on - this is a property of one pin and
+    # the flank, and has nothing to do with how many teeth there are
+    d_centre = p["db"] / math.cos(aM)
+    odd = (p["z"] % 2) == 1
+    # ...whereas the distance the two pins actually straddle depends on
+    # whether there is a space opposite. These are deliberately two names:
+    # one value doing both jobs reads correctly and is wrong for odd counts.
+    chord = d_centre * math.cos(math.pi / (2.0 * p["z"])) if odd else d_centre
+    M = chord - pin_d if p["internal"] else chord + pin_d
+    return {"M": M, "pin": pin_d, "alpha_M": aM,
+            "alpha_M_deg": math.degrees(aM),
+            "d_centre": d_centre, "chord": chord, "odd": odd}
+
+
+def chordal(g, which):
+    """The chordal thickness and chordal addendum - what a gear-tooth
+    caliper reads, the chord across one tooth at the reference circle and
+    the depth setting that puts the jaws there.
+
+    The arc thickness st subtends 2.st/d at the centre, so the chord is
+    d.sin(st/d) and the height from chord to tip is da/2 - (d/2).cos(st/d)."""
+    if g is None:
+        return None
+    p = _gear_part(g, which)
+    if p["d"] <= 0:
+        return None
+    an = g["alpha_n"]; beta = g["beta"]
+    sn = g["mn"] * (math.pi / 2.0 + 2.0 * p["x"] * math.tan(an))
+    st = sn / math.cos(beta) if math.cos(beta) != 0 else sn
+    psi = st / p["d"]
+    tc = p["d"] * math.sin(psi)
+    ac = p["da"] / 2.0 - (p["d"] / 2.0) * math.cos(psi)
+    if p["internal"]:
+        # the internal wheel's tooth points inward, so the caliper depth
+        # is measured the other way
+        ac = (p["d"] / 2.0) * math.cos(psi) - p["da"] / 2.0
+    return {"sn": sn, "st": st, "tc": tc, "ac": ac}
+
+
+def measurements(g, which, pin_d=None, span_k=None):
+    """Every per-gear production measurement the Preview dialog lists,
+    flattened into one dict of display-ready values."""
+    if g is None:
+        return {}
+    out = dict(_gear_part(g, which))
+    out.update(pitches(g))
+    out["alpha_t_deg"] = math.degrees(g["alpha_t"])
+    out["alpha_w_deg"] = math.degrees(g["alpha_n"])
+    out["alpha_wt_deg"] = math.degrees(g["alpha_wt"])
+    sp = span_measurement(g, which, span_k)
+    if sp:
+        out["W"] = sp["W"]; out["zW"] = sp["k"]
+        out["W_dM"] = sp["dM"]; out["W_ok"] = sp["reachable"]
+    else:
+        out["W"] = 0.0; out["zW"] = 0; out["W_dM"] = 0.0; out["W_ok"] = False
+    ow = over_wires(g, which, pin_d)
+    if ow:
+        out["M"] = ow["M"]; out["pin"] = ow["pin"]
+        out["M_alpha_deg"] = ow["alpha_M_deg"]; out["M_odd"] = ow["odd"]
+    else:
+        out["M"] = 0.0; out["pin"] = 0.0
+        out["M_alpha_deg"] = 0.0; out["M_odd"] = False
+    ch = chordal(g, which)
+    if ch:
+        out.update(ch)
+    return out
+
+
+PREVIEW_ROWS = (
+    ("Base Circular Pitch (ptb)", "pbt", "mm"),
+    ("Circular Pitch (p)", "p", "mm"),
+    ("Tangential Circular Pitch (pt)", "pt", "mm"),
+    ("Tangential Pressure Angle (at)", "alpha_t_deg", "deg"),
+    ("Operating Pressure Angle (aw)", "alpha_w_deg", "deg"),
+    ("Tangential Operating Pressure Angle (atw)", "alpha_wt_deg", "deg"),
+    ("Pitch Diameter (d)", "d", "mm"),
+    ("Base Circle Diameter (db)", "db", "mm"),
+    ("Root Diameter (df)", "df", "mm"),
+    ("Chordal Dimension W", "W", "mm"),
+    ("Chordal Dimension Teeth (zW)", "zW", ""),
+    ("Dimension Over (Between) Wires (M)", "M", "mm"),
+    ("Wire Diameter (dp)", "pin", "mm"),
+    ("Chordal Thickness (tc)", "tc", "mm"),
+    ("Chordal Addendum (ac)", "ac", "mm"),
+)
+
+
 RESULT_ROWS = (
     ("Center Distance (a)", "aw", "mm"),
     ("Transverse Module (mt)", "mt", "mm"),

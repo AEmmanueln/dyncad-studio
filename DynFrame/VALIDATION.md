@@ -386,6 +386,57 @@ the length and the cost becomes near-linear:
   reference circle to 1e-12, falls monotonically outwards and is undefined
   inside the base circle; contact stress is checked to *be* the Hertz line
   solution at the pitch point.
+- **Spur gear generator** — the engine behind the component generator, each
+  item against a construction that shares no code with it:
+  - `inv()` inverted over 0.01–1.41 rad, worst round trip **7.2e-15 rad**.
+  - The working pressure angle satisfies its own defining equation to
+    **2.1e-17** across external *and* internal pairs.
+  - **a·cos α_t = a_w·cos α_wt to 0.0e+00** — the statement that the base
+    circles do not move when the centres do, which is what a profile shift
+    *is*.
+  - The transverse contact ratio equals the path of contact over the base
+    pitch to **0.0e+00**, built here from the two tangent lengths rather
+    than read from the engine.
+  - **A 30/30 pair balances its specific slips at x₁ = x₂** (0.300000), and
+    the two slips there are equal to 1e-6 — a symmetric problem must not get
+    an asymmetric answer. An 18/54 pair equalises them to 1e-4 with the sum
+    preserved to 1e-9.
+  - The **base tangent length** is (k−1) base pitches plus the base tooth
+    thickness to **2.0e-16**, and m = 1, z = 20 over 3 teeth gives
+    **7.660439 mm** against the published **7.6604**.
+  - The **pin centre circle** matches a circle nestled into the tooth space
+    by brute force — scan, golden-section refine, bisect on the fit — to
+    **3.6e-16** over spur, helical, odd and corrected gears. The recommended
+    pin runs 1.68–1.77 modules, the ~1.7 the pin tables give, and is derived
+    (α_M = α_t + π/2z − 2x·tanα_n/z) rather than tabulated.
+  - **ISO contact stress / direct Hertz pressure = Z_ε·Z_β·cos β_b·
+    √(cos α_wt/cos α_t) to 2.2e-16.** The two routes are one stress, not two
+    opinions, and the panel checks this on every run.
+  - **AGMA's Z_I is the Hertzian geometry at the pitch point**, so on a spur
+    gear AGMA's contact stress *is* the Hertz pressure to the digit, and on a
+    helical one differs only by √(m_N·Z_R·cos β_b) — verified to **3.3e-16**.
+  - ISO and AGMA on the same pair give **1204.54** and **1338.13 N/mm²**, an
+    11.1 % difference: the contact-ratio credit ISO gives and AGMA does not.
+    DIN returns ISO's number *and the notes say so*.
+  - **Z_H = 2.4946** against the textbook 2.495. **Z_E = 189.81** at
+    E = 206000, which is ISO 6336's 189.8, *and* **191.65** at E = 210000,
+    which is the older 191.6 — the same formula at two values of E, checked
+    both ways so one remembered number cannot stand in for the formula.
+  - **K_v = 1.4203** at ISO grade 11 and 5 m/s against AGMA's chart ≈1.42,
+    and K_v **rises** as the ISO grade coarsens (1.077 → 1.420 over grades
+    6–11). This ran *backwards* once — AGMA's Q_v counts the opposite way to
+    the ISO grade — so the direction is asserted, not just the value.
+  - The tooth thickness measured off the **generated outline** agrees with
+    the involute formula to **1.2e-04** over six gears at three radii each,
+    including 14.5° and 25° teeth. Measured *above* the reference circle on
+    purpose: there the thickness is half the circular pitch whatever the
+    pressure angle, so a check there passes even on a profile built from the
+    wrong angle — and the suite asserts that the wrong unit moves it by
+    **41 %**, so the check is a check.
+  - A pair whose path of contact comes out **negative** is reported as
+    impossible in words — along with a tip circle inside its own base circle
+    and a tip shortening of whole modules — rather than printed as a contact
+    ratio of −8.8181. A sane internal pair raises nothing.
 - **Cams** — every law moves the follower exactly h; only cycloidal and the
   polynomials start **and** finish at zero acceleration; peak accelerations
   are asserted in order (parabolic 40.5 < harmonic 50.0 < 3-4-5 58.5 <
@@ -580,6 +631,50 @@ beam flange); pile groups are analysed under a rigid cap, so their
 geotechnical capacity and group (shadowing) effects are still EN 1997 work
 done separately; automatic code detailing/drawings. CFD stays with OpenFOAM
 (see `CFD_with_OpenFOAM.md`).
+
+### What the spur gear generator does *not* do
+
+Said here rather than left to be discovered:
+
+- **The full ISO 6336 life, lubricant and surface factor set is not
+  implemented.** Z_NT, Z_L, Z_V, Z_R, Z_W, Z_X, Y_NT, Y_drelT, Y_RrelT and
+  Y_X default to 1.0, and so do AGMA's Z_N, Y_N, Z_W, Y_θ and Y_Z. They are
+  editable in the Factors dialog, and **every one still at 1.0 is named in
+  the Summary of Messages on every run** with what it covers. A safety
+  factor computed with them at unity is an endurance-limit figure at
+  reference conditions, not a life calculation, and the Required Life field
+  records the requirement without yet feeding a life factor.
+- **DIN 3990 and CSN 01 4686 return the ISO 6336 numbers.** The Method B
+  equations are shared — ISO 6336 was developed from DIN 3990 — and those
+  are what run. What separates the standards in practice is their own life
+  and material data (DIN's Z_NT/Y_NT curves and its Part 41 vehicle-gear
+  annex, CSN's material tables), and none of that is implemented. The panel
+  says so in the Summary of Messages rather than letting three menu entries
+  imply three calculations. Only the CSN **accuracy grades** come from its
+  own table.
+- **AGMA's Y_J is derived, not charted.** It is computed from the tooth root
+  section this pair actually has, via Y_J = cos β/(Y_F·Y_S·Y_β·Y_ε), so both
+  routes measure the same tooth. AGMA's charted J assumes the load at the
+  highest point of single tooth contact with AGMA's own tip-relief
+  assumptions, so a value off the chart can sit **20–40 % above** this one
+  and give a lower bending stress. The notes say this every run.
+- **The material figures are indicative, not certified.** 15 grades with ISO
+  6336-5 quality MQ values at a stated hardness: a group minimum, close to
+  measured values for those grades but not a certificate for the steel you
+  will buy. The panel carries the warning and the row unlocks for the
+  producer's own data.
+- **Heat treatment is recorded, not applied.** Choosing a treatment stores
+  it; it does not alter the allowable stresses or switch factors on. Pick a
+  material whose treatment matches.
+- **Feature placement is not an assembly feature.** FreeCAD has no assembly
+  context here, so a gear set to *Feature* is placed as its own solid at the
+  same position. The geometry is identical; the parent link is not — and the
+  panel says so.
+- **Facewidth, bore, hub and web are not strength-checked as a blank.** The
+  tooth is checked; the body carrying it is not.
+- **The teeth-mesh and rack animations are kinematic pictures**, drawn from
+  the geometry at a sequence of angles. They are not a contact analysis and
+  show no load, deflection or transmission error.
 
 On the generated gear and cam solids: the **profiles** are validated above
 without FreeCAD, which is where the geometry actually lives. The few lines

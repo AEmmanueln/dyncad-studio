@@ -40,6 +40,17 @@ class W(object):
         s._enabled = True
         s._text = str(a[0]) if a and isinstance(a[0], str) else ""
         s._tip = ""
+        # Every Qt widget can be shown and hidden, so every widget here
+        # tracks it. Left to __getattr__, isVisible() would come back as an
+        # invented object that is always truthy, and a test for "this field
+        # is hidden" could never fail - which is how a test ends up written
+        # to pass rather than to check.
+        s._vis = True
+        # Real geometry, because a paintEvent asks for it: left to
+        # __getattr__, width() comes back as an invented widget and the
+        # first max(60, self.width()) raises a TypeError the preview
+        # swallows, so a drawing test passes having drawn nothing.
+        s._w, s._h = 640, 480
         for nm in ("clicked", "toggled", "currentIndexChanged", "valueChanged",
                    "stateChanged", "timeout"):
             setattr(s, nm, Sig())
@@ -55,7 +66,12 @@ class W(object):
 
     def __call__(s, *a, **k): return W()
     # layout
-    def addWidget(s, w, *a): s.children.append(w)
+    def addWidget(s, w, *a):
+        s.children.append(w)
+        if isinstance(w, Radio):
+            group = [c for c in s.children if isinstance(c, Radio)]
+            for r in group:
+                r._sibs = group
     def addLayout(s, w, *a): s.children.append(w)
     def addRow(s, *a):
         s.rows.append(a)
@@ -67,13 +83,52 @@ class W(object):
     def text(s): return s._text
     def setToolTip(s, t): s._tip = str(t)
     def toolTip(s): return s._tip
+    # geometry
+    def resize(s, w, h=None):
+        if h is None:
+            s._w, s._h = int(getattr(w, "_w", 640)), int(getattr(w, "_h", 480))
+        else:
+            s._w, s._h = int(w), int(h)
+    def width(s): return s._w
+    def height(s): return s._h
+    def setMinimumWidth(s, v): s._w = max(s._w, int(v))
+    def setMinimumHeight(s, v): s._h = max(s._h, int(v))
+    def setFixedWidth(s, v): s._w = int(v)
+    def setFixedHeight(s, v): s._h = int(v)
+    # visibility
+    def setVisible(s, b): s._vis = bool(b)
+    def isVisible(s): return s._vis
+    def show(s): s._vis = True
+    def hide(s): s._vis = False
     def setCheckable(s, b): s._checkable = bool(b)
     def setChecked(s, b):
         s._checked = bool(b); s.toggled.emit(bool(b))
     def isChecked(s): return s._checked
     def setEnabled(s, b): s._enabled = bool(b)
     def isEnabled(s): return s._enabled
-    def isVisible(s): return True
+
+
+class Radio(W):
+    """QRadioButton: auto-exclusive among the radios in the same layout,
+    as Qt makes it. Without that, checking one leaves its siblings checked
+    and a panel reading "which of these is on" gets whichever comes first
+    - which looks like the panel ignoring the click."""
+    def __init__(s, *a, **k):
+        W.__init__(s, *a, **k)
+        # set here rather than read with a getattr default: __getattr__
+        # invents a widget for any name it does not know, so the default
+        # of a getattr on this class is never reached.
+        s._sibs = [s]
+
+    def setChecked(s, b):
+        b = bool(b)
+        if b:
+            for sib in s._sibs:
+                if sib is not s and sib._checked:
+                    sib._checked = False
+                    sib.toggled.emit(False)
+        s._checked = b
+        s.toggled.emit(b)
 
 
 class Combo(W):
@@ -147,7 +202,42 @@ class Group(W):
         b.toggled.connect(off)
 
 
-_WIDGETS = {"QComboBox": Combo, "QDoubleSpinBox": Spin, "QButtonGroup": Group}
+class PointF(object):
+    """QPointF / QPoint: a real pair of numbers. A paint routine works out
+    where something goes and then asks the point where that was, so a
+    point that invents its own x() turns every int(p.x()) into a TypeError
+    the preview catches - and the drawing test passes having drawn
+    nothing."""
+    def __init__(s, x=0.0, y=0.0):
+        s._x = float(x); s._y = float(y)
+    def x(s): return s._x
+    def y(s): return s._y
+    def setX(s, v): s._x = float(v)
+    def setY(s, v): s._y = float(v)
+    def __repr__(s): return "PointF(%g, %g)" % (s._x, s._y)
+
+
+class SizeF(object):
+    """QSize / QSizeF."""
+    def __init__(s, w=0, h=0):
+        s._w = w; s._h = h
+    def width(s): return s._w
+    def height(s): return s._h
+
+
+class PolygonF(object):
+    """QPolygonF: keeps the points it was handed, so a test can count them."""
+    def __init__(s, pts=None):
+        s.pts = list(pts or [])
+    def append(s, p): s.pts.append(p)
+    def count(s): return len(s.pts)
+    def __len__(s): return len(s.pts)
+
+
+_WIDGETS = {"QComboBox": Combo, "QDoubleSpinBox": Spin, "QButtonGroup": Group,
+            "QPointF": PointF, "QPoint": PointF,
+            "QSize": SizeF, "QSizeF": SizeF,
+            "QPolygonF": PolygonF, "QPolygon": PolygonF}
 
 
 def _qt_module(name):
@@ -185,10 +275,52 @@ _PARAM = Param()
 
 
 class Vec(object):
+    """FreeCAD.Vector, with the arithmetic it actually has.
+
+    Geometry code adds and subtracts vectors and asks for a Length; a Vec
+    that cannot do that stops the first build routine that touches it, so
+    the arithmetic is here rather than in whichever test needed it."""
     def __init__(s, x=0.0, y=0.0, z=0.0):
         if hasattr(x, "x"):
             x, y, z = x.x, x.y, x.z
         s.x, s.y, s.z = float(x), float(y), float(z)
+
+    def __sub__(s, o): return Vec(s.x - o.x, s.y - o.y, s.z - o.z)
+    def __add__(s, o): return Vec(s.x + o.x, s.y + o.y, s.z + o.z)
+    def __mul__(s, k): return Vec(s.x * k, s.y * k, s.z * k)
+    __rmul__ = __mul__
+
+    def __neg__(s): return Vec(-s.x, -s.y, -s.z)
+    def __eq__(s, o):
+        return (hasattr(o, "x") and s.x == o.x and s.y == o.y
+                and s.z == o.z)
+    def __hash__(s): return hash((s.x, s.y, s.z))
+    def __repr__(s): return "Vec(%g, %g, %g)" % (s.x, s.y, s.z)
+
+    @property
+    def Length(s):
+        return (s.x * s.x + s.y * s.y + s.z * s.z) ** 0.5
+
+    def multiply(s, k):
+        s.x, s.y, s.z = s.x * k, s.y * k, s.z * k
+        return s
+    def add(s, o): return s + o
+    def sub(s, o): return s - o
+    def dot(s, o): return s.x * o.x + s.y * o.y + s.z * o.z
+    def cross(s, o):
+        return Vec(s.y * o.z - s.z * o.y, s.z * o.x - s.x * o.z,
+                   s.x * o.y - s.y * o.x)
+    def normalize(s):
+        L = s.Length
+        if L > 0:
+            s.x, s.y, s.z = s.x / L, s.y / L, s.z / L
+        return s
+    def getAngle(s, o):
+        import math
+        a, b = s.Length, o.Length
+        if a <= 0 or b <= 0:
+            return 0.0
+        return math.acos(max(-1.0, min(1.0, s.dot(o) / (a * b))))
     def distanceToPoint(s, o):
         return ((s.x - o.x) ** 2 + (s.y - o.y) ** 2 + (s.z - o.z) ** 2) ** 0.5
 
@@ -229,12 +361,24 @@ class TreeItem(W):
     """QTreeWidgetItem: keeps its column texts, its per-column data and its
     children, because the panel identifies what is selected by the tag it
     attached to column 0."""
-    def __init__(s, cols=None, *a, **k):
+    def __init__(s, first=None, cols=None, *a, **k):
         W.__init__(s, *a, **k)
+        # Qt takes either QTreeWidgetItem(strings) or
+        # QTreeWidgetItem(parent, strings), and a panel is entitled to use
+        # the second: a stub that only models the first makes correct code
+        # fail a test, which teaches the wrong lesson.
+        parent = None
+        if isinstance(first, (Tree, TreeItem)):
+            parent, cols = first, cols
+        elif first is not None:
+            cols = first
         s.cols = [str(c) for c in (cols or [])]
         s.data_ = {}
         s.kids = []
         s.expanded = False
+        if parent is not None:
+            parent.addChild(s) if isinstance(parent, TreeItem) \
+                else parent.addTopLevelItem(s)
     def setData(s, col, role, val): s.data_[(col, role)] = val
     def data(s, col, role): return s.data_.get((col, role))
     def text(s, col):
@@ -320,17 +464,64 @@ class Tabs(W):
 
 
 class Vis(W):
-    """A widget whose visibility is real, so a panel that hides a toolbar
-    row can be checked on having hidden it."""
-    def __init__(s, *a, **k):
-        W.__init__(s, *a, **k); s._vis = True
-    def setVisible(s, b): s._vis = bool(b)
-    def isVisible(s): return s._vis
-    def show(s): s._vis = True
-    def hide(s): s._vis = False
+    """Visibility now lives on W, where Qt puts it. Kept as a name because
+    the widget map and the suites refer to it."""
 
 
-_WIDGETS.update({"QSpinBox": IntSpin, "QTreeWidget": Tree,
+_WIDGETS.update({"QRadioButton": Radio,
+                 "QSpinBox": IntSpin, "QTreeWidget": Tree,
                  "QTreeWidgetItem": TreeItem, "QListWidget": ListW,
                  "QTabWidget": Tabs, "QPushButton": Vis,
                  "QGroupBox": Vis, "QWidget": Vis})
+
+
+class FakeDoc(object):
+    def __init__(s):
+        s.objs = []
+        s.sheets = {}
+        s.trans = []
+        s.recomputed = 0
+
+    def openTransaction(s, n): s.trans.append(("open", n))
+    def commitTransaction(s): s.trans.append(("commit",))
+    def abortTransaction(s): s.trans.append(("abort",))
+    def recompute(s): s.recomputed += 1
+
+    def addObject(s, typ, name):
+        o = FakeObj(typ, name + str(len(s.objs)), name)
+        s.objs.append(o)
+        if typ.startswith("Spreadsheet"):
+            s.sheets[name] = o
+        return o
+
+    def getObject(s, name): return s.sheets.get(name)
+    def getObjectsByLabel(s, lab):
+        return [o for o in s.objs if getattr(o, "Label", None) == lab]
+
+    @property
+    def Objects(s): return list(s.objs)
+
+
+class FakeObj(object):
+    """A document object with NO catch-all __getattr__, so hasattr() tells
+    the truth: that is what makes _set() go through addProperty the way it
+    does in FreeCAD, instead of silently setting a plain attribute."""
+
+    def __init__(s, typ, name, label):
+        s.TypeId = typ
+        s.Name = name
+        s.Label = label
+        s.props = {}
+        s.cells = {}
+        s.members = []
+
+    def addProperty(s, typ, name, *a, **k):
+        s.props[name] = typ
+        setattr(s, name, None)
+        return s
+
+    # spreadsheet
+    def set(s, k, v): s.cells[k] = v
+    def clearAll(s): s.cells.clear()
+    # group
+    def addObject(s, o): s.members.append(o)

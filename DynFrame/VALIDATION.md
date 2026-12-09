@@ -323,6 +323,25 @@ the length and the cost becomes near-linear:
   error need not — and its **sign is always the same**, the drawn tooth
   always the thin one, which is the safe side. Tip shortening is checked to
   move the tip and leave the root alone.
+- **Mono-symmetry in M_cr** — `z_j` was computed and then dropped, on the
+  grounds that its sign wasn't known. Dropping it is **not neutral**: it
+  overstates M_cr for the orientation that puts the smaller flange in
+  compression, which is the one that buckles first. The three-factor form
+  (C₂z_g − C₃z_j) is now in, M_cr is evaluated **both ways up**, and the check
+  takes the lower. Every doubly symmetric section has z_j = 0 and both
+  orientations return the identical value — bit for bit what it returned
+  before — and so does a channel, whose asymmetry belongs to the shear centre
+  and not to z_j. On the mono-symmetric ones the two orientations straddle
+  the old answer and show how far the wrong side of it it was: **T 100×100×10
+  15 % high, T 120×120×12 19 %, L 100×100×10 24 %**, with M_cr ratios of
+  1.33 to 1.54 between the two ways up. The sign z_j carries is confirmed
+  against which half of the section actually has the greater ∫x²dA, worked
+  out by clipping the section at its centroid — two unrelated routes to the
+  same fact, which is what makes the sign something other than a
+  recollection. The formula is checked to be C₁t₁(√(a + (C₃z_j)²) + C₃z_j) to
+  1e-6 at four values of z_j, C₃ is checked to enter only as the product
+  C₃z_j, and load height and mono-symmetry are checked to combine as the
+  single term they are.
 - **Rolled radii on channels, angles and tees** — a section is now described
   once, as its sharp outline plus a radius per corner, and one rounding
   routine serves concave root fillets and convex toes alike. A right-angle

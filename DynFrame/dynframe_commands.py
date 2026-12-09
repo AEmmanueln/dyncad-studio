@@ -5718,12 +5718,13 @@ def _zj_monosym(db):
     far more than the reverse and the section is much more stable with the
     big flange in compression than with the small one.
 
-    It is COMPUTED but deliberately NOT yet fed into Mcr: the sign of the
-    term depends on which flange the moment puts in compression, and the
-    member check tracks the magnitude of the moment rather than its
-    direction. Reporting the number and leaving it out is honest; applying
-    it with a sign that may be inverted would raise Mcr on exactly the
-    sections where the error is largest."""
+    The sign of the term depends on which flange the moment puts in
+    compression, and the member check tracks the magnitude of the moment
+    rather than its direction - so rather than guess the sign, `_mcr_pair`
+    evaluates Mcr BOTH ways and the check uses the lower. Leaving the term
+    out altogether, which is what this did before, is not the safe choice:
+    it overstates Mcr for the orientation that puts the smaller flange in
+    compression, which is exactly the one that buckles first."""
     cons = db.get("_contours")
     Iz = db.get("Iz", 0.0)
     if not cons or Iz <= 0.0:
@@ -5732,14 +5733,24 @@ def _zj_monosym(db):
     return zs - (_poly_moment(cons, 2, 1) + _poly_moment(cons, 0, 3)) / (2.0 * Iz)
 
 
-def _mcr(db, E, G, L, C1, C2=0.0, zg=0.0):
+def _mcr(db, E, G, L, C1, C2=0.0, zg=0.0, C3=1.0, zj=0.0):
     """Elastic critical moment for major-axis lateral-torsional buckling, fork
     supports (EN 1993-1-1 / ENV 1993-1-1 F.2 general form):
-      Mcr = C1 (pi^2 E Iz/L^2) [ sqrt( Iw/Iz + L^2 G It/(pi^2 E Iz) + (C2 zg)^2 )
-            - C2 zg ]
-    C2 and zg (load height above the shear centre, +ve = destabilising top-flange
-    load) model a transverse load not applied at the shear centre; C2=zg=0 gives
-    the uniform-moment case. None for sections not susceptible to LTB."""
+
+      Mcr = C1 (pi^2 E Iz/L^2) [ sqrt( Iw/Iz + L^2 G It/(pi^2 E Iz)
+                                       + (C2 zg - C3 zj)^2 )
+            - (C2 zg - C3 zj) ]
+
+    C2 and zg (load height above the shear centre, +ve = destabilising
+    top-flange load) model a transverse load not applied at the shear
+    centre. C3 and zj are the MONO-SYMMETRY term: zj is zero for any section
+    symmetric about the axis it bends about, and for a tee or an
+    unequal-flange girder it is what makes the section far more stable with
+    the big flange in compression than with the small one. C3 = 1 is the
+    uniform-moment value.
+
+    zj = 0 reproduces the doubly symmetric form exactly, so every symmetric
+    section is unaffected. None for sections not susceptible to LTB."""
     import math
     if db["kind"] in ("box", "CHS", "round"):
         return None
@@ -5747,9 +5758,52 @@ def _mcr(db, E, G, L, C1, C2=0.0, zg=0.0):
     if Imin <= 0 or L <= 0:
         return None
     t1 = math.pi ** 2 * E * Imin / L ** 2
-    inside = (db["Iw"] / Imin + L ** 2 * G * db["It"] / (math.pi ** 2 * E * Imin)
-              + (C2 * zg) ** 2)
-    return C1 * t1 * (inside ** 0.5 - C2 * zg)
+    term = C2 * zg - C3 * zj
+    inside = (db["Iw"] / Imin + L ** 2 * G * db["It"]
+              / (math.pi ** 2 * E * Imin) + term ** 2)
+    return C1 * t1 * (inside ** 0.5 - term)
+
+
+def _stiffer_flange(db):
+    """Which way up a mono-symmetric section is stiffer against lateral
+    buckling: +1 if the flange ABOVE the centroid has the greater minor-axis
+    second moment of its own, -1 if it is the one below, 0 if they match.
+
+    Worked out from the geometry - clip the section at the centroid and
+    integrate y^2 dA over each half - rather than from the sign convention
+    of zj, so it cannot be inverted by a convention being read backwards.
+    The compression flange is the one that buckles sideways, and it does so
+    restrained by whatever stiffness it has; the half with more of it is the
+    stable one to put in compression."""
+    cons = db.get("_contours")
+    if not cons:
+        return 0
+    up = [c for c in (_clip(list(cont), 1, 0.0, True) for cont in cons) if c]
+    dn = [c for c in (_clip(list(cont), 1, 0.0, False) for cont in cons) if c]
+    iu = _poly_moment(up, 2, 0) if up else 0.0
+    idn = _poly_moment(dn, 2, 0) if dn else 0.0
+    if abs(iu - idn) <= 1e-9 * max(1.0, abs(iu) + abs(idn)):
+        return 0
+    return 1 if iu > idn else -1
+
+
+def _mcr_pair(db, E, G, L, C1, C2=0.0, zg=0.0, C3=1.0):
+    """Mcr for a mono-symmetric section both ways up.
+
+    Returns (Mcr_low, Mcr_high, zj, stiffer) where Mcr_low is the
+    orientation with the LESS stiff flange in compression - the one a check
+    must use when it does not know which way round the member is - and
+    `stiffer` is +1/-1/0 from _stiffer_flange. For a symmetric section
+    zj = 0 and the two are equal, so nothing changes.
+
+    Evaluating both and taking the lower is the only safe reading of a term
+    whose sign the member forces do not pin down."""
+    zj = db.get("zj", 0.0) or 0.0
+    m1 = _mcr(db, E, G, L, C1, C2, zg, C3, abs(zj))
+    m2 = _mcr(db, E, G, L, C1, C2, zg, C3, -abs(zj))
+    if m1 is None or m2 is None:
+        return None, None, zj, 0
+    return min(m1, m2), max(m1, m2), zj, _stiffer_flange(db)
 
 
 def _chi_lt(lam_lt, hb):
@@ -5804,7 +5858,7 @@ def _mn_reduced_I(db, fy, N, Mpl_maj, Mpl_min, gM0=1.0):
 
 def _ec3_member_check(db, fy, E, G, N, My, Mz, Lcr_maj, Lcr_min, Lltb,
                       C1, Cmy, Cmz, CmLT, gM0, gM1, susceptible=None,
-                      C2=0.0, zg=0.0, Vy=0.0, Vz=0.0):
+                      C2=0.0, zg=0.0, Vy=0.0, Vz=0.0, C3=1.0):
     """Full EN 1993-1-1 member verification. My/Mz are the stored moments
     about the section's local y/z (Iy/Iz) axes; the major axis is the larger-I
     one. Returns a dict of class, resistances, reduction factors and the
@@ -5901,7 +5955,10 @@ def _ec3_member_check(db, fy, E, G, N, My, Mz, Lcr_maj, Lcr_min, Lltb,
         lam_min = (NRk / Ncr_min) ** 0.5
         chiy = _chi_buckling(lam_maj, _ALPHA_CURVE[cmaj])
         chiz = _chi_buckling(lam_min, _ALPHA_CURVE[cmin])
-    Mc = _mcr(db, E, G, Lltb, C1, C2, zg)
+    # Mono-symmetric sections have two different Mcr, one for each way up,
+    # and the member forces do not say which way this one is: the check takes
+    # the lower. For every symmetric section zj = 0 and the two coincide.
+    Mc, Mc_hi, zj_sec, zj_side = _mcr_pair(db, E, G, Lltb, C1, C2, zg, C3)
     if Mc is not None and Mc > 0:
         lam_lt = (Wy_lt * fy / Mc) ** 0.5
         chiLT = _chi_lt(lam_lt, db.get("hb", 2.0))
@@ -5936,7 +5993,9 @@ def _ec3_member_check(db, fy, E, G, N, My, Mz, Lcr_maj, Lcr_min, Lltb,
     return {"cls": cls, "cdetail": cdetail, "plastic": plastic, "Mmaj": Mmaj,
             "Mmin": Mmin, "U_sec": U_sec, "U61": U61, "U62": U62, "U": U,
             "gov": gov, "chiy": chiy, "chiz": chiz, "chiLT": chiLT,
-            "lam_lt": lam_lt, "Mcr": Mc, "NcRd": NcRd, "McyRd": McyRd0,
+            "lam_lt": lam_lt, "Mcr": Mc, "Mcr_hi": Mc_hi,
+            "zj": zj_sec, "zj_side": zj_side, "NcRd": NcRd,
+            "McyRd": McyRd0,
             "MbRd": MbRd, "curves": (cmaj, cmin), "rho_v": rho_v,
             "VplwRd": VplwRd, "Vmaj": Vmaj, "eff": eff,
             "sec_mode": sec_mode, "MNmaj": MNmaj, "MNmin": MNmin,
@@ -11792,6 +11851,7 @@ class CodeCheck:
         zgfac = self._LOADPOS.get(vals.get("loadpos", "At shear centre"), 0.0)
         susc = {"Auto": None, "Yes": True, "No (restrained)": False}[vals.get("susc", "Auto")]
         rows = []; worst = 0.0; worstbar = "-"; skipped = 0; cls4 = 0
+        nmono = 0; mono_gain = 1.0
         ratio_map = {}        # member Name -> (per-station U list, governing U)
         doc.openTransaction("DynFrame: code check")
         for o in bars:
@@ -11815,6 +11875,9 @@ class CodeCheck:
             ratio_map[str(o.Name)] = (list(ratios), float(U))
             if r["cls"] >= 4:
                 cls4 += 1
+            if abs(r.get("zj", 0.0)) > 1e-6 and r.get("Mcr") and r.get("Mcr_hi"):
+                nmono += 1
+                mono_gain = max(mono_gain, r["Mcr_hi"] / r["Mcr"])
             verdict = "OK" if U <= 1.0 else "FAIL"
             rows.append((str(o.Label), _elem_section(o), r["cls"], N / 1e3,
                          r["Mmaj"] / 1e6, r["Mmin"] / 1e6, r["chiLT"],
@@ -11887,6 +11950,16 @@ class CodeCheck:
         if skipped:
             notes += ("\n%d member(s) skipped (non-steel material or section not "
                       "in the library)." % skipped)
+        if nmono:
+            notes += ("\n%d member(s) have a MONO-SYMMETRIC section (a tee, an "
+                      "angle, an unequal-flange girder), which has a different "
+                      "Mcr each way up - up to %.2f times higher with the "
+                      "stiffer flange in compression. The member forces do not "
+                      "say which way round the member is, so the check has "
+                      "taken the LOWER. If you know the orientation and want "
+                      "the benefit, that is a deliberate decision to make per "
+                      "member, not something to assume."
+                      % (nmono, mono_gain))
         if cls4:
             notes += ("\n%d Class-4 member(s): checked on EFFECTIVE properties "
                       "(EN 1993-1-5 effective widths: A_eff in compression, "
@@ -11909,9 +11982,16 @@ class CodeCheck:
              "chi_LT and both interaction utilisations, and 'Show Result / "
              "Diagram' now offers 'Ratio' - the utilisation drawn ALONG each "
              "member (red = 1.0, the code limit), like Robot's ratio map.%s\n\n"
-             "Section properties use "
-             "the idealised (sharp-corner) profile, so the torsion constant is "
-             "marginally conservative versus a rolled section with root fillets." %
+             "Rolled I, H and UB sections carry their ROOT FILLETS, and the "
+             "torsion constant is obtained by solving the Prandtl stress "
+             "function over the real outline rather than summing three "
+             "rectangles - which is 17-29 %% low on a rolled section, because "
+             "the fillet material carries torsion. Channels, angles and tees "
+             "are modelled sharp unless you give their radii in "
+             "sections_user.csv; sharp is a few per cent light in area, and "
+             "for a tapered-flange channel the taper and the fillets pull "
+             "opposite ways, so it is not reliably the safe way to be "
+             "wrong." %
              (len(rows), worst, worstbar,
               "PASS" if worst <= 1.0 else "FAIL - over-stressed members", notes))
 

@@ -5381,6 +5381,84 @@ print("  a negative radius, a misspelt one and one that does not belong to "
       "accepted because a sharp corner is a real answer")
 print("rolled radii OK")
 
+# ── mono-symmetry in Mcr ─────────────────────────────────────────────
+# zj was computed and then dropped, on the grounds that its sign was not
+# known. Dropping it is not neutral: it OVERSTATES Mcr for the orientation
+# that puts the smaller flange in compression, which is the one that buckles
+# first. So Mcr is now evaluated both ways up and the check takes the lower.
+print("\n== Mono-symmetry in Mcr (EN 1993-1-1 / ENV F.2 three-factor) ==")
+_E, _Gs, _L = 210000.0, 80769.0, 4000.0
+# a doubly symmetric section is untouched, to the last bit
+for _nm in ("IPE 300", "HEA 200", "HEB 200", "SHS 100x100x6"):
+    _db = C._section_db(_nm)
+    _lo, _hi, _zj, _st = C._mcr_pair(_db, _E, _Gs, _L, 1.0)
+    _m0 = C._mcr(_db, _E, _Gs, _L, 1.0)
+    assert abs(_zj) < 1e-6, (_nm, _zj)
+    if _m0 is None:
+        assert _lo is None, _nm
+        continue
+    assert _lo == _hi == _m0, (_nm, _lo, _hi, _m0)
+print("  every doubly symmetric section has zj = 0 and both orientations "
+      "return the identical Mcr - bit for bit the value it returned before")
+# a channel bends about an axis it IS symmetric about, so zj = 0 as well:
+# its asymmetry moves the shear centre, which is a different term
+assert abs(C._section_db("UPN 200").get("zj", 0.0)) < 1e-6
+print("  a channel too: it is symmetric about the axis it bends about, so "
+      "its asymmetry belongs to the shear centre and not to zj")
+# the mono-symmetric ones: the two orientations straddle the old answer, and
+# the old answer was the UNSAFE side of the true one
+_seen = 0
+for _nm in ("T 100x100x10", "T 120x120x12", "L 100x100x10"):
+    _db = C._section_db(_nm)
+    if _db is None:
+        continue
+    _lo, _hi, _zj, _st = C._mcr_pair(_db, _E, _Gs, _L, 1.0)
+    _m0 = C._mcr(_db, _E, _Gs, _L, 1.0)
+    assert abs(_zj) > 1.0, (_nm, _zj)
+    assert _lo < _m0 < _hi, (_nm, _lo, _m0, _hi)
+    assert _hi / _lo > 1.2, (_nm, _hi / _lo)
+    # the sign zj carries and the side the GEOMETRY says is stiffer must
+    # agree - two unrelated routes to the same fact, which is what makes the
+    # sign convention something other than a recollection
+    assert _st != 0 and (_zj > 0) == (_st > 0), (_nm, _zj, _st)
+    _seen += 1
+    print("  %-14s zj = %+7.2f mm, stiffer flange %s the centroid: Mcr "
+          "%.2f / %.2f kNm either way up (%.2fx), and dropping zj gave "
+          "%.2f - %.0f %% HIGH on the weak orientation"
+          % (_nm, _zj, "above" if _st > 0 else "below", _lo / 1e6, _hi / 1e6,
+             _hi / _lo, _m0 / 1e6, 100.0 * (_m0 / _lo - 1.0)))
+assert _seen >= 2, _seen
+print("  the sign zj carries agrees with which half of the section actually "
+      "has the greater y^2 dA, on every one of them")
+# the formula itself: with the load at the shear centre the three-factor
+# form must reduce to C1 t1 (sqrt(a + (C3 zj)^2) + C3 zj)
+_db = C._section_db("T 120x120x12")
+_Imin = min(_db["Iz"], _db["Iy"])
+_t1 = _mtb.pi ** 2 * _E * _Imin / _L ** 2
+_aa = (_db["Iw"] / _Imin
+       + _L ** 2 * _Gs * _db["It"] / (_mtb.pi ** 2 * _E * _Imin))
+for _z in (-20.0, 0.0, 12.5, 38.084):
+    _want = _t1 * (_mtb.sqrt(_aa + _z * _z) + _z)
+    _got = C._mcr(_db, _E, _Gs, _L, 1.0, 0.0, 0.0, 1.0, _z)
+    assert abs(_got - _want) < 1e-6 * max(1.0, abs(_want)), (_z, _got, _want)
+# and C3 only ever appears multiplied by zj
+assert abs(C._mcr(_db, _E, _Gs, _L, 1.0, 0.0, 0.0, 2.0, 10.0)
+           - C._mcr(_db, _E, _Gs, _L, 1.0, 0.0, 0.0, 1.0, 20.0)) < 1e-9
+assert abs(C._mcr(_db, _E, _Gs, _L, 1.0, 0.0, 0.0, 7.0, 0.0)
+           - C._mcr(_db, _E, _Gs, _L, 1.0)) < 1e-9
+print("  the three-factor form is C1 t1 (sqrt(a + (C3 zj)^2) + C3 zj) to "
+      "1e-6 at four values of zj including zero, C3 enters only as the "
+      "product C3*zj, and C3 with zj = 0 changes nothing")
+# load height and mono-symmetry combine as (C2 zg - C3 zj), one term
+_c2, _zg2 = 0.5, 30.0
+_term = _c2 * _zg2 - 1.0 * 38.084
+_want = _t1 * (_mtb.sqrt(_aa + _term ** 2) - _term)
+_got = C._mcr(_db, _E, _Gs, _L, 1.0, _c2, _zg2, 1.0, 38.084)
+assert abs(_got - _want) < 1e-6 * _want, (_got, _want)
+print("  destabilising load height and mono-symmetry enter as the single "
+      "term (C2 zg - C3 zj), so they can and do cancel")
+print("mono-symmetric Mcr OK")
+
 # =====================================================================
 # Rolled sections against the catalogue, not against an idealisation
 # =====================================================================

@@ -48,6 +48,14 @@ that float around for springs are a minefield of unit conventions.
   end forces and satisfy equilibrium rather than being integrated.
   Deflection, slope at each bearing, bending, torsion and von Mises at every
   station. Reads a `ShaftInput` sheet of SEG / BEARING / FORCE / TORQUE rows.
+- **Mono-symmetric M_cr** — a tee, an angle or an unequal-flange girder has a
+  different elastic critical moment each way up: with the stiffer flange in
+  compression it is 1.3 to 1.5 times higher on the library's own sections.
+  The member forces don't say which way round the member is, so the check
+  evaluates both and takes the lower, and the summary says how much is being
+  left on the table and that claiming it is a per-member decision about
+  orientation. Doubly symmetric sections are untouched — z_j is zero and the
+  value is bit for bit what it was.
 - **Custom Section** — any size from any table joins the library for good.
   Rolled sections carry their radii too: `r` at the root or heel, `r2` on a
   toe or leg end, and for a tapered-flange channel the flange thickness at

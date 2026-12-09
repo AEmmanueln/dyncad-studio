@@ -7781,5 +7781,124 @@ print("  an NU ignoring thrust, a thrust bearing given radial load, too "
 
 print("bearing generator OK")
 
+print("\n== V-belt generator (trajectory, factors, slip) ==")
+import dynframe_vbelt as _VB
+import math as _vmath
+
+# ---- Autodesk's belt length formula IS the exact open-belt length -----
+# Ld = 2C sin(b/2) + (pi/2)(Dd1+Dd2) + (pi/180)(90-b/2)(Dd2-Dd1) with
+# b = 2 arccos((Dd2-Dd1)/2C) looks nothing like 2C cos(g) + (pi+2g)R +
+# (pi-2g)r, and is the same thing: g = 90 - b/2. The two are written out
+# independently here, so if either is ever edited the other catches it.
+_w = 0.0
+for _d, _D, _C in ((160, 400, 600), (100, 100, 500), (80, 630, 400),
+                   (250, 280, 1000), (112, 1000, 700), (63, 71, 95),
+                   (90, 900, 1200), (200, 200, 2000)):
+    _w = max(_w, abs(_VB.datum_length(_d, _D, _C)
+                     - _VB.exact_length(_d, _D, _C)))
+assert _w < 1e-9, _w
+print("  the published belt length formula and the exact open-belt "
+      "geometry agree to %.1e mm over 8 drives - Inventor uses the exact "
+      "length, not the series expansion everyone quotes" % _w)
+
+# ---- c1 carries its own reference condition --------------------------
+assert abs(_VB.c1_arc_of_contact(180.0) - 1.0) < 1e-15
+_prev = 0.0
+for _b in range(20, 181, 2):
+    _c = _VB.c1_arc_of_contact(float(_b))
+    assert _c > _prev, _b
+    _prev = _c
+print("  c1 = 5/4 (1 - 5^(-beta/180)) is exactly 1.000000000000000 at "
+      "beta = 180 and rises monotonically to it from 20 degrees: the "
+      "formula states its own reference condition instead of relying on "
+      "a table being normalised")
+
+# ---- the trajectory solver against the closed form, and the invariant --
+_w = 0.0
+for _d, _D, _C in ((160, 400, 600), (80, 630, 400), (63, 71, 95)):
+    _r = _VB.belt_path([(0.0, 0.0, _d / 2.0, 1.0),
+                        (float(_C), 0.0, _D / 2.0, 1.0)])
+    _w = max(_w, abs(_r["length"] - _VB.datum_length(_d, _D, _C)))
+assert _w < 1e-9, _w
+_lay = {
+    "3 pulleys": [(0, 0, 80, 1), (600, 0, 200, 1), (300, 400, 60, 1)],
+    "outside idler": [(0, 0, 80, 1), (600, 0, 200, 1), (300, 90, 40, -1)],
+    "two outside": [(0, 0, 100, 1), (800, 0, 100, 1), (560, 140, 40, -1),
+                    (240, 140, 40, -1)],
+    "5 pulleys": [(0, 0, 60, 1), (400, -200, 150, 1), (900, 0, 90, 1),
+                  (700, 300, 50, 1), (200, 320, 110, 1)],
+}
+_wt = 0.0
+for _nm, _p in _lay.items():
+    _p = [(float(a), float(b), float(c), float(sg)) for a, b, c, sg in _p]
+    _r = _VB.belt_path(_p)
+    assert _r is not None, _nm
+    _wt = max(_wt, abs(_VB.total_turning(_p, _r["wrap"]) - 2.0 * _vmath.pi))
+assert _wt < 1e-12, _wt
+print("  the general trajectory solver matches that closed form to %.1e "
+      "mm on two pulleys, and every layout up to five pulleys - inside "
+      "idlers, outside idlers, two of them - turns through exactly 2 pi "
+      "to %.1e rad. That invariant is the one a two-pulley check cannot "
+      "give you: a sign error in the wrap direction leaves the length "
+      "plausible and moves the turning off 2 pi." % (_w, _wt))
+
+# ---- the sliding pulley lands on the length asked for ----------------
+_base = [(0.0, 0.0, 80.0, 1.0), (600.0, 0.0, 200.0, 1.0),
+         (300.0, 400.0, 60.0, 1.0)]
+_t, _res, _pp = _VB.slide_to_length(_base, 2, (300.0, 250.0), (0.0, 1.0),
+                                    2400.0)
+assert abs(_res["length"] - 2400.0) < 1e-6
+assert abs(_VB.total_turning(_pp, _res["wrap"]) - 2.0 * _vmath.pi) < 1e-12
+_w = 0.0
+for _d, _D, _L in ((160, 400, 2100), (100, 250, 1600), (80, 630, 2500)):
+    _C = _VB.centre_distance(_d, _D, float(_L))
+    _w = max(_w, abs(_VB.datum_length(_d, _D, _C) - _L))
+assert _w < 1e-8, _w
+print("  the sliding pulley is placed by iteration to hit a standard "
+      "belt length to 1e-6 mm with the turning invariant still exact, "
+      "and inverting the length for centre distance round-trips to "
+      "%.1e mm" % _w)
+
+# ---- what the slip curve's runaway point means -----------------------
+# Inverting the capstan relation and putting it back is a round trip and
+# proves nothing. What is worth stating is the VALUE it lands on.
+_fe = _VB.PHI_RUNAWAY_F_EFF
+_f38 = _fe * _vmath.sin(_vmath.radians(38.0) / 2.0)
+assert 0.49 < _fe < 0.50 and 0.15 < _f38 < 0.17
+assert _VB.slip(0.70) is None
+_prev = -1.0
+for _i in range(0, 66, 5):
+    _s = _VB.slip(_i / 100.0)
+    assert _s is not None and _s > _prev, (_i, _s)
+    _prev = _s
+print("  the published slip curve was measured off the source image, not "
+      "recalled, and runs away at phi = %.3f. Through the capstan "
+      "relation that is an effective friction coefficient of %.3f at 180 "
+      "degrees of wrap, so %.3f behind a 38 degree groove - rubber on "
+      "cast iron. The chart is CONSISTENT with the mechanics; it is not "
+      "derived from them, and this is a sanity check, not a proof."
+      % (_VB.PHI_RUNAWAY, _fe, _f38))
+
+# ---- the factor tables are read the way the source says --------------
+assert abs(_VB.c4_number_of_belts(2) - 0.975) < 1e-12
+assert abs(_VB.c5_number_of_pulleys(4.5) - 0.835) < 1e-12
+assert _VB.c4_number_of_belts(0.5) == 1.0 and _VB.c4_number_of_belts(1e6) == 0.85
+print("  c4 and c5 are the published tables read with linear "
+      "interpolation as the source directs, and held flat beyond their "
+      "last entry rather than extrapolated off the end")
+
+# ---- and the one thing it will not do --------------------------------
+assert _VB.belt_power_rating(None, 1.0, 1.0, 1.0, 1.0) is None
+assert _VB.have_section("SPA") is False
+assert _VB.SECTIONS == {}
+print("  no belt section data is carried, so there is no power rating: "
+      "belt_power_rating returns None rather than a number, and "
+      "have_section says so. The trajectory, the arc of contact, the "
+      "forces, the slip and c1/c4/c5 are geometry and mechanics and are "
+      "all here; PRB, the standard lengths and c3 are catalogue data and "
+      "are not.")
+
+print("vbelt engine OK")
+
 
 print("\nALL RUNTIME CHECKS PASSED")

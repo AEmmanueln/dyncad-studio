@@ -31,7 +31,7 @@ DF = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 MODULES = ["dynframe_commands.py", "dynframe_profiles.py",
            "dynframe_shaft.py", "dynframe_gear.py",
-           "dynframe_bearing.py", "InitGui.py",
+           "dynframe_bearing.py", "dynframe_vbelt.py", "InitGui.py",
            "update_dynframe.py"]
 
 

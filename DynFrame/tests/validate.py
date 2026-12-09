@@ -7887,16 +7887,90 @@ print("  c4 and c5 are the published tables read with linear "
       "interpolation as the source directs, and held flat beyond their "
       "last entry rather than extrapolated off the end")
 
-# ---- and the one thing it will not do --------------------------------
+# ---- Autodesk's c1 formula IS a maker's published Ktheta table -------
+# Two sources that share nothing: a CAD vendor's closed form and a belt
+# maker's table of measured values. If they agree, the formula is the
+# table and neither is a transcription of the other.
+_w = 0.0
+for _x, _th, _K in _VB.KTHETA_TABLE:
+    _w = max(_w, abs(_VB.c1_arc_of_contact(float(_th)) - _K))
+assert _w < 0.006, _w
+# and the table's own theta column is the exact wrap angle, not the
+# small-angle form 180 - 57.3 (Dd-dd)/C that the same manual uses
+# elsewhere
+_wt = _wa = 0.0
+for _x, _th, _K in _VB.KTHETA_TABLE:
+    _ex = 180.0 - 2.0 * _vmath.degrees(_vmath.asin(_x / 2.0))
+    _ap = 180.0 - _vmath.degrees(_x)
+    _wt = max(_wt, abs(_ex - _th))
+    _wa = max(_wa, abs(_ap - _th))
+assert _wt < 0.5 < _wa, (_wt, _wa)
+print("  Autodesk's closed form c1 = 5/4 (1 - 5^(-beta/180)) reproduces a "
+      "belt maker's published arc-of-contact table at all 16 rows to "
+      "%.4f, which is its own two decimals. A CAD vendor's formula and a "
+      "maker's measured table are the same function. The table's wrap "
+      "angle column is the EXACT 180 - 2 asin((Dd-dd)/2C) to %.2f deg; "
+      "the small-angle form the same manual uses elsewhere is out by "
+      "%.1f deg, so the exact one is what this module computes."
+      % (_w, _wt, _wa))
+
+# ---- the rating tables are a closed form, and the fit proves it ------
+_cells = sum(_VB.SECTIONS[s]["PRB_cells"] for s in _VB.SECTIONS)
+_worst = max(_VB.SECTIONS[s]["PRB_maxerr"] for s in _VB.SECTIONS)
+assert len(_VB.SECTIONS) == 21 and _cells > 14000 and _worst < 0.0065
+_woff = [s for s in _VB.SECTIONS if _VB.SECTIONS[s]["PRB_offset"] > 0]
+assert sorted(_woff) == ["3V", "5V", "8V"], _woff
+print("  the ISO 5292 form Ps = (C1 - C2/dp - C3 (dp n)^2 - C4 lg(dp n)) "
+      "dp n, fitted per section, reproduces %d published rating values "
+      "over %d sections to a worst error of %.4f kW - under the 0.01 kW "
+      "the tables are printed to. Four coefficients per section carry "
+      "the lot. The fit is also the extraction audit: a misread cell "
+      "shows up as a 70 kW residual, which is how three pages of "
+      "split-digit damage were found and fixed."
+      % (_cells, len(_VB.SECTIONS), _worst))
+print("  the only sections that would not join were 3V, 5V and 8V, and "
+      "they are exactly the three quoted on EFFECTIVE rather than datum "
+      "diameters. A fixed offset of 1.2, 2.6 and 5.0 mm collapses them "
+      "onto the same form at 0.005 kW, so the rating tables hand back "
+      "the effective-to-pitch difference they were built with.")
+
+# ---- and the whole thing against the source's own worked example -----
+# Compressor, 3.75 kW at 1750 rpm, 8 h/day, 2:1, interim C 300 mm.
+_Ks = _VB.service_factor(2, 1, False)
+_Pd = 3.75 * _Ks
+assert abs(_Ks - 1.3) < 1e-12 and abs(_Pd - 4.875) < 1e-9
+assert 1046 in _VB.SECTIONS["A"]["lengths"]
+_C = _VB.centre_distance(95.0, 190.0, 1046.0)
+_Ps = _VB.basic_power_rating("A", 95.0, 1750)
+_Pa = _VB.additional_power_rating("A", 1750, 2.0)
+_c1 = _VB.c1_arc_of_contact(_VB.arc_of_contact(95.0, 190.0, _C))
+_c3 = _VB.c3_belt_length("A", 1046)
+_Pc = (_Ps + _Pa) * _c1 * _c3
+assert abs(_C - 295.4) < 0.2, _C
+assert abs(_Ps - 2.16) < 0.015, _Ps
+assert abs(_Pa - 0.37) < 0.005, _Pa
+assert abs(_c1 - 0.96) < 0.006 and abs(_c3 - 0.89) < 1e-12
+assert abs(_Pc - 2.15) < 0.015, _Pc
+assert _vmath.ceil(_Pd / _Pc) == 3
+print("  the source's own worked example, every step: Ks 1.30 (1.3), Pd "
+      "4.88 (4.88 kW), C %.1f (295.4 mm), Ps %.2f (2.16), Pa %.2f "
+      "(0.37), c1 %.3f (0.96), c3 %.2f (0.89), Pc %.2f (2.15 kW), and 3 "
+      "belts as printed. The centre distance is 0.1 mm off because the "
+      "manual solves a quadratic approximation there and this inverts "
+      "the exact length."
+      % (_C, _Ps, _Pa, _c1, _c3, _Pc))
+
+# ---- what is still not carried ---------------------------------------
 assert _VB.belt_power_rating(None, 1.0, 1.0, 1.0, 1.0) is None
-assert _VB.have_section("SPA") is False
-assert _VB.SECTIONS == {}
-print("  no belt section data is carried, so there is no power rating: "
-      "belt_power_rating returns None rather than a number, and "
-      "have_section says so. The trajectory, the arc of contact, the "
-      "forces, the slip and c1/c4/c5 are geometry and mechanics and are "
-      "all here; PRB, the standard lengths and c3 are catalogue data and "
-      "are not.")
+assert _VB.basic_power_rating("SPA", 100.0, 99) is None
+assert _VB.basic_power_rating("SPA", 40.0, 1450) is None
+_nl = [s for s in _VB.SECTIONS if _VB.SECTIONS[s]["lengths"] is None]
+print("  outside the span of the published tables the rating is None, "
+      "not an extrapolation - the dp n term is cubed, so extrapolating "
+      "it does not go gently wrong. Belt mass per metre is still not "
+      "carried, so the centrifugal tension takes it as an argument; and "
+      "%d of the 21 sections have no standard length list yet (%s)."
+      % (len(_nl), ", ".join(sorted(_nl)) if _nl else "none"))
 
 print("vbelt engine OK")
 

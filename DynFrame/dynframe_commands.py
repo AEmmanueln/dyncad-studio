@@ -23947,6 +23947,91 @@ def _wrap(layout):
     return w
 
 
+def _flat_face(pts, z=0.0):
+    """A planar face from a closed list of (x, y)."""
+    if not pts or len(pts) < 3:
+        return None
+    v = [FreeCAD.Vector(float(q[0]), float(q[1]), float(z)) for q in pts]
+    if (v[0] - v[-1]).Length > 1e-9:
+        v.append(v[0])
+    else:
+        v[-1] = v[0]
+    try:
+        return Part.Face(Part.makePolygon(v))
+    except Exception as e:
+        FreeCAD.Console.PrintError("DynFrame: face from outline failed "
+                                   "(%s)\n" % e)
+        return None
+
+
+def _disc_solid(outline, thick, bore=0.0, hub_d=0.0, web_d=0.0, web_t=0.0):
+    """A disc blank from a closed outline, and the volume it ought to have.
+
+    The outline is extruded to `thick`, the bore is bored through, and if a
+    web is asked for it is cut from both faces between the hub and the rim,
+    leaving the web centred in the width. Returns (solid, expected volume),
+    the volume worked out from the exact polygon area rather than from the
+    shape - so the caller can print both and any disagreement between this
+    module's arithmetic and the modelling kernel shows up at once."""
+    import math
+    face = _flat_face(outline)
+    if face is None or thick <= 0.0:
+        return None, 0.0
+    try:
+        solid = face.extrude(FreeCAD.Vector(0, 0, float(thick)))
+    except Exception as e:
+        FreeCAD.Console.PrintError("DynFrame: blank extrude failed (%s)\n" % e)
+        return None, 0.0
+    area = abs(_poly_area(outline))
+    vol = area * float(thick)
+    rb = max(0.0, float(bore)) / 2.0
+    rh = max(0.0, float(hub_d)) / 2.0
+    rw = max(0.0, float(web_d)) / 2.0
+    cuts = []
+    if rb > 1e-9:
+        cuts.append(Part.makeCylinder(rb, thick + 2.0,
+                                      FreeCAD.Vector(0, 0, -1.0),
+                                      FreeCAD.Vector(0, 0, 1)))
+        vol -= math.pi * rb * rb * thick
+    if rw > rh + 1e-9 and 1e-9 < web_t < thick:
+        d = (float(thick) - float(web_t)) / 2.0
+        for z0 in (-0.0, float(thick) - d):
+            ring = Part.makeCylinder(rw, d, FreeCAD.Vector(0, 0, z0),
+                                     FreeCAD.Vector(0, 0, 1))
+            if rh > 1e-9:
+                ring = ring.cut(Part.makeCylinder(
+                    rh, d + 2.0, FreeCAD.Vector(0, 0, z0 - 1.0),
+                    FreeCAD.Vector(0, 0, 1)))
+            cuts.append(ring)
+        vol -= 2.0 * math.pi * (rw * rw - rh * rh) * d
+    for t in cuts:
+        try:
+            solid = solid.cut(t)
+        except Exception as e:
+            FreeCAD.Console.PrintError("DynFrame: blank cut failed (%s)\n" % e)
+    return solid, vol
+
+
+def _place_disc(doc, solid, label, centre=None, normal=None):
+    """Put a disc blank in the document, standing on the XY plane at
+    `centre` unless told otherwise."""
+    o = doc.addObject("Part::Feature", label)
+    o.Shape = solid
+    if centre is not None:
+        try:
+            o.Placement = FreeCAD.Placement(
+                FreeCAD.Vector(centre[0], centre[1],
+                               centre[2] if len(centre) > 2 else 0.0),
+                FreeCAD.Rotation())
+        except Exception:
+            pass
+    try:
+        group(doc).addObject(o)
+    except Exception:
+        pass
+    return o
+
+
 def _shaft_axis_dir(axis, flip):
     v = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(axis, (0.0, 0.0, 1.0))
     if flip:

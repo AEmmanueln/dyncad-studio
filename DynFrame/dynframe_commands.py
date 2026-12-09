@@ -2464,12 +2464,12 @@ def _user_section_report():
 
 
 class CustomSection:
-    _KINDS = {"I / H section (I)": ("I", "h, b, tw, tf"),
-              "Channel (U)": ("U", "h, b, tw, tf"),
-              "Angle (L)": ("L", "a, b, t"),
+    _KINDS = {"I / H section (I)": ("I", "h, b, tw, tf (+ r)"),
+              "Channel (U)": ("U", "h, b, tw, tf (+ r, r2, tf2)"),
+              "Angle (L)": ("L", "a, b, t (+ r, r2)"),
               "Square / rectangular hollow (box)": ("box", "b, h, t"),
               "Circular hollow (CHS)": ("CHS", "d, t"),
-              "Tee (T)": ("T", "h, b, t"),
+              "Tee (T)": ("T", "h, b, t (+ r, r2)"),
               "Flat bar (flat)": ("flat", "b, t"),
               "Round bar (round)": ("round", "d")}
 
@@ -2520,6 +2520,23 @@ class CustomSection:
              "kind": "float", "default": 0.0, "decimals": 2},
             {"key": "d", "label": "d  - diameter (CHS, round)",
              "kind": "float", "default": 0.0, "decimals": 2},
+            {"key": "_r", "kind": "info", "default":
+             "The rolled radii, if your table gives them. Leave them at "
+             "zero for the sharp-cornered idealisation the built-in "
+             "channels, angles and tees use - which is a few per cent "
+             "light, because on an IPE 300 the four root fillets are "
+             "193 mm2 of the 5381.\n\nFor a TAPERED-flange channel, tf is "
+             "the flange thickness at the web face and tf2 the thickness at "
+             "the toe. Two thicknesses off the drawing, not a slope: a "
+             "tapered channel's catalogue thickness is quoted partway along "
+             "the flange, so reading it as the root thickness and applying "
+             "the standard's slope loses about a tenth of the area."},
+            {"key": "r", "label": "r   - root fillet / heel (I, U, L, T)",
+             "kind": "float", "default": 0.0, "decimals": 2, "min": 0.0},
+            {"key": "r2", "label": "r2  - toe / leg-end radius (U, L, T)",
+             "kind": "float", "default": 0.0, "decimals": 2, "min": 0.0},
+            {"key": "tf2", "label": "tf2 - flange thickness at the toe (U)",
+             "kind": "float", "default": 0.0, "decimals": 2, "min": 0.0},
         ])
         if not vals:
             return
@@ -2532,6 +2549,11 @@ class CustomSection:
             return
         dims = {k: float(vals.get(k, 0.0)) for k in ("h", "b", "a", "tw",
                                                      "tf", "t", "d")}
+        # the radii go in only when they were actually given, so a row stays
+        # as short as the section is simple
+        for _k in ("r", "r2", "tf2"):
+            if float(vals.get(_k, 0.0)) > 0.0:
+                dims[_k] = float(vals[_k])
         fam = str(vals.get("fam", "")).strip() or ("%s - custom"
                                                    % vals.get("std", "Custom"))
         try:
@@ -4866,17 +4888,19 @@ def _poly_for(kind, d):
         # describe two different sections
         return [profiles.ibeam_points(d["h"], d["b"], d["tw"], d["tf"],
                                       d.get("r", 0.0))]
+    # U, L and T go through the same builders as the geometry, radii and
+    # flange taper included, for the same reason the I does: the drawn member
+    # and the section the checks run on must not be two different things
     if kind == "U":
-        h, b, tw, tf = d["h"], d["b"], d["tw"], d["tf"]
-        return [recentre([(0, 0), (b, 0), (b, tf), (tw, tf),
-                          (tw, h - tf), (b, h - tf), (b, h), (0, h)])]
+        return [recentre(profiles.channel_points(
+            d["h"], d["b"], d["tw"], d["tf"], d.get("r", 0.0),
+            d.get("r2", 0.0), d.get("tf2", 0.0)))]
     if kind == "L":
-        a, b, t = d["a"], d["b"], d["t"]
-        return [recentre([(0, 0), (a, 0), (a, t), (t, t), (t, b), (0, b)])]
+        return [recentre(profiles.angle_points(
+            d["a"], d["b"], d["t"], d.get("r", 0.0), d.get("r2", 0.0)))]
     if kind == "T":
-        h, b, t = d["h"], d["b"], d["t"]; cx = b / 2.0
-        return [recentre([(cx - t / 2.0, 0), (cx + t / 2.0, 0), (cx + t / 2.0, h - t),
-                         (b, h - t), (b, h), (0, h), (0, h - t), (cx - t / 2.0, h - t)])]
+        return [recentre(profiles.tee_points(
+            d["h"], d["b"], d["t"], d.get("r", 0.0), d.get("r2", 0.0)))]
     if kind == "box":
         b, h, t = d["b"], d["h"], d["t"]
         return [rect(b, h), rect(b - 2 * t, h - 2 * t)]

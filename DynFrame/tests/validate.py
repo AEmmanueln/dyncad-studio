@@ -5250,6 +5250,137 @@ print("  the shipped sections_user.csv is a documented template with no "
       "invented rows in it")
 print("catalogue + user sections OK")
 
+# ── rolled radii on channels, angles and tees ────────────────────────
+# A section is described once, as its sharp outline plus a radius per
+# corner, and one rounding routine serves concave root fillets and convex
+# toes alike. The radii themselves are NOT in this library for the standard
+# channels and angles, because they are table data and a recalled table is
+# worse than none; what is here is the ability to carry them, so whoever has
+# the catalogue gets the real section.
+print("\n== Rolled radii on U, L and T ==")
+
+
+def _ar(_pts):
+    _A = 0.0
+    for _i in range(len(_pts)):
+        _x1, _y1 = _pts[_i]
+        _x2, _y2 = _pts[(_i + 1) % len(_pts)]
+        _A += _x1 * _y2 - _x2 * _y1
+    return abs(_A) / 2.0
+
+
+_Q = (1.0 - _mtb.pi / 4.0)              # the area a right-angle fillet moves
+# zero radius is the identity, not an approximation of it: every sharp
+# section in the library is byte-for-byte what it was
+_sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+assert _IFP.round_polygon(_sq, [0.0] * 4) == _sq
+assert _IFP.channel_points(200.0, 75.0, 8.5, 11.5) == [
+    (0.0, 0.0), (75.0, 0.0), (75.0, 11.5), (8.5, 11.5),
+    (8.5, 188.5), (75.0, 188.5), (75.0, 200.0), (0.0, 200.0)]
+assert _IFP.angle_points(100.0, 100.0, 10.0) == [
+    (0.0, 0.0), (100.0, 0.0), (100.0, 10.0), (10.0, 10.0),
+    (10.0, 100.0), (0.0, 100.0)]
+print("  radius 0 is the identity: the sharp channel, angle and tee are the "
+      "exact vertex lists they always were")
+# convex: a rounded square loses (4 - pi)r^2
+for _r in (1.0, 2.0, 3.0):
+    _g = _ar(_IFP.round_polygon(_sq, [_r] * 4, nseg=400))
+    assert abs(_g - (100.0 - 4.0 * _Q * _r * _r)) < 1e-4, (_r, _g)
+# concave: an L's heel fillet gains exactly one right-angle fillet
+_l0 = _ar(_IFP.angle_points(100.0, 100.0, 10.0))
+for _r in (5.0, 12.0):
+    _g = _ar(_IFP.angle_points(100.0, 100.0, 10.0, _r, 0.0, nseg=400))
+    assert abs(_g - (_l0 + _Q * _r * _r)) < 1e-3, (_r, _g)
+# and a channel gains exactly two
+_c0 = _ar(_IFP.channel_points(200.0, 75.0, 8.5, 11.5))
+_g = _ar(_IFP.channel_points(200.0, 75.0, 8.5, 11.5, 11.5, 0.0, nseg=400))
+assert abs(_g - (_c0 + 2.0 * _Q * 11.5 ** 2)) < 1e-2, _g
+print("  a right-angle fillet moves exactly (1-pi/4)r^2: checked convex on "
+      "a square (3 radii), concave on an L (1 fillet) and on a channel (2)")
+# ---- the cross-check that makes the general routine trustworthy ------
+# The I-beam's fillets were built by hand, arc by arc, and validated against
+# the published areas. The general corner rounding reaches them by a
+# completely different route - tangent lengths from the turn angle - so if
+# the two agree there is nothing left for either to be wrong about.
+_x1, _xw = 75.0, 3.55
+_y1, _yf = 150.0, 139.3
+_isharp = [(-_x1, -_y1), (_x1, -_y1), (_x1, -_yf), (_xw, -_yf),
+           (_xw, _yf), (_x1, _yf), (_x1, _y1), (-_x1, _y1),
+           (-_x1, _yf), (-_xw, _yf), (-_xw, -_yf), (-_x1, -_yf)]
+_irad = [0.0, 0.0, 0.0, 15.0, 15.0, 0.0, 0.0, 0.0, 0.0, 15.0, 15.0, 0.0]
+for _n in (16, 64):
+    _a1 = _ar(_IFP.ibeam_points(300.0, 150.0, 7.1, 10.7, 15.0, nseg=_n))
+    _a2 = _ar(_IFP.round_polygon(_isharp, _irad, nseg=_n))
+    assert abs(_a1 - _a2) < 1e-9, (_n, _a1, _a2)
+print("  it reproduces the hand-built IPE 300 fillets to %.0e mm2 at the "
+      "default sampling - two unrelated constructions, one answer"
+      % abs(_a1 - _a2))
+# at nseg=16 the chorded arc is out by a ten-thousandth of the section
+_ex = _c0 + 2.0 * _Q * 11.5 ** 2
+_got16 = _ar(_IFP.channel_points(200.0, 75.0, 8.5, 11.5, 11.5, 0.0))
+assert abs(_got16 - _ex) / _ex < 2e-4, (_got16, _ex)
+print("  and the 16-chord arc is %.1e of the section out, high, because an "
+      "inscribed concave arc leaves a sliver of material"
+      % (abs(_got16 - _ex) / _ex))
+# a radius too big for its corner is cut down to fit, not allowed to turn
+# the outline inside out
+# The heel of an L 100x100x10 has 90 mm of edge each side of it, so the
+# largest fillet that fits is exactly r = 90 - and asking for 400 must give
+# precisely that, not something merely finite.
+_big = _IFP.angle_points(100.0, 100.0, 10.0, 400.0, 0.0, nseg=400)
+_fit = _ar(_IFP.angle_points(100.0, 100.0, 10.0)) + _Q * 90.0 ** 2
+assert abs(_ar(_big) - _fit) / _fit < 1e-4, (_ar(_big), _fit)
+# and the outline stays a simple closed curve: every point inside the
+# bounding box of the sharp section, no excursion from a crossed edge
+assert all(-1e-9 <= _q[0] <= 100.0 + 1e-9 and -1e-9 <= _q[1] <= 100.0 + 1e-9
+           for _q in _big)
+print("  an impossible radius is cut to the largest that FITS: r=400 at a "
+      "heel with 90 mm of edge each side gives exactly the r=90 fillet "
+      "(%.1f mm2), and no point leaves the section's own bounding box"
+      % _ar(_big))
+# ---- the taper, and the trap in it ----------------------------------
+# The two flange thicknesses are given as thicknesses, not as a slope. The
+# reason is a mistake worth not shipping: a tapered channel's catalogue
+# thickness is quoted partway along the flange, so reading it as the root
+# thickness and applying the standard's 8 % slope loses a tenth of the area.
+_tap = _IFP.channel_points(200.0, 75.0, 8.5, 14.0, 11.5, 6.0, 9.0)
+_par = _IFP.channel_points(200.0, 75.0, 8.5, 14.0, 11.5, 6.0)
+assert _ar(_tap) < _ar(_par)
+assert abs(_IFP.channel_points(200.0, 75.0, 8.5, 11.5, 11.5, 6.0, 0.0)[0][0]
+           - 0.0) < 1e-12
+assert (_IFP.channel_points(200.0, 75.0, 8.5, 11.5, 2.0, 1.0, 11.5)
+        == _IFP.channel_points(200.0, 75.0, 8.5, 11.5, 2.0, 1.0))
+print("  a toe thickness equal to the root thickness IS the parallel "
+      "flange, to the point of returning the same outline")
+# ---- the user-row path, end to end ----------------------------------
+_added, _probs = _IFP.load_user_sections(text=(
+    "category,standard,family,name,kind,dims\n"
+    "Channel,DIN,V&V,UPN 200 vv sharp,U,h=200;b=75;tw=8.5;tf=11.5\n"
+    "Channel,DIN,V&V,UPN 200 vv rolled,U,"
+    "h=200;b=75;tw=8.5;tf=11.5;r=11.5;r2=6\n"
+    "Angle,EN,V&V,L 100x100x10 vv,L,a=100;b=100;t=10;r=12;r2=6\n"))
+assert _added == 3 and not _probs, (_added, _probs)
+_s1 = C._section_db("UPN 200 vv sharp")
+_s2 = C._section_db("UPN 200 vv rolled")
+assert _s2["A"] > _s1["A"] and _s2["Iz"] > _s1["Iz"], (_s1["A"], _s2["A"])
+assert C._section_db("L 100x100x10 vv")["A"] > 0
+print("  a row carrying r and r2 reaches the section properties: the same "
+      "UPN 200 goes %.1f -> %.1f mm2 of area, %+.2f %%"
+      % (_s1["A"], _s2["A"], 100.0 * (_s2["A"] - _s1["A"]) / _s1["A"]))
+for _bad, _why in (
+        ("Channel,DIN,V,Xa,U,h=200;b=75;tw=8.5;tf=11.5;r=-2", "negative"),
+        ("Channel,DIN,V,Xb,U,h=200;b=75;tw=8.5;tf=11.5;rr=12", "misspelt"),
+        ("Angle,EN,V,Xc,L,a=100;b=100;t=10;tf2=9", "not for this shape")):
+    try:
+        _IFP.parse_user_row(_bad)
+        raise AssertionError("accepted a %s dimension" % _why)
+    except ValueError:
+        pass
+print("  a negative radius, a misspelt one and one that does not belong to "
+      "the shape are each refused with a reason, and a radius of zero is "
+      "accepted because a sharp corner is a real answer")
+print("rolled radii OK")
+
 # =====================================================================
 # Rolled sections against the catalogue, not against an idealisation
 # =====================================================================

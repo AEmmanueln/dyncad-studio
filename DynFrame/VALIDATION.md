@@ -323,6 +323,25 @@ the length and the cost becomes near-linear:
   error need not — and its **sign is always the same**, the drawn tooth
   always the thin one, which is the safe side. Tip shortening is checked to
   move the tip and leave the root alone.
+- **Rolled radii on channels, angles and tees** — a section is now described
+  once, as its sharp outline plus a radius per corner, and one rounding
+  routine serves concave root fillets and convex toes alike. A right-angle
+  fillet moves exactly (1−π/4)r², checked convex on a square at three radii
+  and concave on an L (one fillet) and a channel (two). The routine
+  reproduces the hand-built, separately validated IPE 300 fillets to
+  **0 mm²** at the default sampling — two unrelated constructions, one
+  answer. Radius 0 is the *identity*, so every sharp section in the library
+  is byte-for-byte what it was. A radius too big for its corner is cut to the
+  largest that fits (r = 400 at a heel with 90 mm of edge each side gives
+  exactly the r = 90 fillet) rather than crossing the next edge. The radii
+  themselves are **not** in the library for the standard channels and
+  angles — that is table data, and a recalled table is worse than none — but
+  a `sections_user.csv` row carrying them now reaches the section properties.
+  The channel's flange taper is given as the two *thicknesses* it is, at the
+  web face and at the toe, deliberately not as a slope: that choice came out
+  of making the error first, since a tapered channel's catalogue thickness is
+  quoted partway along the flange, and pairing it with the standard's 8 %
+  slope loses a tenth of the area.
 - **Generated cam geometry** — the dwells are the check: while the follower
   sits still the surface *is* the base circle, so three rise/return law
   combinations all come back to a cut radius of exactly **40.000000000** and

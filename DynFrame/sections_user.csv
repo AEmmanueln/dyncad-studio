@@ -10,18 +10,43 @@
 #
 # Columns: category, standard, family, name, kind, dims
 #   kind  one of  I  U  L  box  CHS  T  flat  round
-#   dims  semicolon-separated name=value pairs, in millimetres:
-#           I      h, b, tw, tf     I and H sections
-#           U      h, b, tw, tf     channels
-#           L      a, b, t          angles (a = b for an equal leg)
-#           box    b, h, t          square and rectangular hollow
-#           CHS    d, t             circular hollow
-#           T      h, b, t
+#   dims  semicolon-separated name=value pairs, in millimetres.
+#         Required, then OPTIONAL (leave an optional one out and that corner
+#         is sharp, which is what the built-in tables assume):
+#           I      h, b, tw, tf     + r            I and H sections
+#           U      h, b, tw, tf     + r, r2, tf2   channels
+#           L      a, b, t          + r, r2        angles (a = b if equal)
+#           box    b, h, t                         square / rect hollow
+#           CHS    d, t                            circular hollow
+#           T      h, b, t          + r, r2
 #           flat   b, t
 #           round  d
 #
-# Example - delete the # to use it:
+#         r    root fillet radius, where the flange meets the web (or the
+#              heel of an angle). Worth having: on an IPE 300 the four
+#              fillets are 193 mm2, 3.6 % of the section, and every second
+#              moment of area goes with them.
+#         r2   the radius on a flange toe or a leg end.
+#         tf2  for a TAPERED-flange channel only: the flange thickness at
+#              the TOE, where tf is the thickness at the WEB FACE. Both are
+#              thicknesses off the drawing, deliberately not a slope: a
+#              tapered channel's catalogue thickness is quoted partway
+#              along the flange, so reading that one number as the root
+#              thickness and applying the standard's slope loses about a
+#              tenth of the area. Leave tf2 out for a parallel flange.
+#
+# Examples - delete the # to use them:
 # Square / Rectangular tube,DIN,DIN 59410 - square,SQ 80x80x5.6,box,b=80;h=80;t=5.6
+# Channel,DIN,DIN 1026-1 - UPN,UPN 200 rolled,U,h=200;b=75;tw=8.5;tf=11.5;r=11.5;r2=6
+# Angle,EN,EN 10056 - equal,L 100x100x10 rolled,L,a=100;b=100;t=10;r=12;r2=6
+#
+# The two rows above carry radii that are NOT shipped in the built-in UPN
+# and angle tables, and that is the point: the numbers above are placeholders
+# to show the format, not values to trust. Take r and r2 off your own
+# catalogue. The shipped channels, angles and tees are modelled with sharp
+# corners, so they are a few per cent light - and for a tapered channel the
+# taper and the fillets pull opposite ways, so sharp is not even reliably
+# the safe way to be wrong.
 #
 # Shipped DIN families (DIN 1025-2/-3/-5, 1026-1, 1028, 1029, 1024, 1017,
 # 1013) are the same physical sections as their EN tables, so they are

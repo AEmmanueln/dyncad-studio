@@ -48,6 +48,16 @@ that float around for springs are a minefield of unit conventions.
   end forces and satisfy equilibrium rather than being integrated.
   Deflection, slope at each bearing, bending, torsion and von Mises at every
   station. Reads a `ShaftInput` sheet of SEG / BEARING / FORCE / TORQUE rows.
+- **Custom Section** — any size from any table joins the library for good.
+  Rolled sections carry their radii too: `r` at the root or heel, `r2` on a
+  toe or leg end, and for a tapered-flange channel the flange thickness at
+  the toe as well as at the web face. The built-in channels, angles and tees
+  are still modelled with sharp corners — those radii are table data this
+  library does not claim to know — but the moment you put yours in, the
+  picker, the analysis and the EN 1993 check all use the real section. Worth
+  doing: on an IPE 300 the four root fillets are 193 mm² of the 5381, and
+  for a tapered channel the taper and the fillets pull opposite ways, so
+  sharp is not even reliably the safe way to be wrong.
 - **Spur Gear Pair** — involute geometry throughout: working pressure angle
   and centre distance of a shifted pair from inv(α_w) = inv(α) +
   2(x₁+x₂)tanα/(z₁+z₂), contact ratio from the path of contact, undercut

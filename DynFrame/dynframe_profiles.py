@@ -58,15 +58,134 @@ def tube(od, t):
     return o.cut(i)
 
 
-def angle(a, b, t):
-    """L section: leg a along x, leg b along y, thickness t."""
-    return _poly_face([(0, 0), (a, 0), (a, t), (t, t), (t, b), (0, b)])
+def round_polygon(pts, radii, nseg=16):
+    """A polygon with its corners rounded: `radii[i]` is the radius wanted at
+    vertex `pts[i]`, and 0 leaves that corner sharp.
+
+    One construction serves every rolled shape, concave root fillets and
+    convex toes alike, because the two differ only in which way the outline
+    turns. At a corner where the outline turns through phi, a circle of
+    radius R tangent to both edges touches them a distance R tan(|phi|/2)
+    back from the corner - R at a right angle - and its centre lies on the
+    inside of the turn. A concave corner then ADDS material, (1 - pi/4)R^2
+    at a right angle, and a convex one takes the same away.
+
+    Keeping this separate from the shapes means a section is described once,
+    as its sharp outline plus a radius per corner, and the radii are data
+    the user can supply from their own catalogue rather than numbers this
+    module has to claim to know.
+
+    A radius too large for its corner - more tangent length than the shorter
+    edge can give - is reduced to what fits rather than crossing the
+    neighbouring edge and turning the outline inside out."""
+    n = len(pts)
+    if n < 3:
+        return list(pts)
+    radii = list(radii) + [0.0] * (n - len(radii))
+    if not any(r > 0 for r in radii):
+        return list(pts)                      # sharp: byte-for-byte the input
+
+    def sub(a, b):
+        return (a[0] - b[0], a[1] - b[1])
+
+    def unit(v):
+        L = math.hypot(v[0], v[1])
+        return (v[0] / L, v[1] / L) if L > 1e-12 else (0.0, 0.0)
+
+    # the tangent length a corner can afford is limited by BOTH its edges,
+    # shared with the neighbouring corner that eats into the same edge
+    tl = [0.0] * n
+    for i in range(n):
+        d1 = unit(sub(pts[i], pts[i - 1]))
+        d2 = unit(sub(pts[(i + 1) % n], pts[i]))
+        cr = d1[0] * d2[1] - d1[1] * d2[0]
+        dt = d1[0] * d2[0] + d1[1] * d2[1]
+        phi = math.atan2(cr, dt)
+        tl[i] = (radii[i] * math.tan(abs(phi) / 2.0)
+                 if radii[i] > 0 and abs(phi) > 1e-9 else 0.0)
+    for i in range(n):
+        L = math.hypot(*sub(pts[(i + 1) % n], pts[i]))
+        over = tl[i] + tl[(i + 1) % n] - L
+        if over > 0:                          # two corners want one edge
+            for j in (i, (i + 1) % n):
+                if tl[j] > 0:
+                    tl[j] = max(0.0, tl[j] - over * tl[j]
+                                / (tl[i] + tl[(i + 1) % n]))
+    out = []
+    for i in range(n):
+        R, L = radii[i], tl[i]
+        if R <= 0 or L <= 1e-12:
+            out.append(pts[i]); continue
+        d1 = unit(sub(pts[i], pts[i - 1]))
+        d2 = unit(sub(pts[(i + 1) % n], pts[i]))
+        cr = d1[0] * d2[1] - d1[1] * d2[0]
+        dt = d1[0] * d2[0] + d1[1] * d2[1]
+        phi = math.atan2(cr, dt)
+        Reff = L / math.tan(abs(phi) / 2.0)   # the radius that actually fits
+        t1 = (pts[i][0] - d1[0] * L, pts[i][1] - d1[1] * L)
+        sg = 1.0 if cr > 0 else -1.0
+        nx, ny = -d1[1] * sg, d1[0] * sg      # into the turn
+        cx, cy = t1[0] + Reff * nx, t1[1] + Reff * ny
+        a0 = math.atan2(t1[1] - cy, t1[0] - cx)
+        for k in range(nseg + 1):
+            a = a0 + phi * k / float(nseg)
+            out.append((cx + Reff * math.cos(a), cy + Reff * math.sin(a)))
+    return out
 
 
-def channel(h, b, tw, tf):
-    """U/C channel: web height h (y), flange width b (x), opening +x."""
-    return _poly_face([(0, 0), (b, 0), (b, tf), (tw, tf),
-                       (tw, h - tf), (b, h - tf), (b, h), (0, h)])
+def channel_points(h, b, tw, tf, r=0.0, r2=0.0, tf2=0.0, nseg=16):
+    """A U/C channel: web height h (y), flange width b (x), opening +x, with
+    the root fillets, the toe radii and the flange taper a rolled channel
+    actually has.
+
+    The taper is given as the two thicknesses it is: `tf` at the WEB FACE
+    and `tf2` at the TOE. `tf2 = 0` means a parallel flange, and then this
+    is exactly the sharp outline it always was plus the radii.
+
+    It is deliberately NOT a slope, and the reason is worth stating. A
+    tapered-flange channel's catalogue thickness is quoted at a defined
+    reference point partway along the flange - neither the web face nor the
+    toe - so pairing that one number with a slope silently builds the wrong
+    section: taking UPN 200's 11.5 mm as the root thickness and 8 % as the
+    slope loses 10 % of the area. Two thicknesses off the drawing cannot go
+    wrong that way.
+
+    Nothing here is guessed: r, r2 and tf2 all default to zero, and the
+    numbers belong to whoever has the catalogue."""
+    tt = tf if tf2 <= 0.0 else max(0.05 * tf, tf2)
+    pts = [(0.0, 0.0), (b, 0.0), (b, tt), (tw, tf),
+           (tw, h - tf), (b, h - tt), (b, h), (0.0, h)]
+    rad = [0.0, 0.0, r2, r, r, r2, 0.0, 0.0]
+    return round_polygon(pts, rad, nseg)
+
+
+def angle_points(a, b, t, r=0.0, r2=0.0, nseg=16):
+    """An L section, leg a along x and leg b along y, with the root fillet at
+    the heel and a radius on each toe."""
+    pts = [(0.0, 0.0), (a, 0.0), (a, t), (t, t), (t, b), (0.0, b)]
+    return round_polygon(pts, [0.0, 0.0, r2, r, r2, 0.0], nseg)
+
+
+def tee_points(h, b, t, r=0.0, r2=0.0, nseg=16):
+    """A T section, flange on top, with the two root fillets where the web
+    meets the flange and a radius on each flange toe."""
+    cx = b / 2.0
+    pts = [(cx - t / 2.0, 0.0), (cx + t / 2.0, 0.0), (cx + t / 2.0, h - t),
+           (b, h - t), (b, h), (0.0, h), (0.0, h - t), (cx - t / 2.0, h - t)]
+    return round_polygon(pts, [0.0, 0.0, r, r2, 0.0, 0.0, r2, r], nseg)
+
+
+def angle(a, b, t, r=0.0, r2=0.0):
+    """L section: leg a along x, leg b along y, thickness t, root fillet r
+    at the heel and radius r2 on each toe (0 for a sharp idealisation)."""
+    return _poly_face(angle_points(a, b, t, r, r2))
+
+
+def channel(h, b, tw, tf, r=0.0, r2=0.0, tf2=0.0):
+    """U/C channel: web height h (y), flange width b (x), opening +x, with
+    root fillets r, toe radii r2 and the flange thickness tf2 at the toe
+    (0 for a parallel flange)."""
+    return _poly_face(channel_points(h, b, tw, tf, r, r2, tf2))
 
 
 def ibeam_points(h, b, tw, tf, r=0.0, nseg=16):
@@ -124,12 +243,10 @@ def ibeam(h, b, tw, tf, r=0.0):
     return _poly_face(ibeam_points(h, b, tw, tf, r))
 
 
-def tee(h, b, t):
-    """T section: height h, flange width b, thickness t (flange on top)."""
-    cx = b / 2.0
-    return _poly_face([
-        (cx - t / 2.0, 0), (cx + t / 2.0, 0), (cx + t / 2.0, h - t),
-        (b, h - t), (b, h), (0, h), (0, h - t), (cx - t / 2.0, h - t)])
+def tee(h, b, t, r=0.0, r2=0.0):
+    """T section: height h, flange width b, thickness t (flange on top),
+    root fillets r where the web meets the flange, toe radii r2."""
+    return _poly_face(tee_points(h, b, t, r, r2))
 
 
 # ── registry ─────────────────────────────────────────────────────
@@ -435,17 +552,32 @@ def catalogue_path(size_name):
 USER_SECTION_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  "sections_user.csv")
 
+# (required dimensions, OPTIONAL dimensions, builder). The optional ones are
+# the rolled radii and the channel's flange taper: a sharp-cornered section
+# is a 2-4 % idealisation, and for a tapered channel the taper and the
+# fillets pull in OPPOSITE directions, so it is not even reliably the safe
+# way to be wrong. This module does not claim to know those numbers for the
+# standard channels and angles - whoever has the catalogue can put them in a
+# row here and get the real section.
 _KIND_BUILDERS = {
-    "I":     (("h", "b", "tw", "tf"), lambda d: ibeam(d["h"], d["b"], d["tw"],
-                                                      d["tf"])),
-    "U":     (("h", "b", "tw", "tf"), lambda d: channel(d["h"], d["b"],
-                                                        d["tw"], d["tf"])),
-    "L":     (("a", "b", "t"), lambda d: angle(d["a"], d["b"], d["t"])),
-    "box":   (("b", "h", "t"), lambda d: hollow_rect(d["b"], d["h"], d["t"])),
-    "CHS":   (("d", "t"), lambda d: tube(d["d"], d["t"])),
-    "T":     (("h", "b", "t"), lambda d: tee(d["h"], d["b"], d["t"])),
-    "flat":  (("b", "t"), lambda d: solid_rect(d["b"], d["t"])),
-    "round": (("d",), lambda d: round_bar(d["d"])),
+    "I":     (("h", "b", "tw", "tf"), ("r",),
+              lambda d: ibeam(d["h"], d["b"], d["tw"], d["tf"],
+                              d.get("r", 0.0))),
+    "U":     (("h", "b", "tw", "tf"), ("r", "r2", "tf2"),
+              lambda d: channel(d["h"], d["b"], d["tw"], d["tf"],
+                                d.get("r", 0.0), d.get("r2", 0.0),
+                                d.get("tf2", 0.0))),
+    "L":     (("a", "b", "t"), ("r", "r2"),
+              lambda d: angle(d["a"], d["b"], d["t"], d.get("r", 0.0),
+                              d.get("r2", 0.0))),
+    "box":   (("b", "h", "t"), (),
+              lambda d: hollow_rect(d["b"], d["h"], d["t"])),
+    "CHS":   (("d", "t"), (), lambda d: tube(d["d"], d["t"])),
+    "T":     (("h", "b", "t"), ("r", "r2"),
+              lambda d: tee(d["h"], d["b"], d["t"], d.get("r", 0.0),
+                            d.get("r2", 0.0))),
+    "flat":  (("b", "t"), (), lambda d: solid_rect(d["b"], d["t"])),
+    "round": (("d",), (), lambda d: round_bar(d["d"])),
 }
 
 _USER_ROWS = []          # (category, standard, family, name, kind, dims)
@@ -485,7 +617,7 @@ def parse_user_row(line):
             dims[k.strip()] = float(v)
         except ValueError:
             raise ValueError("dimension %s=%s is not a number" % (k, v))
-    need, _b = _KIND_BUILDERS[kind]
+    need, opt, _b = _KIND_BUILDERS[kind]
     miss = [k for k in need if k not in dims]
     if miss:
         raise ValueError("kind %s needs %s; missing %s"
@@ -494,8 +626,20 @@ def parse_user_row(line):
     if bad:
         raise ValueError("dimension(s) %s must be greater than zero"
                          % ", ".join(bad))
+    # a radius may be zero - that is a sharp corner - but not negative
+    neg = [k for k in opt if k in dims and dims[k] < 0.0]
+    if neg:
+        raise ValueError("dimension(s) %s cannot be negative"
+                         % ", ".join(neg))
+    stray = [k for k in dims if k not in need and k not in opt]
+    if stray:
+        raise ValueError("kind %s does not take %s; it takes %s and "
+                         "optionally %s"
+                         % (kind, ", ".join(sorted(stray)), ", ".join(need),
+                            ", ".join(opt) if opt else "nothing"))
+    keep = list(need) + [k for k in opt if k in dims]
     return (cat or "Custom", std or "Custom", fam or "Custom sections",
-            name, kind, {k: dims[k] for k in need})
+            name, kind, {k: dims[k] for k in keep})
 
 
 def load_user_sections(path=None, text=None):
@@ -530,7 +674,7 @@ def load_user_sections(path=None, text=None):
         if name in _NAME2BUILDER or name in known:
             problems.append((ln, "the name %r is already in the library" % name))
             continue
-        need, build = _KIND_BUILDERS[kind]
+        need, opt, build = _KIND_BUILDERS[kind]
         _reg(fam, name, (lambda d=dict(dims), b=build: b(d)), kind, dict(dims))
         _USER_ROWS.append((cat, std, fam, name, kind, dict(dims)))
         known.add(name)
@@ -544,7 +688,10 @@ def add_user_section(cat, std, fam, name, kind, dims, path=None):
     there next time. Returns the line written."""
     row = "%s,%s,%s,%s,%s,%s" % (
         cat, std, fam, name, kind,
-        ";".join("%s=%g" % (k, dims[k]) for k in _KIND_BUILDERS[kind][0]))
+        ";".join("%s=%g" % (k, dims[k])
+                 for k in (list(_KIND_BUILDERS[kind][0])
+                           + [o for o in _KIND_BUILDERS[kind][1]
+                              if o in dims])))
     parsed = parse_user_row(row)          # validate before touching the file
     if parsed is None:
         raise ValueError("that row would be ignored")
@@ -558,7 +705,7 @@ def add_user_section(cat, std, fam, name, kind, dims, path=None):
                      "the column meanings\n")
             fh.write("category,standard,family,name,kind,dims\n")
         fh.write(row + "\n")
-    need, build = _KIND_BUILDERS[kind]
+    need, opt, build = _KIND_BUILDERS[kind]
     _reg(fam, name, (lambda d=dict(dims), b=build: b(d)), kind, dict(dims))
     _USER_ROWS.append((cat, std, fam, name, kind, dict(dims)))
     return row

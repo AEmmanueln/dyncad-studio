@@ -295,6 +295,90 @@ the length and the cost becomes near-linear:
   (load at 150 read at 430 equals load at 430 read at 150) — a property no
   closed form is needed for and nothing but a correct assembly passes. A
   shaft on one bearing is refused as the mechanism it is.
+- **Shaft Component Generator** — the Timoshenko-beam engine behind the
+  generator, checked against every closed form it has one for and against
+  the older shaft solver above where it has none.
+  - The four textbook beams: simply supported central load **PL³/48EI**,
+    moment PL/4 and end slope PL²/16EI; full UDL **5qL⁴/384EI** and qL²/8;
+    cantilever end load **PL³/3EI**, tip slope PL²/2EI and root moment PL;
+    cantilever end moment **ML²/2EI** — all to 1e-7. A *Common Load* of the
+    same total over the same span gives the identical deflection, because it
+    is the same load quoted as a force rather than a rate.
+  - The UDL is the telling one: it only comes out at 5qL⁴/384EI if the
+    distributed load becomes the element's **consistent nodal loads**,
+    fixed-end moments included. Lump it at the nodes instead and the answer
+    is low.
+  - **Torsion** TL/GI_p and τ = T/W_p; a single torque with nothing
+    resisting it is flagged rather than solved.
+  - **Shear displacement ratio** β = 1.18: the extra deflection matches
+    βPL/4GA to 0.2 % and it is **36 % of the bending deflection on a
+    200 × 80 shaft and 0.09 % on a 2000 × 40 one** — which is why the box
+    exists. Switched off, Φ = 0 and the element stiffness is the
+    Euler–Bernoulli 12EI/L³, 6EI/L², 4EI/L, 2EI/L **exactly**.
+  - **Self weight** against a load worked out the long way round — kg/m³ to
+    kg/mm³, times the area, times 9.81 m/s² — so it never touches the
+    tonne-millimetre units the solver uses and the two routes have to meet.
+    They did not at first: the factor was out by a thousand, and a 50 mm bar
+    on a 1 m span was sagging 31 mm instead of 0.031.
+  - **A step in diameter is exact, not convergent.** Every section end is a
+    station and each element takes its properties at its own **midpoint**, so
+    a 40/30 stepped shaft gives the Castigliano answer (P/4E)(a³/3)(1/I₁+1/I₂)
+    to 1e-8 at 2, 4, 20 and 200 divisions alike. Averaging the two end
+    stations instead — which is what it did first — blends the two diameters
+    into the element next to the step, where the moment is largest, and
+    leaves the answer **1.2 % stiff at the default 200 divisions and still
+    0.1 % stiff at 2000**.
+  - At the step itself the station reports the **thinner** side. The moment
+    is the same either way, so the stress is higher on the thin one — 241 %
+    higher at a 40/60 step — and that is the number a shaft has to be
+    checked against.
+  - **Volume integrated exactly**: cylinder, cone frustum, stepped shaft,
+    hexagonal prism and a part-depth bore all to **1e-12**. The area is
+    quadratic between breakpoints, so three-point Gauss on each span is the
+    exact answer rather than an approximation; the cone contributes
+    πh/12 (D₁² + D₁D₂ + D₂²) and not the mean-diameter cylinder it is often
+    mistaken for, which is 7.7 % out on a 60/20 cone.
+  - **Stresses**: bending M/W with W = I/(D/2); tension N/A; τ_max against
+    **VQ/It to 1e-12** solid and hollow, and the familiar 4V/3A on a solid
+    circle; HMH √(σ²+3τ²) and Tresca-Guest √(σ²+4τ²), with Tresca always the
+    higher of the two; and the ideal diameter put back through 32M/πd³
+    returns the 50 N/mm² it was solved for.
+  - **Polygon sections** from exact integration of the polygon, not a
+    recalled coefficient: a square's I is a⁴/12 **exactly**, a hexagon's area
+    1.5√3 R², and I climbs monotonically to 99.9997 % of the circumscribed
+    circle's πR⁴/4 by 2000 sides.
+  - **Against the other solver**: with the shear box off, the uniform,
+    two-step, three-step and hollow shafts agree with the workbench's older,
+    separately written Euler–Bernoulli shaft solver at every station to 2e-6
+    relative. Two unrelated assemblies agreeing is the only real evidence
+    either is right.
+  - **Maxwell–Betti to 1e-9** on the new solver too, and the support
+    reactions carry the applied load exactly in both planes for point,
+    inclined and distributed loads.
+  - **The diagrams**: all ten series come back the length of the station list
+    with the right unit, and integrating the shear diagram reproduces the
+    moment diagram — by the rectangle rule to 8e-11 under point loads, where
+    the shear is constant in each element, and by the trapezoid to 7e-10
+    under a distributed load, where it is linear. That is also what pins down
+    the convention: at an interior station the value reported is the one just
+    to the **left**, because at a point load the two sides genuinely differ
+    and averaging them would erase the step the diagram exists to show.
+  - **The panel itself** is built against a recording Qt stand-in
+    (`tests/test_shaft_panel.py`): the three tabs in the generator's order,
+    the section and bore toolbars swapping with the drop-down, the feature
+    rules per section kind, one feature per edge, the edit dialogs asking for
+    the right fields for each section kind and each load, loads snapping to
+    position markers, the ten graphs with planes only where they mean
+    something, both previews and all 22 graph series drawing without a single
+    error, and OK putting the solid and the two sheets in the document while
+    Cancel leaves it untouched.
+  - **Not validated**: the cut geometry of the features. A chamfer, groove,
+    keyway, wrench opening and through hole are cut as real solids, but
+    whether each matches its standard's dimensions is not checked — the
+    panel takes one size per feature. A **fillet** is recorded and not cut,
+    because it needs the two faces it runs between; a **thread** is recorded
+    and not cut as a helix. Both say so rather than drawing a plain cylinder
+    and calling it threaded.
 - **Spur gears** — involute inverse round-trips to 1e-14; an unshifted pair
   gives a_w = m(z₁+z₂)/2 and α_w = α to 1e-12; undercut limit **17.097**
   teeth (textbook 17); a shifted pair satisfies inv(α_w) = inv(α) +

@@ -43,11 +43,36 @@ that float around for springs are a minefield of unit conventions.
   curve, stress at the upper inner edge, and series/parallel stacking. Its
   character is set by h₀/t: below √2 it stiffens all the way to flat, above
   it the curve turns over and the spring snaps through.
-- **Shaft** — a stepped shaft on two bearings, solved as a beam with the
-  exact Hermitian stiffness of each step, so moments come off the element
-  end forces and satisfy equilibrium rather than being integrated.
-  Deflection, slope at each bearing, bending, torsion and von Mises at every
-  station. Reads a `ShaftInput` sheet of SEG / BEARING / FORCE / TORQUE rows.
+- **Shaft** — the Shaft Component Generator, built the way Inventor's is:
+  three tabs and a Results pane the chevron opens.
+  - *Design* — placement (axis, start, flip), a **Sections** drop-down that
+    switches the toolbar between the shaft, the bore from the left and the
+    bore from the right, Insert Cylinder / Split Selected Section / Insert
+    Cone / Insert Polygon, and a section tree where middle features hang off
+    their section and edge features sit on the row. Left-edge features are
+    chamfer, fillet, lock nut groove, relief, thread, plain keyway groove and
+    keyway groove with one rounded end; the right edge offers the first four;
+    along a section go keyway groove, retaining ring, wrench opening,
+    relief D, through hole and grooves A and B. A cone takes no middle
+    feature, a polygon no edge feature and only a through hole — and only one
+    feature fits on an edge, which the panel enforces rather than suggests.
+    A 2D preview draws the real shaft, bores and features as you build it.
+  - *Calculation* — material (E, G, density, or pick from the library), use
+    density, use shear displacement ratio (1.18 for a cylindrical profile),
+    number of shaft divisions, HMH or Tresca-Guest reduced stress, and the
+    loads and supports: radial force, axial force, continuous load, bending
+    moment, torque, common load, fixed support, free support. Loads snap to
+    **position markers** — three per section, one at each end and one in the
+    middle — drawn green until something is on them and blue when it is.
+  - *Graphs* — shear force, bending moment, deflection angle, deflection,
+    bending stress and shear stress each as the resultant or per plane, then
+    torsion stress, tension stress, reduced stress and ideal diameter.
+  OK builds the shaft as a real solid — a cone is a frustum, a polygon a
+  prism, bores and features actually cut — writes the results and the
+  diagrams as sheets, and keeps the model as JSON on the solid. The sections
+  are fused before anything is cut, and the solid's volume is compared there
+  and then with the volume the calculation integrated: if the drawing and
+  the mass disagree, it says so instead of showing both.
 - **Mono-symmetric M_cr** — a tee, an angle or an unequal-flange girder has a
   different elastic critical moment each way up: with the stiffer flange in
   compression it is 1.3 to 1.5 times higher on the library's own sections.

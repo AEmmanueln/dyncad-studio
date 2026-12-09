@@ -13,6 +13,10 @@ import Part
 
 import dynframe_profiles as profiles
 try:
+    import dynframe_shaft as shaftmod   # shaft model + solver (pure, testable)
+except Exception:                       # pragma: no cover
+    shaftmod = None
+try:
     import dynframe_cfd as cfd            # OpenFOAM case driver (pure, testable)
 except Exception:                         # keep the workbench loading if absent
     cfd = None
@@ -22552,6 +22556,14 @@ def _shaft_props(segs, xm):
 def _shaft_solve(segs, supports, loads, E):
     """Planar bending of a stepped shaft.
 
+    NOT dead code, although no command calls it any more. The Shaft
+    Component Generator has its own Timoshenko solver in dynframe_shaft, and
+    this one - written separately, meshing each step as a single element
+    with its true I - is what that solver is cross-checked against in the
+    validation suite. Two unrelated assemblies agreeing is the only real
+    evidence either is right, so deleting this would remove the evidence
+    rather than tidy the file.
+
     Two degrees of freedom per node, deflection and slope, with the exact
     Hermitian beam stiffness for each piece - the same element the frame
     solver uses, reduced to one plane. `supports` are x positions held in
@@ -23903,223 +23915,1449 @@ class ORingGroove:
                 stretch, 3.14159265 * vals["cord"] ** 2 / 4.0,
                 ("\n\n" + "\n".join(msgs)) if msgs else ""))
 
+# ── Shaft Component Generator ────────────────────────────────────────
+_SG_LOAD_TIPS = {
+    "Radial Force": "A force across the shaft, placed at a position marker. "
+                    "The angle is measured from the Y axis, so 0 acts in the "
+                    "YZ plane and 90 in the XZ plane.",
+    "Axial Force": "A force along the shaft. Only one support carries it, "
+                   "and the tension stress it causes is reported separately "
+                   "from the bending stress and then combined into the "
+                   "reduced stress.",
+    "Continuous Load": "A load spread over a length, in N/mm.",
+    "Bending Moment": "A moment applied at a point, in the plane you choose.",
+    "Torque": "Torque is entered as two opposite torques - the one driving "
+              "the shaft and the one resisting it. They must sum to zero, "
+              "or the far end is being driven by nothing, and the panel says "
+              "so if they do not.",
+    "Common Load": "A total force spread over a length, which is the same "
+                   "thing as a continuous load given as a force rather than "
+                   "a rate.",
+    "Fixed Support": "Holds the shaft down AND stops it rotating.",
+    "Free Support": "Holds the shaft down but lets it rotate - what a "
+                    "bearing actually does.",
+}
+
+
+def _wrap(layout):
+    """A bare QWidget carrying a layout, so a row of controls can be put in
+    a QFormLayout slot."""
+    w = QW.QWidget()
+    w.setLayout(layout)
+    return w
+
+
+def _shaft_axis_dir(axis, flip):
+    v = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(axis, (0.0, 0.0, 1.0))
+    if flip:
+        v = (-v[0], -v[1], -v[2])
+    return FreeCAD.Vector(*v)
+
+
+def _shaft_solid(model):
+    """The shaft as a solid: every section built as the primitive it is,
+    fused, then the bores and the features cut out of it.
+
+    A cone is a real frustum and a polygon a real prism, so the solid is the
+    shaft the calculation was run on and not a round bar standing in for it.
+    Returns (shape, notes) where `notes` lists anything that was NOT cut -
+    a thread is not modelled as a helix, and saying so is better than
+    quietly drawing a plain cylinder and calling it threaded."""
+    import math
+    S = shaftmod
+    secs = model.get("sections") or []
+    if not secs:
+        return None, ["The shaft has no sections."]
+    notes = []
+    body = None
+    z = 0.0
+    for s in secs:
+        L = float(s["L"])
+        if L <= 0:
+            z += L; continue
+        base = FreeCAD.Vector(0, 0, z)
+        up = FreeCAD.Vector(0, 0, 1)
+        if s["kind"] == S.CONE:
+            piece = Part.makeCone(s["d"] / 2.0, s["d2"] / 2.0, L, base, up)
+        elif s["kind"] == S.POLYGON:
+            n = max(3, int(s["n"]))
+            R = s["d"] / 2.0
+            pts = [FreeCAD.Vector(R * math.cos(2 * math.pi * k / n),
+                                  R * math.sin(2 * math.pi * k / n), z)
+                   for k in range(n)]
+            pts.append(pts[0])
+            piece = Part.Face(Part.makePolygon(pts)).extrude(
+                FreeCAD.Vector(0, 0, L))
+        else:
+            piece = Part.makeCylinder(s["d"] / 2.0, L, base, up)
+        body = piece if body is None else body.fuse(piece)
+        z += L
+    if body is None:
+        return None, ["The shaft has no sections with any length."]
+    # The sections are now fused and nothing has been cut yet, so the solid's
+    # volume must be the one the calculation integrated - the same number the
+    # mass in the Results pane came from. This is the one check that can only
+    # be made inside FreeCAD, where Part is real, and it is worth making: a
+    # cone built as a cylinder or a polygon built on the wrong radius would
+    # otherwise show up as a drawing that looks right and a mass that is not.
+    try:
+        vshape = float(body.Volume)
+        vcalc = S.volume(secs, [], [])
+        if vcalc > 0 and abs(vshape - vcalc) / vcalc > 1e-4:
+            notes.append(
+                "The solid's volume is %.1f mm3 but the calculation "
+                "integrated %.1f mm3, a difference of %.2f %%. The drawing "
+                "and the mass in the Results pane do not describe the same "
+                "shaft, so treat the mass as unverified."
+                % (vshape, vcalc, 100.0 * (vshape / vcalc - 1.0)))
+    except Exception:
+        pass
+    Ltot = S.total_length(secs)
+    # bores, from each end
+    for (lst, fromleft) in ((model.get("bores_left") or [], True),
+                            (model.get("bores_right") or [], False)):
+        zz = 0.0 if fromleft else Ltot
+        for b in lst:
+            ln = float(b["L"])
+            a = zz if fromleft else zz - ln
+            da, db = float(b["d"]), float(b.get("d2", b["d"]))
+            if not fromleft:
+                da, db = db, da
+            base = FreeCAD.Vector(0, 0, a)
+            up = FreeCAD.Vector(0, 0, 1)
+            tool = (Part.makeCone(da / 2.0, db / 2.0, ln, base, up)
+                    if b["kind"] == shaftmod.CONE
+                    else Part.makeCylinder(da / 2.0, ln, base, up))
+            try:
+                body = body.cut(tool)
+            except Exception as e:
+                notes.append("A bore could not be cut (%s)." % e)
+            zz = a + ln if fromleft else a
+    # features
+    for (s, (a, b)) in zip(secs, shaftmod.section_bounds(secs)):
+        D = max(s["d"], s.get("d2", s["d"]))
+        for (where, lst) in (("left", s.get("left", [])),
+                             ("right", s.get("right", [])),
+                             ("middle", s.get("middle", []))):
+            for f in lst:
+                zf = (a if where == "left" else b if where == "right"
+                      else a + float(f.get("t", 0.5)) * (b - a))
+                body, note = _shaft_cut_feature(body, f, zf, where, D, a, b)
+                if note:
+                    notes.append(note)
+    return body, notes
+
+
+def _shaft_cut_feature(body, f, z, where, D, za, zb):
+    """Cut one feature out of the shaft body. Returns (body, note); `note`
+    is set when the feature is recorded but not cut."""
+    import math
+    t = f.get("type", "")
+    size = max(0.1, float(f.get("size", 2.0)))
+    R = D / 2.0
+    up = FreeCAD.Vector(0, 0, 1)
+    try:
+        if t == "Chamfer":
+            # a chamfer is the cone of material outside the chamfer face
+            big = Part.makeCylinder(R + 1.0, size,
+                                    FreeCAD.Vector(0, 0, z - (size if where
+                                                              == "right"
+                                                              else 0.0)), up)
+            if where == "right":
+                cone = Part.makeCone(R - size, R + 1.0, size,
+                                     FreeCAD.Vector(0, 0, z - size), up)
+            else:
+                cone = Part.makeCone(R + 1.0, R - size, size,
+                                     FreeCAD.Vector(0, 0, z), up)
+            return body.cut(big.cut(cone)), None
+        if t in ("Groove - A", "Groove - B", "Retaining Ring",
+                 "Lock Nut Groove", "Relief", "Relief D"):
+            depth = size
+            w = max(0.5, size)
+            z0 = z if where != "right" else z - w
+            if where == "middle":
+                z0 = z - w / 2.0
+            ring = Part.makeCylinder(R + 1.0, w, FreeCAD.Vector(0, 0, z0), up)
+            core = Part.makeCylinder(max(0.1, R - depth), w,
+                                     FreeCAD.Vector(0, 0, z0), up)
+            return body.cut(ring.cut(core)), None
+        if t == "Through Hole":
+            tool = Part.makeCylinder(size / 2.0, 2.2 * R + 2.0,
+                                     FreeCAD.Vector(0, -(1.1 * R + 1.0), z),
+                                     FreeCAD.Vector(0, 1, 0))
+            return body.cut(tool), None
+        if t == "Wrench Opening":
+            af = max(0.5, D - 2.0 * size)        # across flats
+            w = max(1.0, min(zb - za, 4.0 * size))
+            z0 = max(za, z - w / 2.0)
+            cuts = []
+            for sgn in (1, -1):
+                box = Part.makeBox(2 * R + 2.0, R, w,
+                                   FreeCAD.Vector(-(R + 1.0),
+                                                  sgn * af / 2.0 if sgn > 0
+                                                  else -(af / 2.0 + R), z0))
+                cuts.append(box)
+            for c in cuts:
+                body = body.cut(c)
+            return body, None
+        if t in ("Keyway Groove", "Plain Keyway Groove",
+                 "Keyway Groove with one rounded end"):
+            w = max(0.5, size)
+            ln = max(w, min(zb - za, 6.0 * size))
+            z0 = (z if where == "left" else z - ln if where == "right"
+                  else z - ln / 2.0)
+            z0 = max(za, min(z0, zb - ln))
+            tool = Part.makeBox(w, w, ln,
+                                FreeCAD.Vector(-w / 2.0, R - w, z0))
+            if t.endswith("rounded end"):
+                tool = tool.fuse(Part.makeCylinder(
+                    w / 2.0, w, FreeCAD.Vector(0, R - w, z0 + ln),
+                    FreeCAD.Vector(0, 1, 0)))
+            return body.cut(tool), None
+        if t == "Fillet":
+            return body, ("A fillet on the %s edge is recorded but not cut: "
+                          "it needs the two faces it runs between, which "
+                          "depends on the neighbouring section." % where)
+        if t == "Thread":
+            return body, ("A thread on the %s edge is recorded as a property "
+                          "but not cut as a helix - a plain cylinder drawn "
+                          "and called threaded would be worse than an "
+                          "honest note." % where)
+    except Exception as e:
+        return body, "Feature %s could not be cut (%s)." % (t, e)
+    return body, None
+
+
+def _shaft_build(doc, model, result, axis="X", start=0.0, flip=False):
+    """Put the shaft in the document: the solid, the calculation summary and
+    the diagrams, all under the DynFrame group."""
+    import math
+    import json as _json
+    S = shaftmod
+    doc.openTransaction("DynFrame: shaft")
+    try:
+        shape, notes = _shaft_solid(model)
+        obj = None
+        if shape is not None:
+            obj = doc.addObject("Part::Feature", "Shaft")
+            obj.Shape = shape
+            d = _shaft_axis_dir(axis, flip)
+            try:
+                rot = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), d)
+                obj.Placement = FreeCAD.Placement(
+                    FreeCAD.Vector(start * d.x, start * d.y, start * d.z),
+                    rot)
+            except Exception:
+                pass
+            _set(obj, "App::PropertyFloat", "ShaftLength",
+                 S.total_length(model["sections"]))
+            _set(obj, "App::PropertyInteger", "ShaftSections",
+                 len(model["sections"]))
+            # the volume the calculation integrated, kept beside the solid so
+            # the two can always be compared after the fact
+            _set(obj, "App::PropertyFloat", "ShaftVolumeCalculated",
+                 S.volume(model["sections"],
+                          model.get("bores_left") or [],
+                          model.get("bores_right") or []))
+            _set(obj, "App::PropertyString", "ShaftModel", _json.dumps(
+                {"sections": model["sections"],
+                 "bores_left": model.get("bores_left", []),
+                 "bores_right": model.get("bores_right", []),
+                 "loads": model.get("loads", []),
+                 "supports": model.get("supports", [])}))
+            try:
+                group(doc).addObject(obj)
+            except Exception:
+                pass
+        if result and result.get("z"):
+            mx = result["max"]
+            rows = [("Length (L)", result["L"], "mm"),
+                    ("Mass", result["mass"], "kg"),
+                    ("Maximal Bending Stress", mx["sigma_b"], "N/mm2"),
+                    ("Maximal Shear Stress", mx["tau_s"], "N/mm2"),
+                    ("Maximal Torsional Stress", mx["tau_t"], "N/mm2"),
+                    ("Maximal Tension Stress", mx["sigma_t"], "N/mm2"),
+                    ("Maximal Reduced Stress (%s)"
+                     % model.get("reduced", "HMH"), mx["sigma_red"],
+                     "N/mm2"),
+                    ("Maximal Deflection", mx["f"], "mm"),
+                    ("Angle of Twist", math.degrees(mx["phi"]), "deg")]
+            _sheet_out(doc, "ShaftResults",
+                       "SHAFT - %d section(s), %.1f mm, %s reduced stress"
+                       % (len(model["sections"]), result["L"],
+                          model.get("reduced", "HMH")),
+                       ["Quantity", "Value", "Unit"], rows)
+            zs = result["z"]
+            grows = []
+            for i, z in enumerate(zs):
+                grows.append((z, result["V"]["sum"][i], result["M"]["sum"][i],
+                              result["f"]["sum"][i], result["sigma_b"][i],
+                              result["tau_t"][i], result["sigma_red"][i],
+                              result["d_ideal"][i]))
+            _sheet_out(doc, "ShaftGraphs",
+                       "SHAFT DIAGRAMS - resultant of the YZ and XZ planes",
+                       ["z (mm)", "Shear (N)", "Moment (N.mm)",
+                        "Deflection (mm)", "Bending (N/mm2)",
+                        "Torsion (N/mm2)", "Reduced (N/mm2)",
+                        "Ideal dia (mm)"], grows)
+        doc.commitTransaction()
+        doc.recompute()
+    except Exception:
+        doc.abortTransaction()
+        raise
+    if notes:
+        info("Shaft built.\n\n" + "\n\n".join(notes))
+    return obj
+
+
+def _shaft_classes():
+    """The Shaft Component Generator panel, built the way the generator
+    builds it: a Design tab that assembles the shaft from sections and
+    features, a Calculation tab that carries the material, the calculation
+    properties and the loads and supports, a Graphs tab of the diagrams, and
+    a Results pane down the right that the chevron opens.
+
+    Built in a factory so the Qt classes are only created when a panel is
+    actually asked for - the module has to import under a test harness with
+    no Qt at all."""
+    import math
+    from PySide import QtCore
+
+    S = shaftmod
+
+    def _qt(name, fallback):
+        """A Qt enum if this build of Qt carries it under that name, and the
+        plain integer it stands for otherwise. Qt's own headers fix these
+        numbers, so the fallback is not a guess; it keeps the preview
+        drawable where the enum has moved or is absent."""
+        try:
+            v = getattr(QtCore.Qt, name)
+        except Exception:
+            return fallback
+        return v if isinstance(v, int) or hasattr(v, "__int__") else fallback
+
+    class _SGPreview(QW.QWidget):
+        """The 2D preview: the shaft in section, its bores, its features,
+        and - on the Calculation tab - the position markers with the loads
+        and supports sitting on them.
+
+        Green markers are the three positions every section offers, one at
+        each end and one in the middle; a marker turns blue when something
+        is attached to it, which is exactly what the generator does."""
+
+        def __init__(self, ui, markers=False):
+            super(_SGPreview, self).__init__()
+            self.ui = ui
+            self.markers = markers
+            self.setMinimumHeight(130)
+
+        def sizeHint(self):
+            try:
+                return QtCore.QSize(560, 170)
+            except Exception:
+                return QW.QWidget.sizeHint(self)
+
+        def paintEvent(self, _ev):
+            try:
+                self._draw()
+            except Exception as e:
+                FreeCAD.Console.PrintError(
+                    "DynFrame: shaft preview draw failed (%s)\n" % e)
+
+        def _draw(self):
+            m = self.ui.model
+            secs = m.get("sections") or []
+            L = S.total_length(secs)
+            w = max(40, self.width()); h = max(40, self.height())
+            qp = QtGui.QPainter(self)
+            try:
+                qp.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            except Exception:
+                pass
+            qp.fillRect(0, 0, w, h, QtGui.QColor(42, 44, 48))
+            if L <= 0 or not secs:
+                qp.setPen(QtGui.QColor(150, 150, 150))
+                qp.drawText(12, h // 2, "No sections yet - insert a cylinder.")
+                qp.end(); return
+            dmax = max([max(s["d"], s["d2"]) for s in secs] + [1.0])
+            padx, pady = 26, 26
+            sx = (w - 2 * padx) / float(L)
+            sy = (h - 2 * pady) / float(dmax)
+            sc = min(sx, sy) if sy > 0 else sx
+            x0 = padx
+            ymid = h / 2.0
+
+            def X(z):
+                return x0 + z * sc
+
+            def Y(d):
+                return ymid - d * sc / 2.0
+
+            # centre line
+            qp.setPen(QtGui.QPen(QtGui.QColor(110, 115, 125), 1,
+                                 _qt("DashDotLine", 4)))
+            qp.drawLine(int(X(0)) - 10, int(ymid), int(X(L)) + 10, int(ymid))
+            bounds = S.section_bounds(secs)
+            sel = self.ui.sel_section
+            for i, (s, (a, b)) in enumerate(zip(secs, bounds)):
+                d1 = s["d"]
+                d2 = s["d2"] if s["kind"] == S.CONE else s["d"]
+                poly = QtGui.QPolygonF([
+                    QtCore.QPointF(X(a), Y(d1)), QtCore.QPointF(X(b), Y(d2)),
+                    QtCore.QPointF(X(b), Y(-d2)),
+                    QtCore.QPointF(X(a), Y(-d1))])
+                hot = (i == sel)
+                qp.setBrush(QtGui.QColor(96, 124, 160) if hot
+                            else QtGui.QColor(78, 84, 94))
+                qp.setPen(QtGui.QPen(QtGui.QColor(210, 220, 235) if hot
+                                  else QtGui.QColor(150, 158, 170), 1))
+                qp.drawPolygon(poly)
+                if s["kind"] == S.POLYGON:
+                    qp.setPen(QtGui.QColor(200, 205, 215))
+                    qp.drawText(int(X(0.5 * (a + b))) - 8, int(Y(d1)) - 4,
+                                "%d-side" % s["n"])
+                # middle features, drawn where they sit
+                for f in s.get("middle", []):
+                    fz = a + max(0.0, min(1.0, float(f.get("t", 0.5)))) * (b - a)
+                    qp.setPen(QtGui.QPen(QtGui.QColor(240, 190, 90), 2))
+                    qp.drawLine(int(X(fz)), int(Y(d1)) - 3,
+                                int(X(fz)), int(Y(-d1)) + 3)
+                # edge features as a tick on the end face
+                for (lst, zz) in ((s.get("left", []), a), (s.get("right", []), b)):
+                    if lst:
+                        qp.setPen(QtGui.QPen(QtGui.QColor(120, 220, 170), 2))
+                        qp.drawLine(int(X(zz)), int(Y(d1 if zz == a else d2)),
+                                    int(X(zz)), int(Y(d1 if zz == a else d2)) - 7)
+            # bores, cut out of the middle
+            qp.setBrush(QtGui.QColor(30, 31, 34))
+            qp.setPen(QtGui.QPen(QtGui.QColor(140, 146, 158), 1))
+            for (lst, fromleft) in ((m.get("bores_left") or [], True),
+                                    (m.get("bores_right") or [], False)):
+                zz = 0.0 if fromleft else L
+                for bsec in lst:
+                    ln = float(bsec["L"])
+                    a, b = (zz, zz + ln) if fromleft else (zz - ln, zz)
+                    da = bsec["d"]
+                    db = bsec["d2"] if bsec["kind"] == S.CONE else bsec["d"]
+                    if not fromleft:
+                        da, db = db, da
+                    qp.drawPolygon(QtGui.QPolygonF([
+                        QtCore.QPointF(X(a), Y(da)),
+                        QtCore.QPointF(X(b), Y(db)),
+                        QtCore.QPointF(X(b), Y(-db)),
+                        QtCore.QPointF(X(a), Y(-da))]))
+                    zz = b if fromleft else a
+            if self.markers:
+                self._draw_markers(qp, X, ymid, secs)
+            qp.setPen(QtGui.QColor(190, 196, 206))
+            qp.drawText(8, h - 7, "%.1f mm overall, %d section(s)"
+                        % (L, len(secs)))
+            qp.end()
+
+        def _draw_markers(self, qp, X, ymid, secs):
+            m = self.ui.model
+            taken = set()
+            for it in list(m.get("loads", [])) + list(m.get("supports", [])):
+                taken.add(round(float(it.get("z", 0.0)), 6))
+            for z in S.position_markers(secs):
+                on = round(z, 6) in taken
+                qp.setBrush(QtGui.QColor(90, 150, 240) if on
+                            else QtGui.QColor(110, 200, 120))
+                qp.setPen(QtGui.QPen(QtGui.QColor(20, 20, 20), 1))
+                qp.drawEllipse(QtCore.QPointF(X(z), ymid), 4.0, 4.0)
+            for sp in m.get("supports", []):
+                x = int(X(float(sp.get("z", 0.0))))
+                qp.setPen(QtGui.QPen(QtGui.QColor(235, 235, 120), 2))
+                fixed = sp.get("kind") == "Fixed Support"
+                qp.drawLine(x - 8, int(ymid) + 16, x + 8, int(ymid) + 16)
+                qp.drawLine(x, int(ymid), x, int(ymid) + 16)
+                if fixed:
+                    for k in range(-8, 9, 4):
+                        qp.drawLine(x + k, int(ymid) + 16,
+                                    x + k - 4, int(ymid) + 22)
+            for ld in m.get("loads", []):
+                x = int(X(float(ld.get("z", 0.0))))
+                k = ld.get("kind")
+                qp.setPen(QtGui.QPen(QtGui.QColor(240, 130, 110), 2))
+                if k in ("Radial Force", "Common Load", "Continuous Load"):
+                    qp.drawLine(x, int(ymid) - 34, x, int(ymid) - 10)
+                    qp.drawLine(x, int(ymid) - 10, x - 4, int(ymid) - 17)
+                    qp.drawLine(x, int(ymid) - 10, x + 4, int(ymid) - 17)
+                elif k == "Axial Force":
+                    qp.drawLine(x - 16, int(ymid) - 22, x + 10, int(ymid) - 22)
+                    qp.drawLine(x + 10, int(ymid) - 22, x + 4, int(ymid) - 26)
+                    qp.drawLine(x + 10, int(ymid) - 22, x + 4, int(ymid) - 18)
+                else:
+                    qp.drawArc(x - 11, int(ymid) - 33, 22, 22, 0, 240 * 16)
+
+    class _SGGraph(QW.QWidget):
+        """One diagram, drawn from the solved result."""
+
+        def __init__(self, ui):
+            super(_SGGraph, self).__init__()
+            self.ui = ui
+            self.setMinimumHeight(200)
+
+        def paintEvent(self, _ev):
+            try:
+                self._draw()
+            except Exception as e:
+                FreeCAD.Console.PrintError(
+                    "DynFrame: shaft graph draw failed (%s)\n" % e)
+
+        def _draw(self):
+            w = max(60, self.width()); h = max(60, self.height())
+            qp = QtGui.QPainter(self)
+            try:
+                qp.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            except Exception:
+                pass
+            qp.fillRect(0, 0, w, h, QtGui.QColor(36, 38, 42))
+            r = self.ui.result
+            if not r or not r.get("z"):
+                qp.setPen(QtGui.QColor(150, 150, 150))
+                qp.drawText(12, h // 2, "Press Calculate to plot.")
+                qp.end(); return
+            name = self.ui.graph_name()
+            plane = self.ui.graph_plane()
+            zs, vs, unit = S.graph_series(r, name, plane)
+            if not zs:
+                qp.end(); return
+            L = max(zs) or 1.0
+            vmax = max([abs(v) for v in vs] + [1e-12])
+            padl, padr, padt, padb = 58, 14, 18, 26
+            gw = max(10, w - padl - padr); gh = max(10, h - padt - padb)
+            zero = padt + gh / 2.0
+            qp.setPen(QtGui.QPen(QtGui.QColor(80, 85, 92), 1))
+            qp.drawLine(padl, int(zero), padl + gw, int(zero))
+            qp.drawLine(padl, padt, padl, padt + gh)
+            pts = []
+            for z, v in zip(zs, vs):
+                pts.append(QtCore.QPointF(
+                    padl + gw * z / L, zero - (gh / 2.0) * v / vmax))
+            qp.setBrush(QtGui.QColor(70, 130, 200, 90))
+            fill = QtGui.QPolygonF([QtCore.QPointF(padl, zero)] + pts
+                                + [QtCore.QPointF(padl + gw, zero)])
+            qp.setPen(QtGui.QPen(_qt("NoPen", 0)))
+            qp.drawPolygon(fill)
+            qp.setPen(QtGui.QPen(QtGui.QColor(120, 190, 255), 2))
+            qp.drawPolyline(QtGui.QPolygonF(pts))
+            qp.setPen(QtGui.QColor(205, 212, 222))
+            qp.drawText(padl, 13, "%s%s" % (
+                name, "" if plane == "sum" else "  -  %s plane" % plane))
+            qp.drawText(4, int(padt) + 10, "%+.4g" % vmax)
+            qp.drawText(4, int(padt + gh), "%+.4g" % -vmax)
+            qp.drawText(padl + gw - 56, h - 6, "%.0f mm" % L)
+            qp.drawText(padl, h - 6, "0")
+            qp.setPen(QtGui.QColor(150, 158, 170))
+            qp.drawText(padl + 4, int(zero) - 4, unit)
+            qp.end()
+
+    class _SGUi(object):
+        """The panel itself. The model is a plain dict the whole time, so
+        every control edits data the solver can read directly and nothing
+        has to be scraped back out of widgets."""
+
+        def __init__(self, on_done):
+            self.on_done = on_done
+            self.model = S.new_model()
+            self.result = None
+            self.sel_section = 0
+            self.sel_load = -1
+            self.root = self._build()
+            self.refresh()
+
+        # ---- construction -------------------------------------------
+        def _build(self):
+            root = QW.QWidget()
+            lay = QW.QVBoxLayout(root)
+            self.tabs = QW.QTabWidget()
+            self.tabs.addTab(self._design_tab(), "Design")
+            self.tabs.addTab(self._calc_tab(), "Calculation")
+            self.tabs.addTab(self._graph_tab(), "Graphs")
+            try:
+                self.tabs.currentChanged.connect(lambda _i: self.refresh())
+            except Exception:
+                pass
+            split = QW.QHBoxLayout()
+            split.addWidget(self.tabs, 1)
+            self.results = self._results_pane()
+            split.addWidget(self.results)
+            lay.addLayout(split)
+            row = QW.QHBoxLayout()
+            self.btn_chev = QW.QPushButton(">>")
+            self.btn_chev.setToolTip("Show or hide the Results pane")
+            self.btn_chev.setMaximumWidth(34)
+            self.btn_chev.clicked.connect(self._toggle_results)
+            row.addWidget(self.btn_chev)
+            b = QW.QPushButton("Calculate")
+            b.setToolTip("Solve the shaft and fill the Results pane and the "
+                         "Graphs tab")
+            b.clicked.connect(self.calculate)
+            row.addWidget(b)
+            row.addStretch(1)
+            ok = QW.QPushButton("OK")
+            ok.setToolTip("Build the shaft as a solid and write the "
+                          "calculation to the document")
+            ok.clicked.connect(self._ok)
+            row.addWidget(ok)
+            ca = QW.QPushButton("Cancel")
+            ca.clicked.connect(self._cancel)
+            row.addWidget(ca)
+            lay.addLayout(row)
+            self.results.setVisible(False)
+            return root
+
+        def _design_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            pl = QW.QGroupBox("Placement")
+            pf = QW.QFormLayout(pl)
+            self.cb_axis = QW.QComboBox()
+            self.cb_axis.addItems(["X", "Y", "Z"])
+            self.cb_axis.setCurrentIndex(0)
+            pf.addRow("Axis", self.cb_axis)
+            self.sp_x0 = QW.QDoubleSpinBox()
+            self.sp_x0.setRange(-1e6, 1e6); self.sp_x0.setValue(0.0)
+            pf.addRow("Start", self.sp_x0)
+            self.chk_flip = QW.QCheckBox("Flip")
+            pf.addRow("", self.chk_flip)
+            lay.addWidget(pl)
+
+            box = QW.QGroupBox("Sections")
+            bl = QW.QVBoxLayout(box)
+            top = QW.QHBoxLayout()
+            self.cb_what = QW.QComboBox()
+            self.cb_what.addItems(["Sections", "Bore on the left",
+                                   "Bore on the right"])
+            self.cb_what.currentIndexChanged.connect(self._what_changed)
+            top.addWidget(self.cb_what)
+            self.sec_btns = []
+            for (txt, tip, fn) in (
+                    ("Cylinder", "Insert a cylinder after the selected "
+                     "section", lambda: self._add_section(S.CYLINDER)),
+                    ("Split", "Split the selected cylinder, keeping the "
+                     "overall length", self._split_section),
+                    ("Cone", "Insert a cone after the selected section",
+                     lambda: self._add_section(S.CONE)),
+                    ("Polygon", "Insert a polygon section after the "
+                     "selected one", lambda: self._add_section(S.POLYGON))):
+                b = QW.QPushButton(txt); b.setToolTip(tip)
+                b.clicked.connect(fn)
+                top.addWidget(b); self.sec_btns.append(b)
+            self.bore_btns = []
+            for (txt, tip, fn) in (
+                    ("Cylindrical Bore", "Insert a cylindrical bore after "
+                     "the selected bore section",
+                     lambda: self._add_bore(S.CYLINDER)),
+                    ("Conical Bore", "Insert a conical bore after the "
+                     "selected bore section",
+                     lambda: self._add_bore(S.CONE))):
+                b = QW.QPushButton(txt); b.setToolTip(tip)
+                b.clicked.connect(fn)
+                top.addWidget(b); self.bore_btns.append(b)
+            top.addStretch(1)
+            bl.addLayout(top)
+
+            self.tree = QW.QTreeWidget()
+            self.tree.setColumnCount(4)
+            self.tree.setHeaderLabels(["Section", "Left edge", "Right edge",
+                                       "Dimensions"])
+            self.tree.currentItemChanged.connect(self._tree_sel)
+            self.tree.itemDoubleClicked.connect(lambda *_a: self._edit())
+            bl.addWidget(self.tree)
+
+            frow = QW.QHBoxLayout()
+            self.cb_left = QW.QComboBox()
+            self.cb_left.addItems(list(S.LEFT_EDGE_FEATURES))
+            frow.addWidget(QW.QLabel("Left edge"))
+            frow.addWidget(self.cb_left)
+            b = QW.QPushButton("Add"); b.setToolTip(
+                "Add this feature to the left end of the selected section "
+                "(only one feature fits on an edge)")
+            b.clicked.connect(lambda: self._add_feature("left"))
+            frow.addWidget(b)
+            self.cb_mid = QW.QComboBox()
+            self.cb_mid.addItems(list(S.MIDDLE_FEATURES))
+            frow.addWidget(QW.QLabel("Section"))
+            frow.addWidget(self.cb_mid)
+            b = QW.QPushButton("Add"); b.setToolTip(
+                "Add this feature along the selected section - any number "
+                "of these fit")
+            b.clicked.connect(lambda: self._add_feature("middle"))
+            frow.addWidget(b)
+            self.cb_right = QW.QComboBox()
+            self.cb_right.addItems(list(S.RIGHT_EDGE_FEATURES))
+            frow.addWidget(QW.QLabel("Right edge"))
+            frow.addWidget(self.cb_right)
+            b = QW.QPushButton("Add"); b.setToolTip(
+                "Add this feature to the right end of the selected section")
+            b.clicked.connect(lambda: self._add_feature("right"))
+            frow.addWidget(b)
+            frow.addStretch(1)
+            bl.addLayout(frow)
+
+            erow = QW.QHBoxLayout()
+            for (txt, tip, fn) in (
+                    ("Edit...", "Edit the selected section or feature",
+                     self._edit),
+                    ("Delete", "Remove the selected section or feature",
+                     self._delete),
+                    ("Move Up", "Move the selected section towards the left "
+                     "end", lambda: self._move(-1)),
+                    ("Move Down", "Move the selected section towards the "
+                     "right end", lambda: self._move(1))):
+                b = QW.QPushButton(txt); b.setToolTip(tip)
+                b.clicked.connect(fn)
+                erow.addWidget(b)
+            erow.addStretch(1)
+            bl.addLayout(erow)
+            lay.addWidget(box, 1)
+
+            pv = QW.QGroupBox("2D Preview")
+            pvl = QW.QVBoxLayout(pv)
+            self.prev_design = _SGPreview(self, markers=False)
+            pvl.addWidget(self.prev_design)
+            lay.addWidget(pv)
+            return page
+
+        def _calc_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            mb = QW.QGroupBox("Material")
+            mf = QW.QFormLayout(mb)
+            self.cb_mat = QW.QComboBox()
+            try:
+                self.cb_mat.addItems(["(enter values below)"]
+                                     + list(material_list()))
+            except Exception:
+                self.cb_mat.addItems(["(enter values below)"])
+            self.cb_mat.currentIndexChanged.connect(self._mat_changed)
+            mf.addRow("Material", self.cb_mat)
+            self.sp_E = QW.QDoubleSpinBox()
+            self.sp_E.setRange(1.0, 1e7); self.sp_E.setDecimals(0)
+            self.sp_E.setValue(self.model["E"])
+            self.sp_E.valueChanged.connect(self._vals_changed)
+            mf.addRow("Modulus of Elasticity (N/mm2)", self.sp_E)
+            self.sp_G = QW.QDoubleSpinBox()
+            self.sp_G.setRange(1.0, 1e7); self.sp_G.setDecimals(0)
+            self.sp_G.setValue(self.model["G"])
+            self.sp_G.valueChanged.connect(self._vals_changed)
+            mf.addRow("Modulus of Rigidity (N/mm2)", self.sp_G)
+            self.sp_rho = QW.QDoubleSpinBox()
+            self.sp_rho.setRange(0.0, 30000.0); self.sp_rho.setDecimals(1)
+            self.sp_rho.setValue(self.model["density"])
+            self.sp_rho.valueChanged.connect(self._vals_changed)
+            mf.addRow("Density (kg/m3)", self.sp_rho)
+            lay.addWidget(mb)
+
+            cp = QW.QGroupBox("Calculation Properties")
+            cf = QW.QFormLayout(cp)
+            self.chk_dens = QW.QCheckBox("Use density")
+            self.chk_dens.setChecked(True)
+            self.chk_dens.setToolTip(
+                "Include the shaft's own weight in the calculation. It acts "
+                "in the YZ plane, so that plane's diagrams and the resultant "
+                "ones carry it and the XZ ones do not.")
+            self.chk_dens.stateChanged.connect(self._vals_changed)
+            cf.addRow("", self.chk_dens)
+            hb = QW.QHBoxLayout()
+            self.chk_shear = QW.QCheckBox("Use shear displacement ratio")
+            self.chk_shear.setChecked(True)
+            self.chk_shear.setToolTip(
+                "A radial force makes the shaft bend AND slide. A long thin "
+                "shaft bends so much that the sliding does not show and this "
+                "can be left off; on a short thick one it is real. 1.18 is "
+                "the value for a cylindrical profile.")
+            self.chk_shear.stateChanged.connect(self._vals_changed)
+            hb.addWidget(self.chk_shear)
+            self.sp_shear = QW.QDoubleSpinBox()
+            self.sp_shear.setRange(0.0, 5.0); self.sp_shear.setDecimals(3)
+            self.sp_shear.setValue(S.SHEAR_RATIO_CYLINDER)
+            self.sp_shear.valueChanged.connect(self._vals_changed)
+            hb.addWidget(self.sp_shear); hb.addStretch(1)
+            cf.addRow("", _wrap(hb))
+            self.sp_ndiv = QW.QSpinBox()
+            self.sp_ndiv.setRange(10, 5000); self.sp_ndiv.setValue(200)
+            self.sp_ndiv.setToolTip(
+                "How many points the diagrams are evaluated at. Every section "
+                "end, load and support is a point whatever this says, so a "
+                "stepped shaft is already solved exactly at the default; "
+                "raising it buys smoother curves, not a better answer, and "
+                "past a few thousand the round-off of the bigger solve "
+                "starts to cost accuracy rather than add it.")
+            self.sp_ndiv.valueChanged.connect(self._vals_changed)
+            cf.addRow("Number of Shaft divisions", self.sp_ndiv)
+            self.cb_red = QW.QComboBox()
+            self.cb_red.addItems(list(S.REDUCED_MODES))
+            self.cb_red.setToolTip(
+                "HMH combines the normal stress with 3 tau^2 and "
+                "Tresca-Guest with 4 tau^2, so Tresca always reports the "
+                "higher reduced stress of the two.")
+            self.cb_red.currentIndexChanged.connect(self._vals_changed)
+            cf.addRow("Mode of reduced stress", self.cb_red)
+            lay.addWidget(cp)
+
+            lb = QW.QGroupBox("Loads && Supports")
+            ll = QW.QVBoxLayout(lb)
+            top = QW.QHBoxLayout()
+            self.cb_ls = QW.QComboBox()
+            self.cb_ls.addItems(["Loads", "Supports"])
+            self.cb_ls.currentIndexChanged.connect(self._ls_changed)
+            top.addWidget(self.cb_ls)
+            self.load_btns = []
+            for k in S.LOAD_KINDS:
+                b = QW.QPushButton(k)
+                b.setToolTip(_SG_LOAD_TIPS.get(k, ""))
+                b.clicked.connect(lambda _c=False, kk=k: self._add_load(kk))
+                top.addWidget(b); self.load_btns.append(b)
+            self.sup_btns = []
+            for k in S.SUPPORT_KINDS:
+                b = QW.QPushButton(k)
+                b.setToolTip(_SG_LOAD_TIPS.get(k, ""))
+                b.clicked.connect(lambda _c=False, kk=k: self._add_support(kk))
+                top.addWidget(b); self.sup_btns.append(b)
+            top.addStretch(1)
+            ll.addLayout(top)
+            self.ls_tree = QW.QTreeWidget()
+            self.ls_tree.setColumnCount(4)
+            self.ls_tree.setHeaderLabels(["Type", "Position z (mm)",
+                                          "Value", "Angle / plane"])
+            self.ls_tree.currentItemChanged.connect(self._ls_sel)
+            self.ls_tree.itemDoubleClicked.connect(lambda *_a: self._edit_ls())
+            ll.addWidget(self.ls_tree)
+            erow = QW.QHBoxLayout()
+            for (txt, fn) in (("Edit...", self._edit_ls),
+                              ("Delete", self._delete_ls)):
+                b = QW.QPushButton(txt); b.clicked.connect(fn)
+                erow.addWidget(b)
+            erow.addStretch(1)
+            ll.addLayout(erow)
+            lay.addWidget(lb, 1)
+            pv = QW.QGroupBox("2D Preview")
+            pvl = QW.QVBoxLayout(pv)
+            self.prev_calc = _SGPreview(self, markers=True)
+            pvl.addWidget(self.prev_calc)
+            lay.addWidget(pv)
+            return page
+
+        def _graph_tab(self):
+            page = QW.QWidget()
+            lay = QW.QHBoxLayout(page)
+            left = QW.QVBoxLayout()
+            left.addWidget(QW.QLabel("Graph Selection"))
+            self.lst_graph = QW.QListWidget()
+            for (nm, _pl, _u) in S.GRAPHS:
+                self.lst_graph.addItem(nm)
+            self.lst_graph.setCurrentRow(0)
+            self.lst_graph.currentRowChanged.connect(self._graph_changed)
+            left.addWidget(self.lst_graph)
+            self.cb_plane = QW.QComboBox()
+            self.cb_plane.addItems(["Sum", "YZ Plane", "XZ Plane"])
+            self.cb_plane.currentIndexChanged.connect(
+                lambda _i: self._repaint())
+            left.addWidget(self.cb_plane)
+            lay.addLayout(left)
+            self.graph = _SGGraph(self)
+            lay.addWidget(self.graph, 1)
+            return page
+
+        def _results_pane(self):
+            box = QW.QGroupBox("Results")
+            v = QW.QVBoxLayout(box)
+            self.res_tree = QW.QTreeWidget()
+            self.res_tree.setColumnCount(3)
+            self.res_tree.setHeaderLabels(["Quantity", "Value", "Unit"])
+            v.addWidget(self.res_tree)
+            try:
+                box.setMinimumWidth(300)
+            except Exception:
+                pass
+            return box
+
+        # ---- model edits --------------------------------------------
+        def _what_changed(self, *_a):
+            w = self.cb_what.currentText()
+            on = (w == "Sections")
+            for b in self.sec_btns:
+                b.setVisible(on)
+            for b in self.bore_btns:
+                b.setVisible(not on)
+            self.refresh()
+
+        def _ls_changed(self, *_a):
+            on = self.cb_ls.currentText() == "Loads"
+            for b in self.load_btns:
+                b.setVisible(on)
+            for b in self.sup_btns:
+                b.setVisible(not on)
+            self.refresh()
+
+        def _cur_list(self):
+            w = self.cb_what.currentText()
+            if w == "Bore on the left":
+                return self.model.setdefault("bores_left", [])
+            if w == "Bore on the right":
+                return self.model.setdefault("bores_right", [])
+            return self.model["sections"]
+
+        def _add_section(self, kind):
+            lst = self.model["sections"]
+            s = S.new_section(kind, 50.0, 40.0,
+                              30.0 if kind == S.CONE else None, 6)
+            at = min(len(lst), max(0, self.sel_section + 1))
+            lst.insert(at, s)
+            self.sel_section = at
+            self.refresh()
+
+        def _add_bore(self, kind):
+            lst = self._cur_list()
+            if lst is self.model["sections"]:
+                self.cb_what.setCurrentIndex(1)
+                lst = self.model.setdefault("bores_left", [])
+            lst.append({"kind": kind, "L": 30.0, "d": 20.0,
+                        "d2": 15.0 if kind == S.CONE else 20.0, "n": 6,
+                        "left": [], "right": [], "middle": []})
+            self.refresh()
+
+        def _split_section(self):
+            lst = self._cur_list()
+            i = self.sel_section
+            if not (0 <= i < len(lst)):
+                err("Select a section to split."); return
+            s = lst[i]
+            if s["kind"] != S.CYLINDER:
+                err("Only a cylinder can be split - a cone's two ends would "
+                    "no longer meet."); return
+            half = s["L"] / 2.0
+            s["L"] = half
+            new = dict(s); new["left"] = []; new["right"] = []
+            new["middle"] = []
+            lst.insert(i + 1, new)
+            self.refresh()
+
+        def _add_feature(self, where):
+            lst = self.model["sections"]
+            i = self.sel_section
+            if not (0 <= i < len(lst)):
+                err("Select a section first."); return
+            s = lst[i]
+            combo = {"left": self.cb_left, "middle": self.cb_mid,
+                     "right": self.cb_right}[where]
+            name = combo.currentText()
+            if not S.feature_allowed(s["kind"], where, name):
+                err("A %s does not take a %s %s.\n\nA cone takes no middle "
+                    "features and a polygon takes no edge features at all - "
+                    "only a through hole."
+                    % (s["kind"].lower(), where, name)); return
+            if where in ("left", "right") and s[where]:
+                err("That edge already carries a %s. Only one feature fits "
+                    "on an edge; delete it first." % s[where][0]["type"])
+                return
+            f = {"type": name, "size": 2.0, "t": 0.5}
+            s[where].append(f)
+            self.refresh()
+
+        def _add_load(self, kind):
+            z = S.nearest_marker(self.model["sections"],
+                                 S.total_length(self.model["sections"]) / 2.0)
+            ld = {"kind": kind, "z": z, "angle": 0.0}
+            if kind == "Radial Force":
+                ld["F"] = -1000.0
+            elif kind == "Axial Force":
+                ld["F"] = 1000.0
+            elif kind == "Torque":
+                ld["T"] = 100000.0
+            elif kind == "Bending Moment":
+                ld["M"] = 100000.0; ld["plane"] = "YZ"
+            elif kind == "Continuous Load":
+                ld["q"] = -10.0; ld["L"] = 50.0
+            elif kind == "Common Load":
+                ld["F"] = -1000.0; ld["L"] = 50.0
+            self.model["loads"].append(ld)
+            self.refresh()
+
+        def _add_support(self, kind):
+            secs = self.model["sections"]
+            have = [float(s["z"]) for s in self.model["supports"]]
+            z = 0.0 if not have else S.total_length(secs)
+            self.model["supports"].append(
+                {"kind": kind, "z": S.nearest_marker(secs, z)})
+            self.refresh()
+
+        # ---- edit dialogs -------------------------------------------
+        def _edit(self):
+            lst = self._cur_list()
+            i = self.sel_section
+            if not (0 <= i < len(lst)):
+                return
+            s = lst[i]
+            if s["kind"] == S.CONE:
+                fields = [
+                    {"key": "d", "label": "First Diameter D1 (mm)",
+                     "kind": "float", "default": s["d"], "decimals": 3},
+                    {"key": "d2", "label": "Second Diameter D2 (mm)",
+                     "kind": "float", "default": s["d2"], "decimals": 3},
+                    {"key": "L", "label": "Length L (mm)", "kind": "float",
+                     "default": s["L"], "decimals": 3}]
+            elif s["kind"] == S.POLYGON:
+                fields = [
+                    {"key": "n", "label": "Number of Edges N", "kind": "int",
+                     "default": s["n"], "min": 3, "max": 64},
+                    {"key": "d", "label": "Diameter Circumscribed Dout (mm)",
+                     "kind": "float", "default": s["d"], "decimals": 3},
+                    {"key": "L", "label": "Length L (mm)", "kind": "float",
+                     "default": s["L"], "decimals": 3}]
+            else:
+                fields = [
+                    {"key": "d", "label": "Main Diameter D (mm)",
+                     "kind": "float", "default": s["d"], "decimals": 3},
+                    {"key": "L", "label": "Length L (mm)", "kind": "float",
+                     "default": s["L"], "decimals": 3}]
+            v = form_dialog("%s" % s["kind"], fields)
+            if not v:
+                return
+            for k in ("d", "d2", "L"):
+                if k in v:
+                    s[k] = float(v[k])
+            if "n" in v:
+                s["n"] = int(v["n"])
+            if s["kind"] != S.CONE:
+                s["d2"] = s["d"]
+            self.refresh()
+
+        def _edit_ls(self):
+            items, which = self._ls_items()
+            i = self.sel_load
+            if not (0 <= i < len(items)):
+                return
+            it = items[i]
+            L = S.total_length(self.model["sections"])
+            fields = [{"key": "z", "label": "Distance from the left end "
+                       "(mm)", "kind": "float", "default": float(it["z"]),
+                       "min": 0.0, "max": L, "decimals": 3}]
+            if which == "supports":
+                fields.append({"key": "_i", "kind": "info", "default":
+                               "A free support holds the shaft down; a fixed "
+                               "support holds it down AND stops it rotating. "
+                               "Only one support carries the axial load."})
+            else:
+                k = it["kind"]
+                if "F" in it:
+                    fields.append({"key": "F", "label": "Force (N)",
+                                   "kind": "float", "default": it["F"],
+                                   "min": -1e9, "max": 1e9, "decimals": 2})
+                if "q" in it:
+                    fields.append({"key": "q", "label": "Load (N/mm)",
+                                   "kind": "float", "default": it["q"],
+                                   "min": -1e9, "max": 1e9, "decimals": 4})
+                if "T" in it:
+                    fields.append({"key": "T", "label": "Torque (N.mm)",
+                                   "kind": "float", "default": it["T"],
+                                   "min": -1e12, "max": 1e12, "decimals": 1})
+                if "M" in it:
+                    fields.append({"key": "M", "label": "Moment (N.mm)",
+                                   "kind": "float", "default": it["M"],
+                                   "min": -1e12, "max": 1e12, "decimals": 1})
+                if "L" in it:
+                    fields.append({"key": "L", "label": "Length (mm)",
+                                   "kind": "float", "default": it["L"],
+                                   "min": 0.001, "max": 1e6, "decimals": 3})
+                if "plane" in it:
+                    fields.append({"key": "plane", "label": "Plane",
+                                   "kind": "combo", "options": ["YZ", "XZ"],
+                                   "default": it["plane"]})
+                elif k != "Axial Force":
+                    fields.append({"key": "angle", "label":
+                                   "Angle from the Y axis (deg)",
+                                   "kind": "float",
+                                   "default": it.get("angle", 0.0),
+                                   "min": -360.0, "max": 360.0,
+                                   "decimals": 2})
+            v = form_dialog(it["kind"], fields)
+            if not v:
+                return
+            for k2 in ("F", "q", "T", "M", "L", "angle"):
+                if k2 in v:
+                    it[k2] = float(v[k2])
+            if "plane" in v:
+                it["plane"] = str(v["plane"])
+            if "z" in v:
+                it["z"] = S.nearest_marker(self.model["sections"],
+                                           float(v["z"]))
+            self.refresh()
+
+        def _delete(self):
+            lst = self._cur_list()
+            cur = self.tree.currentItem() if hasattr(self.tree,
+                                                     "currentItem") else None
+            tag = None
+            try:
+                tag = cur.data(0, 32) if cur is not None else None
+            except Exception:
+                tag = None
+            if isinstance(tag, tuple) and tag[0] == "feat":
+                _k, si, where, fi = tag
+                try:
+                    del self.model["sections"][si][where][fi]
+                except Exception:
+                    pass
+                self.refresh(); return
+            i = self.sel_section
+            if 0 <= i < len(lst):
+                del lst[i]
+                self.sel_section = max(0, min(i, len(lst) - 1))
+            self.refresh()
+
+        def _delete_ls(self):
+            items, which = self._ls_items()
+            i = self.sel_load
+            if 0 <= i < len(items):
+                del self.model[which][i]
+                self.sel_load = -1
+            self.refresh()
+
+        def _move(self, d):
+            lst = self._cur_list()
+            i = self.sel_section
+            j = i + d
+            if 0 <= i < len(lst) and 0 <= j < len(lst):
+                lst[i], lst[j] = lst[j], lst[i]
+                self.sel_section = j
+            self.refresh()
+
+        def _mat_changed(self, *_a):
+            nm = self.cb_mat.currentText()
+            try:
+                E, G, _fy, rho = _material(nm)
+            except Exception:
+                return
+            if not E:
+                return
+            self.sp_E.setValue(float(E))
+            self.sp_G.setValue(float(G))
+            # the library keeps density in kg/mm3 for the solver; the
+            # Calculation tab shows kg/m3, which is what a data sheet gives
+            self.sp_rho.setValue(float(rho) * 1e9)
+            self._vals_changed()
+
+        def _vals_changed(self, *_a):
+            m = self.model
+            m["E"] = float(self.sp_E.value())
+            m["G"] = float(self.sp_G.value())
+            m["density"] = float(self.sp_rho.value())
+            m["use_density"] = bool(self.chk_dens.isChecked())
+            m["use_shear"] = bool(self.chk_shear.isChecked())
+            m["shear_ratio"] = float(self.sp_shear.value())
+            m["ndiv"] = int(self.sp_ndiv.value())
+            m["reduced"] = self.cb_red.currentText()
+            self._repaint()
+
+        # ---- selection ----------------------------------------------
+        def _tree_sel(self, *_a):
+            cur = self.tree.currentItem() if hasattr(self.tree,
+                                                     "currentItem") else None
+            try:
+                tag = cur.data(0, 32) if cur is not None else None
+            except Exception:
+                tag = None
+            if isinstance(tag, tuple):
+                self.sel_section = int(tag[1])
+            self._repaint()
+
+        def _ls_sel(self, *_a):
+            cur = self.ls_tree.currentItem() if hasattr(
+                self.ls_tree, "currentItem") else None
+            try:
+                tag = cur.data(0, 32) if cur is not None else None
+            except Exception:
+                tag = None
+            self.sel_load = int(tag) if isinstance(tag, int) else -1
+            self._repaint()
+
+        def _ls_items(self):
+            which = ("loads" if self.cb_ls.currentText() == "Loads"
+                     else "supports")
+            return self.model.setdefault(which, []), which
+
+        def graph_name(self):
+            try:
+                return S.GRAPHS[max(0, self.lst_graph.currentRow())][0]
+            except Exception:
+                return S.GRAPHS[0][0]
+
+        def graph_plane(self):
+            t = self.cb_plane.currentText()
+            return {"YZ Plane": "YZ", "XZ Plane": "XZ"}.get(t, "sum")
+
+        def _graph_changed(self, *_a):
+            nm = self.graph_name()
+            per_plane = dict((g[0], g[1]) for g in S.GRAPHS).get(nm, False)
+            self.cb_plane.setEnabled(bool(per_plane))
+            if not per_plane:
+                self.cb_plane.setCurrentIndex(0)
+            self._repaint()
+
+        def _toggle_results(self):
+            on = not self.results.isVisible()
+            self.results.setVisible(on)
+            self.btn_chev.setText("<<" if on else ">>")
+
+        # ---- refresh ------------------------------------------------
+        def refresh(self):
+            self._fill_tree()
+            self._fill_ls()
+            self._repaint()
+
+        def _fill_tree(self):
+            t = self.tree
+            t.clear()
+            lst = self._cur_list()
+            bores = lst is not self.model["sections"]
+            for i, s in enumerate(lst):
+                le = ", ".join(f["type"] for f in s.get("left", []))
+                re_ = ", ".join(f["type"] for f in s.get("right", []))
+                if s["kind"] == S.CONE:
+                    dims = "D1 %g, D2 %g, L %g" % (s["d"], s["d2"], s["L"])
+                elif s["kind"] == S.POLYGON:
+                    dims = "N %d, Dout %g, L %g" % (s["n"], s["d"], s["L"])
+                else:
+                    dims = "D %g, L %g" % (s["d"], s["L"])
+                it = QW.QTreeWidgetItem(
+                    [("Bore " if bores else "") + S.section_label(s),
+                     le, re_, dims])
+                try:
+                    it.setData(0, 32, ("sec", i))
+                except Exception:
+                    pass
+                for j, f in enumerate(s.get("middle", [])):
+                    ch = QW.QTreeWidgetItem(
+                        [f["type"], "", "",
+                         "at %.0f %% of the section"
+                         % (100.0 * float(f.get("t", 0.5)))])
+                    try:
+                        ch.setData(0, 32, ("feat", i, "middle", j))
+                    except Exception:
+                        pass
+                    it.addChild(ch)
+                t.addTopLevelItem(it)
+                try:
+                    it.setExpanded(True)
+                except Exception:
+                    pass
+            try:
+                if 0 <= self.sel_section < t.topLevelItemCount():
+                    t.setCurrentItem(t.topLevelItem(self.sel_section))
+            except Exception:
+                pass
+
+        def _fill_ls(self):
+            t = self.ls_tree
+            t.clear()
+            items, which = self._ls_items()
+            for i, it in enumerate(items):
+                if which == "supports":
+                    val, ang = "", ""
+                else:
+                    val = ("%g N" % it["F"] if "F" in it else
+                           "%g N/mm" % it["q"] if "q" in it else
+                           "%g N.mm" % it["T"] if "T" in it else
+                           "%g N.mm" % it.get("M", 0.0))
+                    ang = (it["plane"] if "plane" in it
+                           else "%g deg" % it.get("angle", 0.0))
+                row = QW.QTreeWidgetItem(
+                    [it["kind"], "%g" % it["z"], val, ang])
+                try:
+                    row.setData(0, 32, i)
+                except Exception:
+                    pass
+                t.addTopLevelItem(row)
+
+        def _repaint(self):
+            for w in (getattr(self, "prev_design", None),
+                      getattr(self, "prev_calc", None),
+                      getattr(self, "graph", None)):
+                try:
+                    if w is not None:
+                        w.update()
+                except Exception:
+                    pass
+
+        # ---- calculate ----------------------------------------------
+        def calculate(self):
+            self._vals_changed()
+            try:
+                self.result = S.solve(self.model)
+            except Exception as e:
+                err("The shaft calculation failed:\n\n%s" % e)
+                return None
+            self._fill_results()
+            self._repaint()
+            w = self.result.get("warnings") or []
+            if w:
+                info("Shaft calculation - note:\n\n" + "\n\n".join(w))
+            return self.result
+
+        def _fill_results(self):
+            r = self.result or {}
+            t = self.res_tree
+            t.clear()
+            if not r.get("z"):
+                return
+            mx = r["max"]
+            rows = [("Length (L)", r["L"], "mm"),
+                    ("Mass (Mass)", r["mass"], "kg"),
+                    ("Maximal Bending Stress (sigma max)",
+                     mx["sigma_b"], "N/mm2"),
+                    ("Maximal Shear Stress (tau s)", mx["tau_s"], "N/mm2"),
+                    ("Maximal Torsional Stress (tau)", mx["tau_t"], "N/mm2"),
+                    ("Maximal Tension Stress (sigma T)",
+                     mx["sigma_t"], "N/mm2"),
+                    ("Maximal Reduced Stress (%s)"
+                     % self.model.get("reduced", "HMH"),
+                     mx["sigma_red"], "N/mm2"),
+                    ("Maximal Deflection (f max)", mx["f"], "mm"),
+                    ("Angle of Twist (phi)", math.degrees(mx["phi"]), "deg")]
+            head = QW.QTreeWidgetItem(["Results", "", ""])
+            for (a, b, c) in rows:
+                head.addChild(QW.QTreeWidgetItem([a, "%.5g" % b, c]))
+            t.addTopLevelItem(head)
+            try:
+                head.setExpanded(True)
+            except Exception:
+                pass
+            zs = r["z"]
+            lhead = QW.QTreeWidgetItem(["Load", "", ""])
+            for ld in self.model.get("loads", []):
+                i = min(range(len(zs)), key=lambda k: abs(zs[k] - ld["z"]))
+                node = QW.QTreeWidgetItem(
+                    ["%s at %g mm" % (ld["kind"], ld["z"]), "", ""])
+                node.addChild(QW.QTreeWidgetItem(
+                    ["Deflection in Y Axis (f y)",
+                     "%.5g" % r["f"]["YZ"][i], "mm"]))
+                node.addChild(QW.QTreeWidgetItem(
+                    ["Deflection in X Axis (f x)",
+                     "%.5g" % r["f"]["XZ"][i], "mm"]))
+                lhead.addChild(node)
+            if self.model.get("loads"):
+                t.addTopLevelItem(lhead)
+                try:
+                    lhead.setExpanded(True)
+                except Exception:
+                    pass
+            shead = QW.QTreeWidgetItem(["Support", "", ""])
+            for sp in self.model.get("supports", []):
+                i = min(range(len(zs)), key=lambda k: abs(zs[k] - sp["z"]))
+                # the solver stores the force the support applies TO the
+                # shaft, which is the support force the generator reports:
+                # a shaft pulled down by 10 kN at mid-span sits on two
+                # supports pushing up 5 kN each, so these come out positive
+                ry = r["reactions"]["YZ"].get(i, (0.0, 0.0))[0]
+                rx = r["reactions"]["XZ"].get(i, (0.0, 0.0))[0]
+                node = QW.QTreeWidgetItem(
+                    ["%s at %g mm" % (sp["kind"], sp["z"]), "", ""])
+                node.addChild(QW.QTreeWidgetItem(
+                    ["Support Force in Y axis (F Y)", "%.5g" % ry, "N"]))
+                node.addChild(QW.QTreeWidgetItem(
+                    ["Support Force in X axis (F X)", "%.5g" % rx, "N"]))
+                shead.addChild(node)
+            t.addTopLevelItem(shead)
+            try:
+                shead.setExpanded(True)
+            except Exception:
+                pass
+            if not self.results.isVisible():
+                self._toggle_results()
+
+        # ---- finish -------------------------------------------------
+        def _ok(self):
+            r = self.result or self.calculate()
+            doc = FreeCAD.ActiveDocument
+            if doc is None:
+                doc = FreeCAD.newDocument("Shaft")
+            try:
+                _shaft_build(doc, self.model, r,
+                             self.cb_axis.currentText(),
+                             float(self.sp_x0.value()),
+                             bool(self.chk_flip.isChecked()))
+            except Exception as e:
+                err("Could not build the shaft:\n\n%s" % e)
+                return
+            self.shutdown()
+            self.on_done()
+
+        def _cancel(self):
+            self.shutdown()
+            self.on_done()
+
+        def shutdown(self):
+            pass
+
+    class _SGTask(object):
+        """Docked Task-panel host, beside the 3D view where it belongs."""
+
+        def __init__(self):
+            self.ui = _SGUi(self._done)
+            self.form = self.ui.root
+
+        def _done(self):
+            _close_task_dialog()
+
+        def getStandardButtons(self):
+            return 0                      # the panel carries its own buttons
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def accept(self):
+            _close_task_dialog(); return True
+
+        def reject(self):
+            _close_task_dialog(); return True
+
+    class _SGDialog(QW.QDialog):
+        """Floating fallback for when the Task panel is unavailable."""
+
+        def __init__(self):
+            super(_SGDialog, self).__init__(_mw())
+            self.setWindowTitle("Shaft Component Generator")
+            self.ui = _SGUi(self.close)
+            v = QW.QVBoxLayout(self)
+            v.addWidget(self.ui.root)
+            try:
+                self.resize(1000, 760)
+            except Exception:
+                pass
+
+    return _SGUi, _SGTask, _SGDialog
+
+
 class ShaftDesign:
+    """The Shaft Component Generator: design the shape, add loads and
+    supports, calculate, read the diagrams, and generate the shaft."""
+
     def GetResources(self):
         return {"Pixmap": _icon("shaft"), "MenuText": "Shaft",
-                "ToolTip": "Bending, torsion, deflection and slope of a "
-                           "stepped shaft on two bearings, with the von "
-                           "Mises stress at every step.", "Accel": "M, H"}
+                "ToolTip": "Shaft Component Generator - build the shaft from "
+                           "sections and features, add loads and supports, "
+                           "and get bending, shear, torsion, tension and "
+                           "reduced stress, deflection and the angle of "
+                           "twist as diagrams.", "Accel": "M, H"}
 
     def IsActive(self):
         return True
 
     def Activated(self):
-        import math
-        doc = FreeCAD.ActiveDocument
-        sh = doc.getObject("ShaftInput") if doc else None
-        if sh is None and doc is not None:
-            doc.openTransaction("DynFrame: shaft")
-            sh = doc.addObject("Spreadsheet::Sheet", "ShaftInput")
-            sh.Label = "ShaftInput"
-            for c, h in zip("ABCD", ["Kind", "x or length (mm)",
-                                     "Dia / force / torque", "Bore (mm)"]):
-                sh.set("%s1" % c, h)
-            for i, row in enumerate(
-                    [("SEG", 60, 40, 0), ("SEG", 120, 50, 0),
-                     ("SEG", 60, 40, 0), ("BEARING", 20, 0, 0),
-                     ("BEARING", 220, 0, 0), ("FORCE", 120, -4000, 0),
-                     ("TORQUE", 120, 350000, 0)], start=2):
-                for c, v in zip("ABCD", row):
-                    sh.set("%s%d" % (c, i), str(v))
-            _grp(doc, RES_GROUP).addObject(sh)
-            doc.commitTransaction(); doc.recompute()
-            info("Created a 'ShaftInput' sheet with an example shaft.\n\n"
-                 "Rows are SEG (length, outside diameter, bore), BEARING (x "
-                 "position), FORCE (x, transverse force in N - negative is "
-                 "downwards) and TORQUE (x, N.mm). Edit it and run this "
-                 "again.\n\nSEG rows are laid end to end from x = 0; the "
-                 "others are placed at the x you give.")
-            return
-        segs = []; bearings = []; loads = []; torques = []
-        for r in _sheet_rows(sh):
-            if not r or not str(r[0]).strip():
-                continue
-            kind = str(r[0]).strip().upper()
-            try:
-                v1 = float(r[1]); v2 = float(r[2]) if len(r) > 2 and str(r[2]).strip() else 0.0
-                v3 = float(r[3]) if len(r) > 3 and str(r[3]).strip() else 0.0
-            except (ValueError, IndexError):
-                continue
-            if kind.startswith("SEG"):
-                segs.append((v1, v2, v3))
-            elif kind.startswith("BEAR"):
-                bearings.append(v1)
-            elif kind.startswith("FORCE"):
-                loads.append((v1, v2, 0.0))
-            elif kind.startswith("TORQ"):
-                torques.append((v1, v2))
-        if len(segs) < 1 or len(bearings) < 2:
-            info("The shaft needs at least one SEG row and two BEARING "
-                 "rows - a shaft on one bearing is a mechanism, not a "
-                 "shaft."); return
-        vals = form_dialog("Shaft", [
-            {"key": "_i", "kind": "info", "default":
-             "%d segment(s), %d bearing(s), %d transverse load(s), %d "
-             "torque(s) read from the sheet.\n\nThe shaft is solved as a "
-             "beam with the exact Hermitian stiffness of each step, so the "
-             "moments come off the element end forces and satisfy "
-             "equilibrium by construction. Bending and torsion are combined "
-             "as sqrt(sigma^2 + 3 tau^2)."
-             % (len(segs), len(bearings), len(loads), len(torques))},
-            {"key": "E", "label": "E (N/mm2)", "kind": "float",
-             "default": 206000.0},
-            {"key": "fy", "label": "Yield strength (N/mm2)", "kind": "float",
-             "default": 400.0},
-            {"key": "kt", "label": "Stress concentration at steps",
-             "kind": "float", "default": 1.6, "decimals": 2},
-            {"key": "slope", "label": "Permissible slope at a bearing (mrad)",
-             "kind": "float", "default": 1.0, "decimals": 3},
-        ])
-        if not vals:
-            return
-        res = _shaft_solve(segs, bearings, loads, vals["E"])
-        if res is None:
-            err("The shaft could not be solved - check that the bearings "
-                "are at different positions inside its length."); return
-        xs, w, th, Mo, V = res
-        Ttot = sum(t for (_x, t) in torques)
-        rows = []; worst = 0.0; wx = 0.0
-        for i, x in enumerate(xs):
-            do, di = _shaft_props(segs, min(x + 1e-6, xs[-1]))
-            # torque carried at x: the sum of what is applied before it
-            Tx = sum(t for (tx, t) in torques if tx <= x + 1e-9)
-            st = _shaft_stress(Mo[i], abs(Tx), do, di, vals["kt"])
-            if st is None:
-                continue
-            sig, tau, sv = st
-            if sv > worst:
-                worst = sv; wx = x
-            rows.append((x, do, w[i], th[i] * 1e3, Mo[i], Tx, sig, tau, sv))
-        wmax = max(abs(v) for v in w) if len(w) else 0.0
-        bs = []
-        for bx in bearings:
-            j = min(range(len(xs)), key=lambda q: abs(xs[q] - bx))
-            bs.append((bx, abs(th[j]) * 1e3))
-        msgs = []
-        if worst > vals["fy"]:
-            msgs.append("Peak von Mises %.0f N/mm2 at x = %.1f is over "
-                        "yield." % (worst, wx))
-        for (bx, sl) in bs:
-            if sl > vals["slope"]:
-                msgs.append("Slope at the bearing at x = %.0f is %.3f mrad, "
-                            "over the %.3f allowed - a ball bearing will not "
-                            "take much more than 1 mrad without losing life."
-                            % (bx, sl, vals["slope"]))
-        _sheet_out(doc, "ShaftResult",
-                   "SHAFT - %d steps, %d bearings, total torque %.0f N.mm"
-                   % (len(segs), len(bearings), Ttot),
-                   ["x (mm)", "Dia", "Deflection", "Slope (mrad)",
-                    "Moment", "Torque", "Bending", "Torsion", "von Mises"],
-                   rows)
-        doc.recompute()
-        info("Shaft\n\n"
-             "Length %.1f mm over %d steps, bearings at %s\n"
-             "Peak deflection %.4f mm; peak von Mises %.0f N/mm2 at "
-             "x = %.1f (kt = %.2f) against %.0f yield -> utilisation %.2f\n"
-             "Slope at the bearings: %s mrad\n\n"
-             "Moments come off the element end forces, so they satisfy "
-             "equilibrium rather than being integrated.%s"
-             % (xs[-1], len(segs),
-                ", ".join("%.0f" % b for b in bearings), wmax, worst, wx,
-                vals["kt"], vals["fy"], worst / max(vals["fy"], 1e-9),
-                ", ".join("%.3f" % s for (_b, s) in bs),
-                ("\n\n" + "\n".join(msgs)) if msgs else
-                "\n\nNo warnings."))
-
-
-def _flat_face(pts, z=0.0):
-    """A planar face from a closed list of (x, y)."""
-    if not pts or len(pts) < 3:
-        return None
-    v = [FreeCAD.Vector(float(q[0]), float(q[1]), float(z)) for q in pts]
-    if (v[0] - v[-1]).Length > 1e-9:
-        v.append(v[0])
-    else:
-        v[-1] = v[0]
-    try:
-        return Part.Face(Part.makePolygon(v))
-    except Exception as e:
-        FreeCAD.Console.PrintError("DynFrame: face from outline failed "
-                                   "(%s)\n" % e)
-        return None
-
-
-def _disc_solid(outline, thick, bore=0.0, hub_d=0.0, web_d=0.0, web_t=0.0):
-    """A disc blank from a closed outline, and the volume it ought to have.
-
-    The outline is extruded to `thick`, the bore is bored through, and if a
-    web is asked for it is cut from both faces between the hub and the rim,
-    leaving the web centred in the width. Returns (solid, expected volume),
-    the volume worked out from the exact polygon area rather than from the
-    shape - so the caller can print both and any disagreement between this
-    module's arithmetic and the modelling kernel shows up at once."""
-    import math
-    face = _flat_face(outline)
-    if face is None or thick <= 0.0:
-        return None, 0.0
-    try:
-        solid = face.extrude(FreeCAD.Vector(0, 0, float(thick)))
-    except Exception as e:
-        FreeCAD.Console.PrintError("DynFrame: blank extrude failed (%s)\n" % e)
-        return None, 0.0
-    area = abs(_poly_area(outline))
-    vol = area * float(thick)
-    rb = max(0.0, float(bore)) / 2.0
-    rh = max(0.0, float(hub_d)) / 2.0
-    rw = max(0.0, float(web_d)) / 2.0
-    cuts = []
-    if rb > 1e-9:
-        cuts.append(Part.makeCylinder(rb, thick + 2.0,
-                                      FreeCAD.Vector(0, 0, -1.0),
-                                      FreeCAD.Vector(0, 0, 1)))
-        vol -= math.pi * rb * rb * thick
-    if rw > rh + 1e-9 and 1e-9 < web_t < thick:
-        d = (float(thick) - float(web_t)) / 2.0
-        for z0 in (-0.0, float(thick) - d):
-            ring = Part.makeCylinder(rw, d, FreeCAD.Vector(0, 0, z0),
-                                     FreeCAD.Vector(0, 0, 1))
-            if rh > 1e-9:
-                ring = ring.cut(Part.makeCylinder(
-                    rh, d + 2.0, FreeCAD.Vector(0, 0, z0 - 1.0),
-                    FreeCAD.Vector(0, 0, 1)))
-            cuts.append(ring)
-        vol -= 2.0 * math.pi * (rw * rw - rh * rh) * d
-    for t in cuts:
+        if shaftmod is None:
+            err("The shaft module could not be loaded, so the generator "
+                "cannot open."); return
         try:
-            solid = solid.cut(t)
+            _SGUi, _SGTask, _SGDialog = _shaft_classes()
         except Exception as e:
-            FreeCAD.Console.PrintError("DynFrame: blank cut failed (%s)\n" % e)
-    return solid, vol
-
-
-def _place_disc(doc, solid, label, centre=None, normal=None):
-    """Put a disc blank in the document, standing on the XY plane at
-    `centre` unless told otherwise."""
-    o = doc.addObject("Part::Feature", label)
-    o.Shape = solid
-    if centre is not None:
-        try:
-            o.Placement = FreeCAD.Placement(
-                FreeCAD.Vector(centre[0], centre[1],
-                               centre[2] if len(centre) > 2 else 0.0),
-                FreeCAD.Rotation())
-        except Exception:
-            pass
-    try:
-        group(doc).addObject(o)
-    except Exception:
-        pass
-    return o
+            err("The shaft panel could not be built:\n\n%s" % e); return
+        if _cfd_dock(lambda: _SGTask()):
+            return
+        _SGDialog().show()
 
 
 class SpurGearPair:

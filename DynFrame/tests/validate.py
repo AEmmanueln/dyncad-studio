@@ -6236,6 +6236,553 @@ assert abs(_st[2] - _mtb.sqrt(_st[0] ** 2 + 3 * _st[1] ** 2)) < 1e-12
 print("  stress: bending M/W, torsion T/2W and von Mises sqrt(s^2+3t^2) "
       "exactly; a shaft on one bearing is refused as the mechanism it is")
 
+print("\n== Shaft generator (sections, loads, supports, diagrams) ==")
+import dynframe_shaft as _SG
+
+_E, _Gm = 206000.0, 80000.0
+
+
+def _mk(secs, loads=(), sups=(), **kw):
+    """A shaft model with the self weight and the shear ratio OFF unless the
+    check being made is the one that wants them, so every comparison below
+    is against the closed form it names and nothing else."""
+    m = _SG.new_model()
+    m["sections"] = list(secs)
+    m["loads"] = [dict(l) for l in loads]
+    m["supports"] = [dict(s) for s in sups]
+    m["E"] = _E; m["G"] = _Gm
+    m["use_density"] = False
+    m["use_shear"] = False
+    m.update(kw)
+    return m
+
+
+def _cyl(L, d):
+    return _SG.new_section(_SG.CYLINDER, L, d)
+
+
+def _free(z):
+    return {"kind": "Free Support", "z": z}
+
+
+def _fixed(z):
+    return {"kind": "Fixed Support", "z": z}
+
+
+def _rad(z, F, ang=0.0):
+    return {"kind": "Radial Force", "z": z, "F": F, "angle": ang}
+
+
+def _at(r, z):
+    return min(range(len(r["z"])), key=lambda i: abs(r["z"][i] - z))
+
+
+# ---- the four textbook beams, each to its own closed form ------------
+_P, _Lb, _Dd = 10000.0, 1000.0, 50.0
+_Ib = _mtb.pi * _Dd ** 4 / 64.0
+_Ab = _mtb.pi * _Dd ** 2 / 4.0
+
+_r = _SG.solve(_mk([_cyl(_Lb / 2, _Dd), _cyl(_Lb / 2, _Dd)],
+                   [_rad(_Lb / 2, -_P)], [_free(0.0), _free(_Lb)]))
+_f_mid = abs(_r["f"]["YZ"][_at(_r, _Lb / 2)])
+_f_cf = _P * _Lb ** 3 / (48.0 * _E * _Ib)
+_th_end = abs(_r["theta"]["YZ"][0])
+_th_cf = _P * _Lb ** 2 / (16.0 * _E * _Ib)
+assert abs(_f_mid / _f_cf - 1.0) < 1e-7, (_f_mid, _f_cf)
+assert abs(max(_r["M"]["YZ"]) / (_P * _Lb / 4.0) - 1.0) < 1e-7
+assert abs(_th_end / _th_cf - 1.0) < 1e-7, (_th_end, _th_cf)
+print("  simply supported, central load: deflection %.6f mm = PL^3/48EI, "
+      "moment PL/4 and end slope PL^2/16EI, all to 1e-7" % _f_mid)
+
+_q = 20.0
+_r = _SG.solve(_mk([_cyl(_Lb, _Dd)],
+                   [{"kind": "Continuous Load", "z": 0.0, "q": -_q,
+                     "L": _Lb, "angle": 0.0}],
+                   [_free(0.0), _free(_Lb)]))
+_f_mid = abs(_r["f"]["YZ"][_at(_r, _Lb / 2)])
+_f_cf = 5.0 * _q * _Lb ** 4 / (384.0 * _E * _Ib)
+assert abs(_f_mid / _f_cf - 1.0) < 1e-7, (_f_mid, _f_cf)
+assert abs(max(_r["M"]["YZ"]) / (_q * _Lb ** 2 / 8.0) - 1.0) < 1e-5
+print("  simply supported, full UDL: deflection %.6f mm = 5qL^4/384EI and "
+      "moment qL^2/8 - which only comes out if the distributed load is "
+      "turned into consistent nodal loads, fixed-end moments and all"
+      % _f_mid)
+
+# the same total force spread the same way, entered as a Common Load
+_r2 = _SG.solve(_mk([_cyl(_Lb, _Dd)],
+                    [{"kind": "Common Load", "z": 0.0, "F": -_q * _Lb,
+                      "L": _Lb, "angle": 0.0}],
+                    [_free(0.0), _free(_Lb)]))
+assert abs(abs(_r2["f"]["YZ"][_at(_r2, _Lb / 2)]) / _f_cf - 1.0) < 1e-7
+print("  a Common Load of %g N over the same %g mm gives the identical "
+      "deflection - it IS a continuous load, quoted as a force rather than "
+      "a rate" % (_q * _Lb, _Lb))
+
+_r = _SG.solve(_mk([_cyl(_Lb, _Dd)], [_rad(_Lb, -_P)], [_fixed(0.0)]))
+_f_tip = abs(_r["f"]["YZ"][-1])
+_f_cf = _P * _Lb ** 3 / (3.0 * _E * _Ib)
+assert abs(_f_tip / _f_cf - 1.0) < 1e-7, (_f_tip, _f_cf)
+assert abs(abs(_r["theta"]["YZ"][-1])
+           / (_P * _Lb ** 2 / (2.0 * _E * _Ib)) - 1.0) < 1e-7
+assert abs(abs(_r["M"]["YZ"][0]) / (_P * _Lb) - 1.0) < 1e-7
+print("  cantilever, end load: tip %.4f mm = PL^3/3EI, tip slope PL^2/2EI "
+      "and root moment PL - so one Fixed Support really does hold the "
+      "rotation as well as the deflection" % _f_tip)
+
+_r = _SG.solve(_mk([_cyl(_Lb, _Dd)],
+                   [{"kind": "Bending Moment", "z": _Lb, "M": 1e6,
+                     "plane": "YZ"}], [_fixed(0.0)]))
+_f_cf = 1e6 * _Lb ** 2 / (2.0 * _E * _Ib)
+assert abs(abs(_r["f"]["YZ"][-1]) / _f_cf - 1.0) < 1e-7
+print("  cantilever, end moment: tip %.4f mm = ML^2/2EI"
+      % abs(_r["f"]["YZ"][-1]))
+
+# ---- the two planes are the same beam, turned ------------------------
+_r = _SG.solve(_mk([_cyl(_Lb, _Dd)], [_rad(_Lb / 2, -_P, 90.0)],
+                   [_free(0.0), _free(_Lb)]))
+assert max(abs(v) for v in _r["f"]["YZ"]) < 1e-9, "a 90 deg force must " \
+    "leave the YZ plane alone"
+assert abs(abs(_r["f"]["XZ"][_at(_r, _Lb / 2)])
+           / (_P * _Lb ** 3 / (48.0 * _E * _Ib)) - 1.0) < 1e-7
+_r = _SG.solve(_mk([_cyl(_Lb, _Dd)], [_rad(_Lb / 2, -_P, 45.0)],
+                   [_free(0.0), _free(_Lb)]))
+_i = _at(_r, _Lb / 2)
+assert abs(_r["f"]["sum"][_i] / (_P * _Lb ** 3 / (48.0 * _E * _Ib)) - 1.0) \
+    < 1e-7, "at 45 deg the resultant is the whole force, not a component"
+assert abs(abs(_r["f"]["YZ"][_i]) / abs(_r["f"]["XZ"][_i]) - 1.0) < 1e-9
+print("  the angle resolves: 90 deg puts everything in XZ, 45 deg splits it "
+      "evenly and the resultant is still PL^3/48EI")
+
+# ---- torsion ---------------------------------------------------------
+_T = 500000.0
+_r = _SG.solve(_mk([_cyl(_Lb, _Dd)],
+                   [{"kind": "Torque", "z": 0.0, "T": _T, "angle": 0.0},
+                    {"kind": "Torque", "z": _Lb, "T": -_T, "angle": 0.0}],
+                   [_free(0.0), _free(_Lb)]))
+_Ip = _mtb.pi * _Dd ** 4 / 32.0
+assert abs(_r["max"]["phi"] / (_T * _Lb / (_Gm * _Ip)) - 1.0) < 1e-9, \
+    (_r["max"]["phi"], _T * _Lb / (_Gm * _Ip))
+assert abs(_r["max"]["tau_t"] / (_T / (_Ip / (_Dd / 2.0))) - 1.0) < 1e-12
+assert not [w for w in _r["warnings"] if "torque" in w.lower()]
+print("  torsion: angle of twist %.8f rad = TL/GIp and tau = T/Wp; the "
+      "driving and resisting torques sum to zero so nothing is flagged"
+      % _r["max"]["phi"])
+_r = _SG.solve(_mk([_cyl(_Lb, _Dd)],
+                   [{"kind": "Torque", "z": 0.0, "T": _T, "angle": 0.0}],
+                   [_free(0.0), _free(_Lb)]))
+assert [w for w in _r["warnings"] if "torque" in w.lower()], _r["warnings"]
+print("  one torque on its own is flagged: %r"
+      % [w for w in _r["warnings"] if "torque" in w.lower()][0][:56])
+
+# ---- the shear displacement ratio ------------------------------------
+# Timoshenko adds beta*P*L/(4*G*A) to a centrally loaded simple span. The
+# point of the check is that it is REAL on a short thick shaft and
+# invisible on a long thin one, which is exactly when the generator says
+# the box can be left off.
+print("  shear displacement ratio (beta = %.2f), extra deflection vs "
+      "beta*P*L/4GA:" % _SG.SHEAR_RATIO_CYLINDER)
+for (_Lx, _Dx) in ((2000.0, 40.0), (600.0, 60.0), (200.0, 80.0)):
+    _Ix = _mtb.pi * _Dx ** 4 / 64.0
+    _Ax = _mtb.pi * _Dx ** 2 / 4.0
+    _m0 = _mk([_cyl(_Lx, _Dx)], [_rad(_Lx / 2, -_P)],
+              [_free(0.0), _free(_Lx)])
+    _m1 = _mk([_cyl(_Lx, _Dx)], [_rad(_Lx / 2, -_P)],
+              [_free(0.0), _free(_Lx)], use_shear=True)
+    _r0 = _SG.solve(_m0); _r1 = _SG.solve(_m1)
+    _d0 = abs(_r0["f"]["YZ"][_at(_r0, _Lx / 2)])
+    _d1 = abs(_r1["f"]["YZ"][_at(_r1, _Lx / 2)])
+    _extra = _SG.SHEAR_RATIO_CYLINDER * _P * _Lx / (4.0 * _Gm * _Ax)
+    assert abs((_d1 - _d0) / _extra - 1.0) < 2e-3, (_d1 - _d0, _extra)
+    print("    L %6.0f  D %4.0f : %.6f mm vs %.6f  (%.2f %% of the bending "
+          "deflection)" % (_Lx, _Dx, _d1 - _d0, _extra,
+                           100.0 * (_d1 - _d0) / _d0))
+# and switching it off must reduce EXACTLY to Euler-Bernoulli
+_k0, _p0 = _SG._elem_k(_E, _Ib, _Gm, _Ab, 100.0, 0.0)
+assert _p0 == 0.0
+for (_a, _b) in ((_k0[0][0], 12.0 * _E * _Ib / 100.0 ** 3),
+                 (_k0[0][1], 6.0 * _E * _Ib / 100.0 ** 2),
+                 (_k0[1][1], 4.0 * _E * _Ib / 100.0),
+                 (_k0[1][3], 2.0 * _E * _Ib / 100.0)):
+    assert abs(_a / _b - 1.0) < 1e-15, (_a, _b)
+print("    with the box off, Phi = 0 and the element stiffness is the "
+      "Euler-Bernoulli 12EI/L^3, 6EI/L^2, 4EI/L, 2EI/L exactly")
+
+# ---- self weight -----------------------------------------------------
+# The unit factor here is the easiest thing in the whole module to get
+# wrong by a thousand, so it is checked against a weight worked out by
+# hand rather than against the solver's own arithmetic.
+_rho = 7850.0
+_m = _mk([_cyl(_Lb, _Dd)], [], [_free(0.0), _free(_Lb)],
+         use_density=True, density=_rho)
+_r = _SG.solve(_m)
+# worked the long way round on purpose: kg/m3 -> kg/mm3, times the area
+# in mm2 gives kg per mm of shaft, and a kilogram under 9.81 m/s2 weighs
+# 9.81 N - so this never touches the tonne-millimetre system the solver
+# uses, and the two routes have to meet
+_q_sw = _rho * 1e-9 * _Ab * 9.81                   # N/mm
+_f_cf = 5.0 * _q_sw * _Lb ** 4 / (384.0 * _E * _Ib)
+_f_got = abs(_r["f"]["YZ"][_at(_r, _Lb / 2)])
+assert abs(_f_got / _f_cf - 1.0) < 1.5e-3, (_f_got, _f_cf)
+assert abs(_r["mass"] / (_Ab * _Lb * 1e-9 * _rho) - 1.0) < 1e-9
+assert max(abs(v) for v in _r["f"]["XZ"]) < 1e-12, "weight acts in YZ only"
+print("  self weight: a %.0f mm steel bar on a %.0f mm span weighs %.3f kg "
+      "and sags %.5f mm under it, against %.5f mm from 5qL^4/384EI with "
+      "q = rho*A*g = %.6f N/mm" % (_Dd, _Lb, _r["mass"], _f_got, _f_cf,
+                                   _q_sw))
+
+# ---- axial force and the stresses that follow ------------------------
+_N = 60000.0
+_r = _SG.solve(_mk([_cyl(_Lb, _Dd)],
+                   [{"kind": "Axial Force", "z": _Lb, "F": _N,
+                     "angle": 0.0}], [_fixed(0.0), _free(_Lb)]))
+assert abs(_r["max"]["sigma_t"] / (_N / _Ab) - 1.0) < 1e-9
+assert abs(_r["max"]["sigma_red"] / (_N / _Ab) - 1.0) < 1e-9
+print("  axial force: tension stress %.4f N/mm2 = N/A, and with no bending "
+      "or torsion the reduced stress is the same number"
+      % _r["max"]["sigma_t"])
+
+_r = _SG.solve(_mk([_cyl(_Lb, _Dd)], [_rad(_Lb / 2, -_P)],
+                   [_free(0.0), _free(_Lb)]))
+_W = _Ib / (_Dd / 2.0)
+assert abs(_r["max"]["sigma_b"] / (_P * _Lb / 4.0 / _W) - 1.0) < 1e-7
+print("  bending stress: %.4f N/mm2 = M/W with W = I/(D/2) = %.1f mm3"
+      % (_r["max"]["sigma_b"], _W))
+
+# HMH and Tresca-Guest differ by the factor on the shear term, and Tresca
+# must always be the more pessimistic of the two
+_lo = [{"kind": "Radial Force", "z": _Lb / 2, "F": -_P, "angle": 0.0},
+       {"kind": "Torque", "z": 0.0, "T": _T, "angle": 0.0},
+       {"kind": "Torque", "z": _Lb, "T": -_T, "angle": 0.0}]
+_rh = _SG.solve(_mk([_cyl(_Lb, _Dd)], _lo, [_free(0.0), _free(_Lb)],
+                    reduced=_SG.HMH))
+_rt = _SG.solve(_mk([_cyl(_Lb, _Dd)], _lo, [_free(0.0), _free(_Lb)],
+                    reduced=_SG.TRESCA))
+_i = _at(_rh, _Lb / 2)
+_sn = _rh["sigma_b"][_i] + _rh["sigma_t"][_i]
+_tq = _rh["tau_t"][_i]
+assert abs(_rh["sigma_red"][_i]
+           - _mtb.sqrt(_sn ** 2 + 3.0 * _tq ** 2)) < 1e-9
+assert abs(_rt["sigma_red"][_i]
+           - _mtb.sqrt(_sn ** 2 + 4.0 * _tq ** 2)) < 1e-9
+assert _rt["max"]["sigma_red"] > _rh["max"]["sigma_red"]
+print("  reduced stress: HMH %.4f = sqrt(s^2+3t^2), Tresca-Guest %.4f = "
+      "sqrt(s^2+4t^2), so Tresca is always the higher of the two by %.2f %%"
+      % (_rh["sigma_red"][_i], _rt["sigma_red"][_i],
+         100.0 * (_rt["sigma_red"][_i] / _rh["sigma_red"][_i] - 1.0)))
+
+# the ideal-diameter graph is that formula solved the other way round
+_i = _at(_rh, _Lb / 2)
+_dd = _rh["d_ideal"][_i]
+_Mres = _rh["M"]["sum"][_i]
+assert abs(32.0 * _Mres / (_mtb.pi * _dd ** 3)
+           - _SG.IDEAL_DIAMETER_STRESS) < 1e-9
+print("  ideal diameter: %.3f mm, and putting it back through 32M/pi.d^3 "
+      "returns the %.0f N/mm2 it was solved for" % (_dd,
+                                                    _SG.IDEAL_DIAMETER_STRESS))
+
+# ---- transverse shear stress ----------------------------------------
+# tau_max from VQ/It on a circle, worked out independently: Q is the first
+# moment of the half section about the neutral axis, so for a solid circle
+# Q = D^3/12 and t = D, giving tau = 16V/(3 pi D^2) = 4V/3A.
+for (_Dx, _dx) in ((50.0, 0.0), (50.0, 30.0), (80.0, 40.0), (20.0, 19.0)):
+    _Ax = _mtb.pi * (_Dx ** 2 - _dx ** 2) / 4.0
+    _got = _SG.tau_max_circular(1000.0, _Ax, _Dx, _dx)
+    _Ix = _mtb.pi * (_Dx ** 4 - _dx ** 4) / 64.0
+    _Qx = (_Dx ** 3 - _dx ** 3) / 12.0
+    _want = 1000.0 * _Qx / (_Ix * (_Dx - _dx))
+    assert abs(_got / _want - 1.0) < 1e-12, (_Dx, _dx, _got, _want)
+assert abs(_SG.tau_max_circular(1000.0, _Ab, _Dd, 0.0)
+           - 4.0 * 1000.0 / (3.0 * _Ab)) < 1e-12
+print("  shear stress: tau_max matches VQ/It to 1e-12 solid and hollow, "
+      "and on a solid circle it is the familiar 4V/3A")
+
+# ---- section properties ---------------------------------------------
+# A regular polygon's second moment about a centroidal axis, checked
+# against two things that are not the formula: the square, whose answer is
+# a^4/12 in closed form, and the limit as the side count grows.
+_R = 25.0
+assert abs(_SG._poly_I(4, _R) - (_R * _mtb.sqrt(2.0)) ** 4 / 12.0) < 1e-9
+assert abs(_SG._poly_A(4, _R) - 2.0 * _R ** 2) < 1e-12
+assert abs(_SG._poly_A(6, _R) - 1.5 * _mtb.sqrt(3.0) * _R ** 2) < 1e-12
+_Ic = _mtb.pi * _R ** 4 / 4.0
+_prev = 0.0
+for _n in (8, 16, 64, 256, 2000):
+    _v = _SG._poly_I(_n, _R)
+    assert _v > _prev and _v < _Ic, (_n, _v)
+    _prev = _v
+assert abs(_SG._poly_I(2000, _R) / _Ic - 1.0) < 1e-5
+print("  polygon section: a square's I is a^4/12 exactly, a hexagon's area "
+      "is 1.5*sqrt(3)R^2, and I climbs monotonically to %.4f %% of the "
+      "circumscribed circle's pi.R^4/4 by 2000 sides"
+      % (100.0 * _SG._poly_I(2000, _R) / _Ic))
+
+# a bore takes its own I away, and the hollow section is the difference
+_secs = [_cyl(100.0, 50.0)]
+_bl = [{"kind": _SG.CYLINDER, "L": 100.0, "d": 30.0, "d2": 30.0, "n": 6,
+        "left": [], "right": [], "middle": []}]
+_A, _I, _Ipx, _Dx, _dx = _SG.props_at(_secs, _bl, [], 50.0)
+assert abs(_dx - 30.0) < 1e-9
+assert abs(_A - _mtb.pi * (50.0 ** 2 - 30.0 ** 2) / 4.0) < 1e-9
+assert abs(_I - _mtb.pi * (50.0 ** 4 - 30.0 ** 4) / 64.0) < 1e-9
+assert abs(_Ipx - _mtb.pi * (50.0 ** 4 - 30.0 ** 4) / 32.0) < 1e-9
+print("  a bore: a 50 mm shaft bored 30 mm has A, I and Ip of the hollow "
+      "section, pi(D^4-d^4)/64 and all")
+# and a hollow shaft deflects by exactly the inverse ratio of I
+_rs = _SG.solve(_mk([_cyl(_Lb, 50.0)], [_rad(_Lb / 2, -_P)],
+                    [_free(0.0), _free(_Lb)]))
+_mh = _mk([_cyl(_Lb, 50.0)], [_rad(_Lb / 2, -_P)], [_free(0.0), _free(_Lb)])
+_mh["bores_left"] = [{"kind": _SG.CYLINDER, "L": _Lb, "d": 30.0, "d2": 30.0,
+                      "n": 6, "left": [], "right": [], "middle": []}]
+_rh2 = _SG.solve(_mh)
+_ratio = (_mtb.pi * 50.0 ** 4 / 64.0) / (_mtb.pi * (50.0 ** 4 - 30.0 ** 4)
+                                         / 64.0)
+assert abs((abs(_rh2["f"]["YZ"][_at(_rh2, _Lb / 2)])
+            / abs(_rs["f"]["YZ"][_at(_rs, _Lb / 2)])) / _ratio - 1.0) < 1e-6
+print("  bored right through, the same shaft deflects %.4f times as much - "
+      "the inverse ratio of I, to 1e-6" % _ratio)
+
+# a cone's volume is the frustum's, not the average cylinder's
+_cone = [_SG.new_section(_SG.CONE, 100.0, 60.0, 20.0)]
+_mass = _SG.mass(_cone, [], [], 7850.0)
+_vol = _mtb.pi * 100.0 / 12.0 * (60.0 ** 2 + 60.0 * 20.0 + 20.0 ** 2)
+assert abs(_mass / (_vol * 1e-9 * 7850.0) - 1.0) < 1e-6, (_mass, _vol)
+print("  a cone: mass %.5f kg from the true frustum volume pi.h/12 "
+      "(D1^2+D1.D2+D2^2), not the mean-diameter cylinder (which would be "
+      "%.2f %% out)" % (_mass, 100.0 * ((_mtb.pi * 40.0 ** 2 / 4 * 100.0)
+                                        / _vol - 1.0)))
+
+# ---- the stepped shaft, against the independent older solver ---------
+# _shaft_solve is the workbench's earlier Euler-Bernoulli shaft solver,
+# written separately and validated above on its own. With the shear box
+# off, the new solver must land on exactly the same deflections - two
+# unrelated assemblies agreeing is the only real evidence either is right.
+for (_segs, _loads) in (
+        ([(300.0, 40.0, 0.0), (300.0, 30.0, 0.0)], [(300.0, -5000.0, 0.0)]),
+        ([(200.0, 60.0, 0.0), (200.0, 40.0, 0.0), (200.0, 50.0, 0.0)],
+         [(150.0, -3000.0, 0.0), (470.0, -7000.0, 0.0)]),
+        ([(600.0, 45.0, 20.0)], [(250.0, -9000.0, 0.0)])):
+    _old = C._shaft_solve(_segs, [0.0, 600.0], _loads, _E)
+    _secs = []
+    _bore = None
+    for (_Lx, _do, _di) in _segs:
+        _secs.append(_cyl(_Lx, _do))
+        if _di > 0:
+            _bore = {"kind": _SG.CYLINDER, "L": 600.0, "d": _di, "d2": _di,
+                     "n": 6, "left": [], "right": [], "middle": []}
+    _mm = _mk(_secs, [_rad(_z, _F, 0.0) for (_z, _F, _a) in _loads],
+              [_free(0.0), _free(600.0)])
+    if _bore:
+        _mm["bores_left"] = [_bore]
+    _new = _SG.solve(_mm)
+    # compare at the OLD solver's own stations: it meshes only at segment
+    # ends and load points, so asking it for a station it does not have
+    # would be comparing the new answer against a nearest-node stand-in
+    _nst = 0
+    for (_io, _zq) in enumerate(_old[0]):
+        _a = _old[1][_io]
+        _b = _new["f"]["YZ"][_at(_new, _zq)]
+        assert abs(_a - _b) <= 2e-6 * max(1e-6, abs(_a)), (_zq, _a, _b)
+        _nst += 1
+    assert _nst >= 3, _nst
+print("  the stepped and bored shafts agree with the workbench's older, "
+      "separately written Euler-Bernoulli shaft solver at every station, "
+      "to 2e-6 relative - uniform, 2-step, 3-step and hollow")
+
+# Maxwell-Betti on the new solver: load at A, read B must equal load at B,
+# read A. Nothing but a symmetric, correctly assembled stiffness passes.
+_a, _b = 150.0, 430.0
+# both cases are meshed at BOTH points: a zero load still plants a station,
+# and without one the far point is only reachable as the nearest station
+# the even division happened to leave there
+_rA = _SG.solve(_mk([_cyl(600.0, 40.0)],
+                    [_rad(_a, -1000.0), _rad(_b, 0.0)],
+                    [_free(0.0), _free(600.0)]))
+_rB = _SG.solve(_mk([_cyl(600.0, 40.0)],
+                    [_rad(_b, -1000.0), _rad(_a, 0.0)],
+                    [_free(0.0), _free(600.0)]))
+assert _b in _rA["z"] and _a in _rB["z"]
+_v1 = _rA["f"]["YZ"][_at(_rA, _b)]
+_v2 = _rB["f"]["YZ"][_at(_rB, _a)]
+assert abs(_v1 / _v2 - 1.0) < 1e-9, (_v1, _v2)
+print("  Maxwell-Betti holds to 1e-9 on the new solver too (%.6e mm both "
+      "ways)" % _v1)
+
+# equilibrium, every time: the reactions must carry the applied load
+for _lo in ([_rad(300.0, -8000.0)],
+            [_rad(100.0, -3000.0), _rad(500.0, -5000.0, 30.0)],
+            [{"kind": "Continuous Load", "z": 100.0, "q": -12.0, "L": 350.0,
+              "angle": 0.0}]):
+    _rr = _SG.solve(_mk([_cyl(600.0, 40.0)], _lo,
+                        [_free(0.0), _free(600.0)]))
+    for _pl in ("YZ", "XZ"):
+        _sumR = sum(v[0] for v in _rr["reactions"][_pl].values())
+        _applied = 0.0
+        for _l in _lo:
+            _ca = (_mtb.cos(_mtb.radians(_l.get("angle", 0.0))) if _pl == "YZ"
+                   else _mtb.sin(_mtb.radians(_l.get("angle", 0.0))))
+            if _l["kind"] == "Radial Force":
+                _applied += _l["F"] * _ca
+            elif _l["kind"] == "Continuous Load":
+                _applied += _l["q"] * _l["L"] * _ca
+        assert abs(_sumR + _applied) < 1e-5 * max(1.0, abs(_applied)), \
+            (_pl, _sumR, _applied)
+print("  the support reactions carry the applied load exactly, in both "
+      "planes, for point, inclined and distributed loads")
+
+# ---- positions, markers and the feature rules ------------------------
+_secs = [_cyl(400.0, 50.0), _cyl(600.0, 50.0)]
+assert _SG.position_markers(_secs) == [0.0, 200.0, 400.0, 700.0, 1000.0]
+assert _SG.nearest_marker(_secs, 980.0) == 1000.0
+assert _SG.nearest_marker(_secs, 310.0) == 400.0
+assert _SG.nearest_marker(_secs, 290.0) == 200.0
+assert _SG.nearest_marker(_secs, -50.0) == 0.0
+assert _SG.nearest_marker(_secs, 1e9) == 1000.0
+print("  position markers: three per section (one at each end, one in the "
+      "middle), and a load dropped anywhere snaps to the nearest")
+
+for _k in _SG.SECTION_KINDS:
+    for _w in ("left", "right"):
+        for _f in (_SG.LEFT_EDGE_FEATURES if _w == "left"
+                   else _SG.RIGHT_EDGE_FEATURES):
+            assert _SG.feature_allowed(_k, _w, _f) == (_k != _SG.POLYGON)
+    for _f in _SG.MIDDLE_FEATURES:
+        assert _SG.feature_allowed(_k, "middle", _f) == (
+            _k == _SG.CYLINDER or (_k == _SG.POLYGON
+                                   and _f == "Through Hole"))
+assert "Thread" in _SG.LEFT_EDGE_FEATURES
+assert "Thread" not in _SG.RIGHT_EDGE_FEATURES
+assert _SG.feature_allowed(_SG.CYLINDER, "nowhere", "Chamfer") is False
+print("  feature rules: a cone takes no middle feature, a polygon no edge "
+      "feature and only a through hole along it, and a thread only on the "
+      "left edge - which is what the generator's own two menus offer")
+
+# ---- the diagrams ----------------------------------------------------
+_r = _SG.solve(_mk([_cyl(500.0, 40.0), _cyl(500.0, 60.0)],
+                   [_rad(500.0, -_P), {"kind": "Torque", "z": 0.0, "T": _T,
+                                       "angle": 0.0},
+                    {"kind": "Torque", "z": 1000.0, "T": -_T,
+                     "angle": 0.0}],
+                   [_free(0.0), _free(1000.0)]))
+for (_nm, _per, _un) in _SG.GRAPHS:
+    for _pl in (("sum", "YZ", "XZ") if _per else ("sum",)):
+        _zz, _vv, _uu = _SG.graph_series(_r, _nm, _pl)
+        assert len(_zz) == len(_vv) == len(_r["z"]), _nm
+        assert _uu == _un, (_nm, _uu, _un)
+        assert all(isinstance(v, float) or hasattr(v, "__float__")
+                   for v in _vv), _nm
+assert _SG.graph_series(_r, "No Such Graph")[1] == []
+print("  the diagrams: all %d series come back the length of the station "
+      "list with the right unit, and a name the module does not know draws "
+      "nothing rather than plotting the z axis against itself"
+      % len(_SG.GRAPHS))
+
+# The shear diagram is the derivative of the moment one, so integrating it
+# has to give the moment back. Doing that is also what pins down the
+# convention the two diagrams are reported in: at an interior station the
+# value is the one just to the LEFT, because at a point load the two sides
+# genuinely differ and averaging them would erase the step the diagram
+# exists to show. So station i carries element (i-1)'s shear, and the
+# integral over that element uses it alone.
+_zz, _Vv, _ = _SG.graph_series(_r, "Shear Force", "YZ")
+_zz2, _Mm, _ = _SG.graph_series(_r, "Bending Moment", "YZ")
+assert _zz == _zz2
+_acc = 0.0
+_worst = 0.0
+for _i in range(1, len(_zz)):
+    _acc += _Vv[_i] * (_zz[_i] - _zz[_i - 1])       # shear is constant in
+    _worst = max(_worst, abs(_acc - _Mm[_i]))       # an element under point
+_scale = max(abs(v) for v in _Mm)                   # loads, so this is exact
+assert _worst / _scale < 1e-9, (_worst, _scale)
+print("    under point loads the shear is constant in each element, so a "
+      "rectangle sum of it reproduces the whole moment diagram to %.0e "
+      "relative" % (_worst / _scale))
+# with a distributed load the shear is linear inside an element instead,
+# and the trapezoid between consecutive stations is then the exact rule
+_ru = _SG.solve(_mk([_cyl(500.0, 40.0), _cyl(500.0, 60.0)],
+                    [{"kind": "Continuous Load", "z": 0.0, "q": -20.0,
+                      "L": 1000.0, "angle": 0.0}],
+                    [_free(0.0), _free(1000.0)]))
+_zz, _Vv, _ = _SG.graph_series(_ru, "Shear Force", "YZ")
+_zz2, _Mm, _ = _SG.graph_series(_ru, "Bending Moment", "YZ")
+_acc = 0.0
+_worst = 0.0
+for _i in range(1, len(_zz)):
+    _v0 = _Vv[_i - 1] if _i > 1 else _Vv[0]
+    _acc += 0.5 * (_v0 + _Vv[_i]) * (_zz[_i] - _zz[_i - 1])
+    _worst = max(_worst, abs(_acc - _Mm[_i]))
+_scale = max(abs(v) for v in _Mm)
+assert _worst / _scale < 1e-8, (_worst, _scale)
+print("    under a distributed load it is linear in each element, and the "
+      "trapezoid rule reproduces the moment diagram to %.0e relative"
+      % (_worst / _scale))
+# ---- what a step in diameter does -----------------------------------
+# A step is a station, so no element straddles it, and the element
+# stiffnesses are built from element midpoints rather than from the mean of
+# two stations. That makes the stepped shaft EXACT at any division count,
+# which is checked here against Castigliano worked out by hand. It is not a
+# small point: averaging the end stations instead leaves the answer 1.2 %
+# stiff at the default 200 divisions and still 0.1 % stiff at 2000.
+_Pst, _d1, _d2, _Lst = 5000.0, 40.0, 30.0, 600.0
+_I1 = _mtb.pi * _d1 ** 4 / 64.0
+_I2 = _mtb.pi * _d2 ** 4 / 64.0
+# simply supported, load at the step: M = (P/2)x from either end, so
+# d = (P/4E)(a^3/3)(1/I1 + 1/I2) with a = L/2
+_f_cf = _Pst / (4.0 * _E) * ((_Lst / 2.0) ** 3 / 3.0) * (1.0 / _I1
+                                                         + 1.0 / _I2)
+for _nd in (2, 4, 20, 200):
+    _r = _SG.solve(_mk([_cyl(_Lst / 2, _d1), _cyl(_Lst / 2, _d2)],
+                       [_rad(_Lst / 2, -_Pst)],
+                       [_free(0.0), _free(_Lst)], ndiv=_nd))
+    _g = abs(_r["f"]["YZ"][_at(_r, _Lst / 2)])
+    assert abs(_g / _f_cf - 1.0) < 1e-8, (_nd, _g, _f_cf)
+print("  a 40/30 stepped shaft deflects %.8f mm, the Castigliano answer "
+      "(P/4E)(a^3/3)(1/I1+1/I2) to 1e-8, and the SAME at 2, 4, 20 and 200 "
+      "divisions - the mesh is exact, not convergent" % _f_cf)
+# and the station on the step reports the side that governs
+_r = _SG.solve(_mk([_cyl(500.0, 40.0), _cyl(500.0, 60.0)],
+                   [_rad(500.0, -_P)], [_free(0.0), _free(1000.0)]))
+assert 500.0 in _r["z"]
+_i = _r["z"].index(500.0)
+assert abs(_r["props"][_i][3] - 40.0) < 1e-9, _r["props"][_i]
+assert abs(_r["props"][_i + 1][3] - 60.0) < 1e-9
+_sb40 = _r["M"]["sum"][_i] / (_I1 / (40.0 / 2.0))
+assert abs(_r["sigma_b"][_i] / _sb40 - 1.0) < 1e-7
+assert _r["sigma_b"][_i] > _r["sigma_b"][_i + 1]
+print("  at the step itself the station takes the THINNER side (40 mm, not "
+      "60): the moment is the same either side, so the stress is %.1f %% "
+      "higher on the thin one, and that is the number the shaft has to be "
+      "checked against"
+      % (100.0 * (_r["sigma_b"][_i] / _r["sigma_b"][_i + 1] - 1.0)))
+
+# ---- the volume is integrated exactly, not sampled -------------------
+for (_secs2, _want) in (
+        ([_cyl(1000.0, 50.0)], _mtb.pi * 50.0 ** 2 / 4.0 * 1000.0),
+        ([_SG.new_section(_SG.CONE, 100.0, 60.0, 20.0)],
+         _mtb.pi * 100.0 / 12.0 * (60.0 ** 2 + 60.0 * 20.0 + 20.0 ** 2)),
+        ([_cyl(300.0, 40.0), _cyl(300.0, 30.0)],
+         _mtb.pi / 4.0 * (40.0 ** 2 + 30.0 ** 2) * 300.0),
+        ([_SG.new_section(_SG.POLYGON, 50.0, 40.0, None, 6)],
+         _SG._poly_A(6, 20.0) * 50.0)):
+    _got = _SG.volume(_secs2, [], [])
+    assert abs(_got / _want - 1.0) < 1e-12, (_got, _want)
+_hollow = [_cyl(200.0, 50.0)]
+_hb = [{"kind": _SG.CYLINDER, "L": 80.0, "d": 30.0, "d2": 30.0, "n": 6,
+        "left": [], "right": [], "middle": []}]
+_got = _SG.volume(_hollow, _hb, [])
+_want = _mtb.pi / 4.0 * (50.0 ** 2 * 200.0 - 30.0 ** 2 * 80.0)
+assert abs(_got / _want - 1.0) < 1e-12, (_got, _want)
+print("  volume: cylinder, cone frustum, stepped shaft, hexagonal prism and "
+      "a part-depth bore all come out to 1e-12 - the area is quadratic "
+      "between breakpoints, so three-point Gauss on each span is exact "
+      "rather than approximate")
+
+# a shaft with nothing in it says so instead of dividing by zero
+_e = _SG.solve(_mk([], [], []))
+assert _e["z"] == [] and _e["warnings"], _e
+assert _SG.total_length([]) == 0.0
+print("  an empty shaft: %r" % _e["warnings"][0][:52])
+print("shaft generator OK")
+
 print("\n== Spur gears ==")
 for _deg in (14.5, 20.0, 25.0, 30.0):
     _al = _mtb.radians(_deg)

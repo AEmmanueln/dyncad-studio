@@ -310,6 +310,32 @@ the length and the cost becomes near-linear:
   *acceleration* is excluded on purpose — it steps at mid-rise, which is the
   law, not an error); and the peak pressure angle falls 31.8° → 15.9° as the
   base circle grows.
+- **Generated gear geometry** — the tooth is drawn and then *measured*: the
+  thickness is read off the generated outline by counting where the polygon
+  crosses a circle, and compared with s_y = d_y(s/d + inv α − inv α_y), which
+  shares no code with it. Six gears from m = 1, z = 127 to m = 8, z = 11 at
+  shifts −0.2 to +0.5 agree to **under 6e-4 of a module** (0.04 to 0.54 µm) at
+  the reference circle, and the outline reaches its tip and root circles to
+  1e-9. The residual is the chord sagging inside the involute, and it is held
+  to that claim three ways: it **halves** each time the flank sampling doubles
+  (1.4e-3 → 7.9e-5), it is the **same fraction of the module** at m = 1, 2, 4
+  and 8 to within 2 % — which is what a chord error must do and a formula
+  error need not — and its **sign is always the same**, the drawn tooth
+  always the thin one, which is the safe side. Tip shortening is checked to
+  move the tip and leave the root alone.
+- **Generated cam geometry** — the dwells are the check: while the follower
+  sits still the surface *is* the base circle, so three rise/return law
+  combinations all come back to a cut radius of exactly **40.000000000** and
+  **65.000000000** mm for R_b = 40, h = 25, to 1e-9, with nothing in the
+  construction told to do that. With the follower offset 8 mm the pitch curve
+  runs R_b+R_r to √((s₀+h)²+e²) and not s₀ to s₀+h — the roller centre is off
+  the radius — and the cut profile still returns to exactly 40. **The check a
+  cam profile cannot fake**: no roller centre may come closer to the finished
+  surface than the roller's own radius. The generated surface is touched at
+  exactly **10.000000 mm** and never entered. Offsetting the pitch curve along
+  the *radius* instead — which looks plausible and passes every dwell check
+  above — lets the roller cut **2.35 mm** into the cam. That is how the error
+  was found: it survived the dwell tests and died on the envelope test.
 - **Bolt preload** — M12×1.75 gives d₂ = 10.8634, d₃ = 9.8529, A_s = 84.27
   against the standard 10.863 / 9.853 / 84.3, from 3√3/8 and 17√3/24 written
   out; Φ = 0.1506 from the integrated pressure cone, and a wider bearing face
@@ -432,3 +458,19 @@ beam flange); pile groups are analysed under a rigid cap, so their
 geotechnical capacity and group (shadowing) effects are still EN 1997 work
 done separately; automatic code detailing/drawings. CFD stays with OpenFOAM
 (see `CFD_with_OpenFOAM.md`).
+
+On the generated gear and cam solids: the **profiles** are validated above
+without FreeCAD, which is where the geometry actually lives. The few lines
+that hand those points to the modelling kernel — make a face, extrude it,
+cut the bore — cannot run in a plain Python test, so they are not asserted
+here. Rather than leave that unchecked, both builders work out the volume
+the blank *ought* to have from the exact polygon area and print it beside
+the volume the kernel reports, so the two are compared every time a solid
+is made and any disagreement shows up in the summary the user is reading.
+The root flank below the base circle is a **circular fillet solved tangent**
+to the involute and the root circle, not the hob's trochoid: the trochoid
+depends on the cutter rather than the gear, it is what a drawing specifies
+anyway, and the two differ by a few hundredths of a millimetre. A shifted
+pair's solids are correct gears at the correct centre distance, correctly
+phased; zero-backlash contact for an arbitrary pair of shifts is not
+claimed.

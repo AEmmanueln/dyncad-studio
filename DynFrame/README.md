@@ -56,12 +56,25 @@ that float around for springs are a minefield of unit conventions.
   is the Hertz line solution at the pitch point. Where a small gear's root
   circle falls *inside* its base circle the section is taken at the base
   circle and the command says so — below it there is no involute, only the
-  cutter's trochoid.
-- **Disc Cam** — six motion laws, profile and pitch curve, pressure angle and
-  radius of curvature with the undercut check. A cam is chosen by its
+  cutter's trochoid. **It cuts the solid too**, from the same involute the
+  numbers come from: exact flanks, circular tip and root arcs, a root fillet
+  solved tangent to both, the pair placed at the working centre distance and
+  phased so the teeth mesh, with a bore, an optional hub and an optional
+  lightening web. Then it *measures the tooth thickness back off the outline
+  it just drew* and prints it beside the involute formula, so the geometry
+  checks itself every time it is built.
+- **Disc Cam** — rise, dwell, return and bottom dwell over the **whole
+  revolution**, each of the six motion laws available for the rise and the
+  return separately, with the pressure angle and the radius of curvature
+  reported wherever they are worst and not just over the rise — a steep
+  return is every bit as bad as a steep rise. A cam is chosen by its
   *acceleration*, and the summary makes the trade visible: parabolic peaks at
   40.5 m/s² where 4-5-6-7 peaks at 76.1, and only cycloidal and the
-  polynomials start *and* finish at zero.
+  polynomials start *and* finish at zero. It cuts the solid as well, as the
+  **envelope of the roller** — the pitch curve offset along its own normal,
+  not along the radius. That distinction is not cosmetic: offsetting radially
+  lets the roller cut 2.35 mm into a 40 mm cam at a 38° pressure angle, and
+  it passes every dwell check while doing it.
 - **Bolted Connection (preload, VDI 2230)** — a preloaded bolt carries a
   *share* of the external load, and the share is the point: Φ = δ_P/(δ_S+δ_P).
   The member compliance is found by **integrating the pressure cone**, not

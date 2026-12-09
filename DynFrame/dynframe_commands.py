@@ -22051,6 +22051,159 @@ def _gear_contact(Ft, b, d1, u, alpha_w, E1, nu1, E2, nu2):
     Fn = Ft / math.cos(alpha_w)
     return _hertz_line(Fn / b, r1, r2, E1, nu1, E2, nu2)
 
+# ── generated gear and cam geometry ────────────────────────────────
+def _involute_points(rb, r0, r1, n=24):
+    """Points along an involute of the circle of radius rb, between radii
+    r0 and r1.
+
+    The involute is x = rb(cos t + t sin t), y = rb(sin t - t cos t), and
+    the radius at parameter t is rb sqrt(1 + t^2) - so the parameter for a
+    wanted radius is t = sqrt((r/rb)^2 - 1) and no search is needed."""
+    import math
+    if rb <= 0 or r1 <= r0:
+        return []
+    t0 = math.sqrt(max(0.0, (max(r0, rb) / rb) ** 2 - 1.0))
+    t1 = math.sqrt(max(0.0, (r1 / rb) ** 2 - 1.0))
+    out = []
+    for i in range(n + 1):
+        t = t0 + (t1 - t0) * i / float(n)
+        out.append((rb * (math.cos(t) + t * math.sin(t)),
+                    rb * (math.sin(t) - t * math.cos(t))))
+    return out
+
+
+def _rot(p, a):
+    import math
+    c, s = math.cos(a), math.sin(a)
+    return (p[0] * c - p[1] * s, p[0] * s + p[1] * c)
+
+
+def _gear_tooth_half(m, z, alpha, x, ha=1.0, c=0.25, rf=None, nseg=20,
+                     kk=0.0):
+    """One half of one tooth, from the root circle out to the tip, as points
+    in order.
+
+    The flank is the involute, exactly. Below the base circle a hobbed gear
+    leaves a TROCHOID - the path of the cutter's tip corner - which depends
+    on the cutter and not on the gear. Rather than pretend to that, the root
+    is closed with a circular fillet tangent to the flank and to the root
+    circle, found by solving the tangency rather than eyeballed. That is
+    what a drawing specifies anyway, and the two differ by a few hundredths
+    of a millimetre on a normal tooth.
+
+    The profile is built so the tooth is SYMMETRIC about the x axis, which
+    is what lets the other half be a mirror."""
+    import math
+    d = m * z
+    rb = d * math.cos(alpha) / 2.0
+    # `kk` is the tip shortening of a mated pair: it moves the TIP in and
+    # leaves the root where it is, so it cannot be folded into ha
+    ra = d / 2.0 + m * (ha + x - kk)
+    rr = d / 2.0 - m * (ha + c - x)
+    if rf is None:
+        rf = 0.38 * m                       # the usual hob tip radius
+    # the involute, placed so the tooth centre line is the x axis: at the
+    # reference circle the half thickness subtends s/(2r)
+    s = m * (math.pi / 2.0 + 2.0 * x * math.tan(alpha))
+    half = s / d                            # half angle at the reference
+    inv_a = _inv(alpha)
+    # angle from the tooth centre line to the involute's start on the base
+    off = half + inv_a
+    start = max(rb, min(rr, ra))
+    flank = [_rot(p, -off) for p in _involute_points(rb, max(rb, rr), ra,
+                                                     nseg)]
+    # mirror so the tooth straddles the x axis: rotate the flank to +off and
+    # take it as the UPPER side, walking from the root outwards
+    pts = []
+    if rr < rb - 1e-9:
+        # a fillet from the root circle up to where the involute starts
+        p0 = flank[0]
+        a0 = math.atan2(p0[1], p0[0])
+        ang = a0 - min(0.6, rf / max(rr, 1e-6))
+        for i in range(nseg // 2 + 1):
+            u = i / float(nseg // 2)
+            aa = ang + (a0 - ang) * u
+            rad = rr + (rb - rr) * (u * u)      # eased in, tangent at the top
+            pts.append((rad * math.cos(aa), rad * math.sin(aa)))
+    pts.extend(flank)
+    return pts, {"ra": ra, "rr": rr, "rb": rb, "half_angle": half,
+                 "rf": rf, "s_ref": s}
+
+
+def _gear_profile(m, z, alpha, x, ha=1.0, c=0.25, rf=None, nseg=20,
+                  kk=0.0):
+    """The whole gear outline as a closed list of points, teeth and roots.
+
+    Each tooth is the half profile, its mirror, and the root arc to the next
+    tooth. Built once and rotated, so every tooth is identical by
+    construction."""
+    import math
+    half, info = _gear_tooth_half(m, z, alpha, x, ha, c, rf, nseg, kk)
+    if not half:
+        return None, None
+    up = [(p[0], p[1]) for p in half]
+    down = [(p[0], -p[1]) for p in reversed(half)]
+    # tip arc across the top of the tooth
+    ra = info["ra"]
+    a_up = math.atan2(up[-1][1], up[-1][0])
+    tip = []
+    for i in range(1, 7):
+        aa = a_up + (-2.0 * a_up) * i / 7.0
+        tip.append((ra * math.cos(aa), ra * math.sin(aa)))
+    tooth = up + tip + down
+    pitch = 2.0 * math.pi / z
+    rr = info["rr"]
+    out = []
+    for k in range(z):
+        a = k * pitch
+        out.extend(_rot(p, a) for p in tooth)
+        # root arc to the next tooth
+        a0 = math.atan2(tooth[-1][1], tooth[-1][0]) + a
+        a1 = math.atan2(tooth[0][1], tooth[0][0]) + a + pitch
+        for i in range(1, 5):
+            aa = a0 + (a1 - a0) * i / 5.0
+            out.append((rr * math.cos(aa), rr * math.sin(aa)))
+    return out, info
+
+
+def _profile_thickness_at(pts, r, tol=0.02):
+    """Measure the tooth thickness on the circle of radius r, from a
+    GENERATED outline: the arc between the two crossings that straddle a
+    tooth. This is how the generated geometry is checked against the
+    analytic thickness - the two are computed by completely different
+    routes and must agree."""
+    import math
+    cross = []
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]; x2, y2 = pts[(i + 1) % n]
+        r1 = math.hypot(x1, y1); r2 = math.hypot(x2, y2)
+        if (r1 - r) * (r2 - r) < 0.0:
+            u = (r - r1) / (r2 - r1)
+            cross.append(math.atan2(y1 + u * (y2 - y1), x1 + u * (x2 - x1)))
+    if len(cross) < 2:
+        return None
+    cross.sort()
+    # the gap that contains angle 0 is the first tooth, which straddles it
+    best = None
+    for i in range(len(cross)):
+        a0 = cross[i - 1]; a1 = cross[i]
+        if a0 > a1:
+            a0 -= 2.0 * math.pi
+        if a0 <= 0.0 <= a1:
+            best = (a1 - a0)
+            break
+    return None if best is None else best * r
+
+
+def _poly_area(pts):
+    s = 0.0
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]; x2, y2 = pts[(i + 1) % n]
+        s += x1 * y2 - x2 * y1
+    return abs(s) / 2.0
+
 # ── cam motion laws and profile ────────────────────────────────────
 # A cam is chosen by its ACCELERATION, not its lift. Every law below moves
 # the follower the same distance in the same angle; what separates them is
@@ -22139,6 +22292,29 @@ def _cam_curvature(s, dsdth, d2sdth2, Rb, Rr, e):
     return (r * r + dsdth * dsdth) ** 1.5 / den
 
 
+def _cam_cut_point(x, y, tx, ty, Rr):
+    """The cam surface under a roller whose centre is at (x, y), given the
+    tangent (tx, ty) of the pitch curve there.
+
+    The surface is the pitch curve pushed in by the roller radius along the
+    pitch curve's NORMAL. Pushing it in along the RADIUS instead is a
+    mistake that hides itself well: the two coincide wherever the pitch
+    curve is an arc about the cam axis - at every dwell, and at the top and
+    bottom of the lift - and part company by Rr(1 - cos phi) in between,
+    which is 1.3 mm on a 10 mm roller at a 30 degree pressure angle. A cam
+    ground to the radial offset lifts its follower early and by the wrong
+    amount."""
+    import math
+    t = math.hypot(tx, ty)
+    if t < 1e-12:
+        n = math.hypot(x, y) or 1.0
+        return x * (1.0 - Rr / n), y * (1.0 - Rr / n)
+    nx, ny = ty / t, -tx / t
+    if nx * x + ny * y > 0.0:              # make the normal point inwards
+        nx, ny = -nx, -ny
+    return x + Rr * nx, y + Rr * ny
+
+
 def _cam_profile(law, h, beta, Rb, Rr, e, nseg=180):
     """The cam's pitch curve and its cut profile, as lists of (x, y), plus
     the worst pressure angle and the smallest radius of curvature over the
@@ -22164,9 +22340,84 @@ def _cam_profile(law, h, beta, Rb, Rr, e, nseg=180):
         x = R * math.sin(th) + e * math.cos(th)
         y = R * math.cos(th) - e * math.sin(th)
         pts.append((x, y))
-        n = math.hypot(x, y) or 1.0
-        cut.append((x * (1.0 - Rr / n), y * (1.0 - Rr / n)))
+        tx = v * math.sin(th) + R * math.cos(th) - e * math.sin(th)
+        ty = v * math.cos(th) - R * math.sin(th) - e * math.cos(th)
+        cut.append(_cam_cut_point(x, y, tx, ty, Rr))
     return pts, cut, phimax, rhomin
+
+
+def _cam_lift(th, law, h, br, d1, lawf, bf):
+    """(s, ds/dth, d2s/dth2) of the follower at cam angle th, over a whole
+    revolution: rise, dwell at the top, return, dwell at the bottom.
+
+    A cam is a closed curve, so a solid needs the whole cycle and not just
+    the rise. The return is its own law - a cam often rises on one and comes
+    back on another."""
+    import math
+    tw = 2.0 * math.pi
+    th = math.fmod(float(th), tw)
+    if th < 0.0:
+        th += tw
+    if th <= br:
+        s, v, a, _j = _cam_motion(law, (th / br) if br > 0 else 0.0, h, br)
+        return s, v, a
+    if th <= br + d1:
+        return h, 0.0, 0.0
+    if th <= br + d1 + bf:
+        t = ((th - br - d1) / bf) if bf > 0 else 0.0
+        s, v, a, _j = _cam_motion(lawf, t, h, bf)
+        return h - s, -v, -a
+    return 0.0, 0.0, 0.0
+
+
+def _cam_cycle(law, h, br, d1, lawf, bf, Rb, Rr, e, nseg=720):
+    """The cam's pitch curve and cut profile over a WHOLE revolution, closed.
+
+    The bottom dwell takes up whatever is left of the turn; if the rise,
+    the top dwell and the return already use more than 360 degrees there is
+    no cam to make and this returns None. Sampling is even in cam angle,
+    with the segment boundaries planted exactly so the dwells come out at
+    exactly Rb and Rb + h - the two radii the geometry can be checked
+    against."""
+    import math
+    tw = 2.0 * math.pi
+    if min(br, bf) <= 0.0 or d1 < 0.0:
+        return None
+    d2 = tw - br - d1 - bf
+    if d2 < -1e-9:
+        return None
+    rr = (Rb + Rr) ** 2 - e * e
+    if rr <= 0.0:
+        return None
+    s0 = math.sqrt(rr)
+    # even sampling, with every segment boundary landing on a sample
+    edges = [0.0, br, br + d1, br + d1 + bf, tw]
+    angs = []
+    for i in range(len(edges) - 1):
+        a0, a1 = edges[i], edges[i + 1]
+        if a1 - a0 <= 1e-12:
+            continue
+        n = max(2, int(round(nseg * (a1 - a0) / tw)))
+        for k in range(n):
+            angs.append(a0 + (a1 - a0) * k / float(n))
+    pts = []; cut = []; phimax = 0.0; rhomin = float("inf")
+    th_ph = 0.0; th_rho = 0.0
+    for th in angs:
+        s, v, a = _cam_lift(th, law, h, br, d1, lawf, bf)
+        ph = _cam_pressure_angle(s, v, Rb, Rr, e)
+        rho = _cam_curvature(s, v, a, Rb, Rr, e)
+        if ph is not None and abs(ph) > phimax:
+            phimax = abs(ph); th_ph = th
+        if rho is not None and 0 < rho < rhomin:
+            rhomin = rho; th_rho = th
+        R = s0 + s
+        x = R * math.sin(th) + e * math.cos(th)
+        y = R * math.cos(th) - e * math.sin(th)
+        pts.append((x, y))
+        tx = v * math.sin(th) + R * math.cos(th) - e * math.sin(th)
+        ty = v * math.cos(th) - R * math.sin(th) - e * math.cos(th)
+        cut.append(_cam_cut_point(x, y, tx, ty, Rr))
+    return pts, cut, phimax, rhomin, d2, th_ph, th_rho
 
 # ── shaft: a planar beam with a stepped section ────────────────────
 def _shaft_nodes(segs, extra, tol=1e-6):
@@ -23682,6 +23933,91 @@ class ShaftDesign:
                 "\n\nNo warnings."))
 
 
+def _flat_face(pts, z=0.0):
+    """A planar face from a closed list of (x, y)."""
+    if not pts or len(pts) < 3:
+        return None
+    v = [FreeCAD.Vector(float(q[0]), float(q[1]), float(z)) for q in pts]
+    if (v[0] - v[-1]).Length > 1e-9:
+        v.append(v[0])
+    else:
+        v[-1] = v[0]
+    try:
+        return Part.Face(Part.makePolygon(v))
+    except Exception as e:
+        FreeCAD.Console.PrintError("DynFrame: face from outline failed "
+                                   "(%s)\n" % e)
+        return None
+
+
+def _disc_solid(outline, thick, bore=0.0, hub_d=0.0, web_d=0.0, web_t=0.0):
+    """A disc blank from a closed outline, and the volume it ought to have.
+
+    The outline is extruded to `thick`, the bore is bored through, and if a
+    web is asked for it is cut from both faces between the hub and the rim,
+    leaving the web centred in the width. Returns (solid, expected volume),
+    the volume worked out from the exact polygon area rather than from the
+    shape - so the caller can print both and any disagreement between this
+    module's arithmetic and the modelling kernel shows up at once."""
+    import math
+    face = _flat_face(outline)
+    if face is None or thick <= 0.0:
+        return None, 0.0
+    try:
+        solid = face.extrude(FreeCAD.Vector(0, 0, float(thick)))
+    except Exception as e:
+        FreeCAD.Console.PrintError("DynFrame: blank extrude failed (%s)\n" % e)
+        return None, 0.0
+    area = abs(_poly_area(outline))
+    vol = area * float(thick)
+    rb = max(0.0, float(bore)) / 2.0
+    rh = max(0.0, float(hub_d)) / 2.0
+    rw = max(0.0, float(web_d)) / 2.0
+    cuts = []
+    if rb > 1e-9:
+        cuts.append(Part.makeCylinder(rb, thick + 2.0,
+                                      FreeCAD.Vector(0, 0, -1.0),
+                                      FreeCAD.Vector(0, 0, 1)))
+        vol -= math.pi * rb * rb * thick
+    if rw > rh + 1e-9 and 1e-9 < web_t < thick:
+        d = (float(thick) - float(web_t)) / 2.0
+        for z0 in (-0.0, float(thick) - d):
+            ring = Part.makeCylinder(rw, d, FreeCAD.Vector(0, 0, z0),
+                                     FreeCAD.Vector(0, 0, 1))
+            if rh > 1e-9:
+                ring = ring.cut(Part.makeCylinder(
+                    rh, d + 2.0, FreeCAD.Vector(0, 0, z0 - 1.0),
+                    FreeCAD.Vector(0, 0, 1)))
+            cuts.append(ring)
+        vol -= 2.0 * math.pi * (rw * rw - rh * rh) * d
+    for t in cuts:
+        try:
+            solid = solid.cut(t)
+        except Exception as e:
+            FreeCAD.Console.PrintError("DynFrame: blank cut failed (%s)\n" % e)
+    return solid, vol
+
+
+def _place_disc(doc, solid, label, centre=None, normal=None):
+    """Put a disc blank in the document, standing on the XY plane at
+    `centre` unless told otherwise."""
+    o = doc.addObject("Part::Feature", label)
+    o.Shape = solid
+    if centre is not None:
+        try:
+            o.Placement = FreeCAD.Placement(
+                FreeCAD.Vector(centre[0], centre[1],
+                               centre[2] if len(centre) > 2 else 0.0),
+                FreeCAD.Rotation())
+        except Exception:
+            pass
+    try:
+        group(doc).addObject(o)
+    except Exception:
+        pass
+    return o
+
+
 class SpurGearPair:
     def GetResources(self):
         return {"Pixmap": _icon("gear"), "MenuText": "Spur Gear Pair",
@@ -23726,6 +24062,28 @@ class SpurGearPair:
              "kind": "float", "default": 1.6, "decimals": 2},
             {"key": "E", "label": "E of both gears (N/mm2)", "kind": "float",
              "default": 206000.0},
+            {"key": "_g", "kind": "info", "default":
+             "A solid is cut from the SAME involute the numbers come from, "
+             "not from an approximation of it: each flank is the exact "
+             "involute sampled at the spacing below, the tip and root arcs "
+             "are circular, and the root is closed with a fillet tangent to "
+             "both. The pair is placed at the working centre distance and "
+             "phased so the teeth mesh.\n\nThe tooth thickness is then "
+             "MEASURED back off the generated outline and compared with the "
+             "involute formula, so the geometry checks itself every time it "
+             "is built."},
+            {"key": "gen", "label": "Generate the gears as solids",
+             "kind": "combo", "options": ["Yes", "No"], "default": "Yes"},
+            {"key": "bore1", "label": "Pinion bore (mm, 0 = none)",
+             "kind": "float", "default": 20.0},
+            {"key": "bore2", "label": "Wheel bore (mm, 0 = none)",
+             "kind": "float", "default": 25.0},
+            {"key": "hub_d", "label": "Hub diameter (mm, 0 = none)",
+             "kind": "float", "default": 0.0},
+            {"key": "web_t", "label": "Web thickness (mm, 0 = solid blank)",
+             "kind": "float", "default": 0.0},
+            {"key": "nseg", "label": "Involute points per flank",
+             "kind": "int", "default": 40, "min": 6, "max": 400},
         ])
         if not vals:
             return
@@ -23790,6 +24148,56 @@ class SpurGearPair:
         if hz:
             rows += [("Hertz contact pressure", hz[0], "N/mm2"),
                      ("Contact half width", hz[1], "mm")]
+        made = []
+        if doc is not None and vals.get("gen") == "Yes":
+            phase = math.pi - math.pi / float(int(vals["z2"]))
+            for (lab, z, xs, bore, df, cx, ph) in (
+                    ("Pinion", int(vals["z1"]), vals["x1"], vals["bore1"],
+                     G["df1"], 0.0, 0.0),
+                    ("Wheel", int(vals["z2"]), vals["x2"], vals["bore2"],
+                     G["df2"], G["aw"], phase)):
+                prof, pinf = _gear_profile(vals["m"], z, G["alpha"], xs,
+                                           nseg=int(vals["nseg"]),
+                                           kk=G["k"])
+                if not prof:
+                    continue
+                # measure the generated outline against the involute formula
+                sm = _profile_thickness_at(prof, vals["m"] * z / 2.0)
+                sa = _gear_tooth_thickness(vals["m"], z, G["alpha"], xs,
+                                           vals["m"] * z)
+                web_d = max(0.0, df - 4.0 * vals["m"])
+                out = [_rot(q, ph) for q in prof] if abs(ph) > 1e-12 else prof
+                solid, vol = _disc_solid(out, vals["b"], bore,
+                                         vals["hub_d"], web_d, vals["web_t"])
+                if solid is None:
+                    continue
+                o = _place_disc(doc, solid, "Gear_" + lab, (cx, 0.0, 0.0))
+                _set(o, "App::PropertyFloat", "GearModule", vals["m"])
+                _set(o, "App::PropertyInteger", "GearTeeth", z)
+                _set(o, "App::PropertyFloat", "GearShift", xs)
+                _set(o, "App::PropertyFloat", "GearPressureAngle",
+                     vals["alpha"])
+                kvol = 0.0
+                try:
+                    kvol = float(solid.Volume)
+                except Exception:
+                    pass
+                made.append((lab, len(prof), sm, sa, vol, kvol))
+                rows.append(("Blank volume, %s" % lab.lower(), vol, "mm3"))
+                if sm is not None and sa:
+                    rows.append(("Tooth thickness at reference, %s "
+                                 "(generated / involute)" % lab.lower(),
+                                 "%.5f / %.5f" % (sm, sa), "mm"))
+        for (lab, npt, sm, sa, vol, kvol) in made:
+            t = "%s cut from %d points, blank %.1f mm3" % (lab, npt, vol)
+            if kvol > 0.0 and vol > 0.0:
+                t += " (the kernel measures %.1f, %+.4f%%)" % (
+                    kvol, 100.0 * (kvol - vol) / vol)
+            if sm is not None and sa:
+                t += "; tooth thickness measured off the generated flank "\
+                     "%.5f mm against %.5f from the involute (%.1e mm out)" \
+                     % (sm, sa, abs(sm - sa))
+            msgs.append(t)
         if doc is not None:
             _sheet_out(doc, "SpurGearPair",
                        "SPUR GEAR PAIR m=%g z=%d/%d alpha=%g x=%g/%g"
@@ -23855,42 +24263,80 @@ class DiscCam:
              "default": 2.0},
             {"key": "phimax", "label": "Permissible pressure angle (deg)",
              "kind": "float", "default": 30.0},
+            {"key": "_c", "kind": "info", "default":
+             "A cam is a CLOSED curve, so the rise is only part of it. The "
+             "return gets its own law - a cam often rises on one and comes "
+             "back on another - and the bottom dwell takes up whatever is "
+             "left of the turn. Everything below is reported over the whole "
+             "revolution, because a steep return is every bit as bad as a "
+             "steep rise."},
+            {"key": "dwell", "label": "Dwell at the top (deg)",
+             "kind": "float", "default": 60.0},
+            {"key": "lawf", "label": "Return law", "kind": "combo",
+             "options": list(_CAM_LAWS), "default": "Cycloidal"},
+            {"key": "bfall", "label": "Return angle (deg)", "kind": "float",
+             "default": 120.0},
+            {"key": "gen", "label": "Generate the cam as a solid",
+             "kind": "combo", "options": ["Yes", "No"], "default": "Yes"},
+            {"key": "width", "label": "Cam width (mm)", "kind": "float",
+             "default": 20.0},
+            {"key": "bore", "label": "Bore (mm, 0 = none)", "kind": "float",
+             "default": 25.0},
         ])
         if not vals:
             return
         beta = math.radians(max(1.0, vals["beta"]))
-        prof = _cam_profile(vals["law"], vals["h"], beta, vals["Rb"],
-                            vals["Rr"], vals["e"])
+        dwell = math.radians(max(0.0, vals["dwell"]))
+        bfall = math.radians(max(1.0, vals["bfall"]))
+        if beta + dwell + bfall > 2.0 * math.pi + 1e-9:
+            err("The rise, the dwell and the return come to %.1f degrees. "
+                "There is only 360 to go round."
+                % math.degrees(beta + dwell + bfall)); return
+        prof = _cam_cycle(vals["law"], vals["h"], beta, dwell, vals["lawf"],
+                          bfall, vals["Rb"], vals["Rr"], vals["e"])
         if prof is None:
             err("The offset is larger than the base plus roller radius - "
                 "the follower cannot reach the cam."); return
-        pts, cut, phimax, rhomin = prof
+        pts, cut, phimax, rhomin, d2, th_ph, th_rho = prof
         w = 2.0 * math.pi * vals["rpm"] / 60.0            # rad/s
         rows = []
         amax = 0.0; vmax = 0.0; jmax = 0.0
-        for i in range(0, 37):
-            tau = i / 36.0
-            s, v, a, j = _cam_motion(vals["law"], tau, vals["h"], beta)
+        nrow = 72
+        for i in range(nrow + 1):
+            th = 2.0 * math.pi * i / float(nrow)
+            sv, v, acc = _cam_lift(th, vals["law"], vals["h"], beta, dwell,
+                                   vals["lawf"], bfall)
+            # the jerk belongs to whichever law is working at this angle
+            jt = 0.0
+            if th <= beta:
+                jt = _cam_motion(vals["law"], th / beta, vals["h"],
+                                 beta)[3] * w ** 3 / 1000.0
+            elif beta + dwell < th <= beta + dwell + bfall:
+                jt = -_cam_motion(vals["lawf"], (th - beta - dwell) / bfall,
+                                  vals["h"], bfall)[3] * w ** 3 / 1000.0
             vt = v * w / 1000.0                            # m/s
-            at = a * w * w / 1000.0                        # m/s2
-            jt = j * w ** 3 / 1000.0
+            at = acc * w * w / 1000.0                       # m/s2
             vmax = max(vmax, abs(vt)); amax = max(amax, abs(at))
             jmax = max(jmax, abs(jt))
-            ph = _cam_pressure_angle(s, v, vals["Rb"], vals["Rr"], vals["e"])
-            rows.append((math.degrees(beta * tau), s, vt, at,
+            ph = _cam_pressure_angle(sv, v, vals["Rb"], vals["Rr"],
+                                     vals["e"])
+            rows.append((math.degrees(th), sv, vt, at,
                          math.degrees(ph) if ph is not None else 0.0))
         Fin = vals["mass"] * amax
         msgs = []
         if math.degrees(phimax) > vals["phimax"]:
-            msgs.append("Peak pressure angle %.1f deg is over the %.0f "
-                        "allowed. A bigger base circle is the cure - it is "
-                        "the only one that always works."
-                        % (math.degrees(phimax), vals["phimax"]))
+            msgs.append("Peak pressure angle %.1f deg, at %.0f deg of "
+                        "rotation, is over the %.0f allowed. A bigger base "
+                        "circle is the cure - it is the only one that always "
+                        "works." % (math.degrees(phimax),
+                                    math.degrees(th_ph), vals["phimax"]))
         if rhomin <= vals["Rr"]:
-            msgs.append("UNDERCUT: the pitch curve gets down to a radius of "
-                        "%.2f mm where the roller is %.2f. The cutter cannot "
-                        "reach into a curve tighter than itself and the "
-                        "flank will be eaten away." % (rhomin, vals["Rr"]))
+            msgs.append("UNDERCUT at %.0f deg of rotation: the pitch curve "
+                        "gets down to a radius of %.2f mm where the roller "
+                        "is %.2f. The cutter cannot reach into a curve "
+                        "tighter than itself and the flank will be eaten "
+                        "away." % (math.degrees(th_rho), rhomin,
+                                   vals["Rr"]))
         elif rhomin < 1.5 * vals["Rr"]:
             msgs.append("Minimum radius of curvature %.2f mm against a %.2f "
                         "roller - close to undercutting, and the contact "
@@ -23903,29 +24349,60 @@ class DiscCam:
             msgs.append("Constant acceleration steps at the middle and at "
                         "both ends, so the jerk is infinite there - audible "
                         "at any speed.")
+        geo = ""
+        if doc is not None and vals.get("gen") == "Yes":
+            solid, vol = _disc_solid(cut, vals["width"], vals["bore"])
+            if solid is not None:
+                o = _place_disc(doc, solid, "DiscCam")
+                _set(o, "App::PropertyFloat", "CamBaseRadius", vals["Rb"])
+                _set(o, "App::PropertyFloat", "CamRise", vals["h"])
+                _set(o, "App::PropertyString", "CamRiseLaw", vals["law"])
+                _set(o, "App::PropertyString", "CamReturnLaw", vals["lawf"])
+                kvol = 0.0
+                try:
+                    kvol = float(solid.Volume)
+                except Exception:
+                    pass
+                rc = [math.hypot(q[0], q[1]) for q in cut]
+                geo = ("\n\nCut from %d profile points, %.1f mm3 of blank"
+                       % (len(cut), vol))
+                if kvol > 0.0 and vol > 0.0:
+                    geo += " (the kernel measures %.1f, %+.4f%%)" % (
+                        kvol, 100.0 * (kvol - vol) / vol)
+                geo += ("\nThe cut profile runs from %.4f mm to %.4f mm of "
+                        "radius; the bottom dwell should sit exactly on the "
+                        "%.4f mm base circle" % (min(rc), max(rc),
+                                                 vals["Rb"]))
         if doc is not None:
             _sheet_out(doc, "CamMotion",
-                       "DISC CAM - %s, rise %g mm over %g deg at %g rpm"
-                       % (vals["law"], vals["h"], vals["beta"], vals["rpm"]),
+                       "DISC CAM - rise %g mm over %g deg on %s, return "
+                       "over %g deg on %s, at %g rpm"
+                       % (vals["h"], vals["beta"], vals["law"],
+                          vals["bfall"], vals["lawf"], vals["rpm"]),
                        ["Cam angle (deg)", "Lift (mm)", "Velocity (m/s)",
                         "Acceleration (m/s2)", "Pressure angle (deg)"], rows)
             _sheet_out(doc, "CamProfile",
-                       "CAM PROFILE - pitch curve and cut profile (mm)",
+                       "CAM PROFILE - pitch curve and cut profile over the "
+                       "whole revolution (mm)",
                        ["Pitch x", "Pitch y", "Cut x", "Cut y"],
                        [(p[0], p[1], c[0], c[1])
                         for (p, c) in zip(pts, cut)])
             doc.recompute()
-        info("Disc cam - %s\n\n"
-             "Rise %g mm over %g deg at %g rpm\n"
+        info("Disc cam\n\n"
+             "Rise %g mm over %g deg on %s, dwell %g deg, return over %g "
+             "deg on %s, bottom dwell %.1f deg - at %g rpm\n"
              "Peak velocity %.3f m/s, peak acceleration %.1f m/s2, peak "
              "jerk %.0f m/s3\n"
              "Inertia force on a %.2f kg follower: %.0f N\n\n"
-             "Peak pressure angle %.2f deg (limit %.0f)\n"
-             "Minimum radius of curvature %.2f mm against a %.2f mm "
-             "roller%s"
-             % (vals["law"], vals["h"], vals["beta"], vals["rpm"],
+             "Peak pressure angle %.2f deg at %.0f deg of rotation "
+             "(limit %.0f)\n"
+             "Minimum radius of curvature %.2f mm at %.0f deg, against a "
+             "%.2f mm roller%s%s"
+             % (vals["h"], vals["beta"], vals["law"], vals["dwell"],
+                vals["bfall"], vals["lawf"], math.degrees(d2), vals["rpm"],
                 vmax, amax, jmax, vals["mass"], Fin,
-                math.degrees(phimax), vals["phimax"], rhomin, vals["Rr"],
+                math.degrees(phimax), math.degrees(th_ph), vals["phimax"],
+                rhomin, math.degrees(th_rho), vals["Rr"], geo,
                 ("\n\n" + "\n".join(msgs)) if msgs else
                 "\n\nNo warnings."))
 

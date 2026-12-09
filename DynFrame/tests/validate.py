@@ -6199,6 +6199,214 @@ print("  pin: area, shear 2 x 0.6 A fup/gM2, MRd = 1.5 Wel fyp and "
       % (_pin["u_bending"], _tight["u_bending"]))
 print("shaft, gears, cams, bolts and pins OK")
 
+# ── generated geometry: the profile against the formula ──────────────
+# A drawn tooth is worth nothing if it is not the tooth that was
+# calculated. The thickness is therefore MEASURED back off the generated
+# outline - counting where the polygon crosses a circle - and compared with
+# the involute formula. The two share no code: one walks points, the other
+# evaluates s_y = d_y(s/d + inv(a) - inv(a_y)).
+print("\ngenerated gear geometry")
+for (_m, _z, _x) in ((3.0, 20, 0.0), (3.0, 40, 0.0), (2.0, 17, 0.3),
+                     (5.0, 60, -0.2), (1.0, 127, 0.0), (8.0, 11, 0.5)):
+    _al = _mtb.radians(20.0)
+    _prof, _pi = C._gear_profile(_m, _z, _al, _x, nseg=40)
+    assert _prof, (_m, _z)
+    _rs = [_mtb.hypot(*_q) for _q in _prof]
+    # the outline must reach the tip circle and the root circle, exactly
+    assert abs(max(_rs) - _pi["ra"]) < 1e-9, (max(_rs), _pi["ra"])
+    assert abs(min(_rs) - _pi["rr"]) < 1e-9, (min(_rs), _pi["rr"])
+    # and lie between them everywhere
+    assert min(_rs) >= _pi["rr"] - 1e-9 and max(_rs) <= _pi["ra"] + 1e-9
+    # the enclosed area must sit between the two circles
+    _ar = abs(C._poly_area(_prof))
+    assert (_mtb.pi * _pi["rr"] ** 2 < _ar < _mtb.pi * _pi["ra"] ** 2), _ar
+    # thickness measured off the drawing against the involute formula
+    _sm = C._profile_thickness_at(_prof, _m * _z / 2.0)
+    _sa = C._gear_tooth_thickness(_m, _z, _al, _x, _m * _z)
+    assert _sm is not None and _sa, (_m, _z)
+    # the tolerance is a FRACTION OF THE MODULE, because the error is a
+    # chord sag and a chord scales with the gear: two geometrically similar
+    # gears are drawn equally well, and the bigger one is out by more
+    # millimetres. And the sign is not free either - a chord cuts the
+    # corner, so the drawn tooth is always the thin one, which is the safe
+    # side to err on.
+    assert _sm < _sa, (_m, _z, _sm, _sa)
+    assert abs(_sm - _sa) < 6e-4 * _m, (_m, _z, _sm, _sa)
+    # the same, out on the tip circle, where the flanks have converged
+    _st = C._profile_thickness_at(_prof, _pi["ra"] - 0.02 * _m)
+    _sat = C._gear_tooth_thickness(_m, _z, _al, _x,
+                                   2.0 * (_pi["ra"] - 0.02 * _m))
+    if _st is not None and _sat:
+        assert abs(_st - _sat) < 1.5e-3 * _m, (_m, _z, _st, _sat)
+    print("  m=%-4g z=%-4d x=%+.1f  tip %.4f root %.4f, thickness measured "
+          "%.5f against %.5f: %.2f um, %.1e of a module"
+          % (_m, _z, _x, _pi["ra"], _pi["rr"], _sm, _sa,
+             abs(_sm - _sa) * 1e3, abs(_sm - _sa) / _m))
+# the error is the chord sagging inside the involute, so it must fall away
+# as the sampling is refined - that is what makes it discretisation and not
+# a mistake in the geometry
+_errs = []
+for _n in (5, 10, 20, 40, 80):
+    _prof, _ = C._gear_profile(3.0, 20, _mtb.radians(20.0), 0.0, nseg=_n)
+    _errs.append(abs(C._profile_thickness_at(_prof, 30.0)
+                     - C._gear_tooth_thickness(3.0, 20, _mtb.radians(20.0),
+                                               0.0, 60.0)))
+for _i in range(1, len(_errs)):
+    assert _errs[_i] < 0.56 * _errs[_i - 1], _errs
+print("  refining the flank halves the error each time (%s), so what is "
+      "left is the chord and not the geometry"
+      % " -> ".join("%.1e" % _e for _e in _errs))
+# the same gear drawn large: the error is the same FRACTION of the module
+_rel = []
+for _m in (1.0, 2.0, 4.0, 8.0):
+    _prof, _ = C._gear_profile(_m, 20, _mtb.radians(20.0), 0.0, nseg=40)
+    _rel.append(abs(C._profile_thickness_at(_prof, _m * 10.0)
+                    - C._gear_tooth_thickness(_m, 20, _mtb.radians(20.0),
+                                              0.0, _m * 20.0)) / _m)
+assert max(_rel) - min(_rel) < 0.02 * max(_rel), _rel
+print("  and it is the same fraction of the module whatever the size "
+      "(%s of a module for m = 1, 2, 4, 8), which is what a chord error "
+      "has to do" % ", ".join("%.2e" % _r for _r in _rel))
+# tip shortening moves the tip in and leaves the root alone
+_p0, _i0 = C._gear_profile(3.0, 25, _mtb.radians(20.0), 0.3, nseg=12)
+_p1, _i1 = C._gear_profile(3.0, 25, _mtb.radians(20.0), 0.3, nseg=12,
+                            kk=0.1)
+assert abs(_i1["ra"] - (_i0["ra"] - 0.1 * 3.0)) < 1e-12
+assert abs(_i1["rr"] - _i0["rr"]) < 1e-12
+print("  k = 0.1 module takes %.4f mm off the tip radius and nothing off "
+      "the root" % (_i0["ra"] - _i1["ra"]))
+# the drawing and the table must be the same gear: the outline's own tip and
+# root radii against the diameters _gear_pair reports, tip shortening and
+# all. Anything short of exact means the solid is not the gear that was
+# calculated.
+for (_x1, _x2) in ((0.0, 0.0), (0.4, 0.3), (-0.2, 0.1)):
+    _G = C._gear_pair(3.0, 20, 40, 20.0, _x1, _x2)
+    for (_z, _x, _da, _df) in ((20, _x1, _G["da1"], _G["df1"]),
+                               (40, _x2, _G["da2"], _G["df2"])):
+        _pr, _pi = C._gear_profile(3.0, _z, _G["alpha"], _x, nseg=12,
+                                    kk=_G["k"])
+        assert abs(_pi["ra"] - _da / 2.0) < 1e-12, (_z, _pi["ra"], _da)
+        assert abs(_pi["rr"] - _df / 2.0) < 1e-12, (_z, _pi["rr"], _df)
+        _rs = [_mtb.hypot(*_q) for _q in _pr]
+        assert abs(max(_rs) - _da / 2.0) < 1e-9
+        assert abs(min(_rs) - _df / 2.0) < 1e-9
+print("  the outline's tip and root radii ARE the da/2 and df/2 the pair "
+      "reports, to 1e-12, for shifts (0,0), (0.4,0.3) and (-0.2,0.1) - "
+      "k = %.6f module of tip shortening included" % _G["k"])
+# and the wheel is phased so a tooth SPACE faces the pinion, or the pair
+# cannot mesh however right the centre distance is
+_G = C._gear_pair(3.0, 20, 40, 20.0, 0.0, 0.0)
+_pr, _pi = C._gear_profile(3.0, 40, _G["alpha"], 0.0, nseg=24, kk=_G["k"])
+_ph = _mtb.pi - _mtb.pi / 40.0
+_out = [C._rot(_q, _ph) for _q in _pr]
+_on = [_mtb.hypot(*_q) for _q in _out if _q[0] < 0 and abs(_q[1]) < 0.4]
+assert _on and abs(min(_on) - _pi["rr"]) < 1e-9, min(_on) if _on else None
+print("  and the wheel is turned %.3f deg so a tooth SPACE faces the "
+      "pinion: on the centre line its surface is at the root radius "
+      "%.4f, not the tip %.4f" % (_mtb.degrees(_ph), min(_on), _pi["ra"]))
+
+# ── generated cam geometry ───────────────────────────────────────────
+# The dwells are the check: while the follower sits still the cut profile
+# IS the base circle, so its radius there has to come out at exactly Rb -
+# and at the top, exactly Rb + h. Nothing in the construction is told that.
+print("generated cam geometry")
+_Rb, _Rr, _h = 40.0, 10.0, 25.0
+for (_law, _lawf, _br, _d1, _bf) in (
+        ("Cycloidal", "Cycloidal", 90.0, 60.0, 120.0),
+        ("Polynomial 3-4-5", "Simple harmonic", 120.0, 30.0, 150.0),
+        ("Simple harmonic", "Polynomial 4-5-6-7", 60.0, 0.0, 60.0)):
+    _out = C._cam_cycle(_law, _h, _mtb.radians(_br), _mtb.radians(_d1),
+                        _lawf, _mtb.radians(_bf), _Rb, _Rr, 0.0)
+    assert _out is not None, _law
+    _pts, _cut, _phi, _rho, _d2, _tp, _tr = _out
+    _rc = [_mtb.hypot(*_q) for _q in _cut]
+    assert abs(min(_rc) - _Rb) < 1e-9, (min(_rc), _Rb)
+    assert abs(max(_rc) - (_Rb + _h)) < 1e-9, (max(_rc), _Rb + _h)
+    # the surface is one roller radius from the roller centre everywhere -
+    # as a DISTANCE between the two points, which is only the difference of
+    # their radii where the offset happens to be radial
+    for (_q, _k) in zip(_pts, _cut):
+        assert abs(_mtb.hypot(_q[0] - _k[0], _q[1] - _k[1]) - _Rr) < 1e-9
+    assert abs(_mtb.degrees(_d2) - (360.0 - _br - _d1 - _bf)) < 1e-9
+    assert abs(C._poly_area(_cut)) > _mtb.pi * _Rb ** 2
+    print("  %-16s/%-18s %3.0f+%2.0f+%3.0f+%3.0f deg: cut radius %.9f to "
+          "%.9f (Rb %.1f, Rb+h %.1f)" % (_law, _lawf, _br, _d1, _bf,
+                                          _mtb.degrees(_d2), min(_rc),
+                                          max(_rc), _Rb, _Rb + _h))
+# With the follower offset the roller centre is no longer on the radius, so
+# the pitch radius is sqrt(R^2 + e^2) and not R. At the bottom dwell that
+# comes to exactly Rb + Rr whatever the offset - the roller is sitting on
+# the base circle - and the cut profile is still exactly Rb.
+_e = 8.0
+_out = C._cam_cycle("Cycloidal", _h, _mtb.radians(90.0), _mtb.radians(60.0),
+                    "Cycloidal", _mtb.radians(120.0), _Rb, _Rr, _e)
+_s0 = _mtb.sqrt((_Rb + _Rr) ** 2 - _e * _e)
+_rp = [_mtb.hypot(*_q) for _q in _out[0]]
+_rk = [_mtb.hypot(*_q) for _q in _out[1]]
+assert abs(min(_rp) - (_Rb + _Rr)) < 1e-9, (min(_rp), _Rb + _Rr)
+assert abs(max(_rp) - _mtb.hypot(_s0 + _h, _e)) < 1e-9, max(_rp)
+assert abs(min(_rk) - _Rb) < 1e-9, (min(_rk), _Rb)
+print("  offset %.0f mm: the pitch curve runs %.9f to %.9f - that is "
+      "Rb+Rr to sqrt((s0+h)^2+e^2), not s0 to s0+h - and the cut profile "
+      "still comes back to exactly %.9f"
+      % (_e, min(_rp), max(_rp), min(_rk)))
+# ---- the one check a cam profile cannot fake -------------------------
+# The surface is the pitch curve offset by the roller radius along the
+# pitch curve's NORMAL. Offset it along the RADIUS instead and it looks
+# plausible, passes every dwell check above, and is wrong: the proof is
+# that no roller centre may come closer to the finished surface than the
+# roller's own radius, or the roller is cutting into the cam.
+_out = C._cam_cycle("Cycloidal", _h, _mtb.radians(60.0), _mtb.radians(30.0),
+                    "Cycloidal", _mtb.radians(60.0), _Rb, _Rr, 0.0,
+                    nseg=720)
+_pts, _cut = _out[0], _out[1]
+_rad = []
+for (_x, _y) in _pts:
+    _n = _mtb.hypot(_x, _y) or 1.0
+    _rad.append((_x * (1.0 - _Rr / _n), _y * (1.0 - _Rr / _n)))
+
+
+def _closest(_surf, _centres):
+    _m = 1e30
+    for (_cx, _cy) in _surf:
+        for (_px, _py) in _centres:
+            _d = _mtb.hypot(_cx - _px, _cy - _py)
+            if _d < _m:
+                _m = _d
+    return _m
+
+
+_dn = _closest(_cut, _pts)
+_dr = _closest(_rad, _pts)
+# every surface point is exactly Rr from its own roller centre...
+for (_q, _k) in zip(_pts, _cut):
+    assert abs(_mtb.hypot(_q[0] - _k[0], _q[1] - _k[1]) - _Rr) < 1e-9
+# ...and no OTHER roller centre is any closer, which is what makes it the
+# envelope rather than just a curve Rr away from one point
+assert abs(_dn - _Rr) < 1e-6, _dn
+assert _dr < _Rr - 1.0, _dr
+print("  the roller touches the generated surface at exactly %.6f mm and "
+      "never gets inside it; offset along the radius instead and the "
+      "roller cuts %.2f mm into the cam, so the normal offset is not a "
+      "refinement" % (_dn, _Rr - _dr))
+# the lift itself: continuous across every segment boundary
+for _th in (90.0, 150.0, 270.0, 359.999):
+    _s, _v, _a = C._cam_lift(_mtb.radians(_th), "Cycloidal", _h,
+                             _mtb.radians(90.0), _mtb.radians(60.0),
+                             "Cycloidal", _mtb.radians(120.0))
+    _s2, _v2, _a2 = C._cam_lift(_mtb.radians(_th) + 1e-7, "Cycloidal", _h,
+                                _mtb.radians(90.0), _mtb.radians(60.0),
+                                "Cycloidal", _mtb.radians(120.0))
+    assert abs(_s - _s2) < 1e-5, (_th, _s, _s2)
+assert C._cam_cycle("Cycloidal", _h, _mtb.radians(200.0),
+                    _mtb.radians(100.0), "Cycloidal", _mtb.radians(100.0),
+                    _Rb, _Rr, 0.0) is None
+print("  the lift is continuous across every dwell boundary, and a cycle "
+      "asking for more than 360 degrees is refused")
+_pa = C._poly_area([(0.0, 0.0), (10.0, 0.0), (10.0, 4.0), (0.0, 4.0)])
+assert abs(abs(_pa) - 40.0) < 1e-12, _pa
+print("generated geometry OK")
+
 
 
 

@@ -91,6 +91,68 @@ that float around for springs are a minefield of unit conventions.
   doing: on an IPE 300 the four root fillets are 193 mm² of the 5381, and
   for a tapered channel the taper and the fillets pull opposite ways, so
   sharp is not even reliably the safe way to be wrong.
+- **Bearing** — the Bearing Component Generator, as a non-modal docked panel
+  with a **Design** tab and a **Calculation** tab, one **List of Bearings**
+  under both, a Results pane on the right-hand chevron and a Summary of
+  Messages on the bottom one.
+  - **17 families**, from deep groove ball to thrust spherical roller, each
+    carrying the load-factor model, the life exponent and the allowable tilt
+    that belong to it — the family is not just which list you pick from. A
+    **Selecting Bearing Type** matrix shows what each one is actually good
+    at across fourteen criteria, because no calculation rescues a wrong
+    family.
+  - **432 bearings** with their ISO 15 / ISO 104 boundary dimensions, which
+    are the same for every maker. **Filter Selection** narrows the list by
+    outside diameter, shaft diameter and bearing width, each as a from/to
+    range, and **Measure from selection** reads the shaft diameter off a
+    cylindrical face you have picked in the 3D view and places the bearing
+    on it.
+  - **Check Calculation** or **Bearing Design**. The second runs the problem
+    backwards: it ranks every bearing matching the filters by adjusted life,
+    adds the life column to the list, and selects the *smallest* one that
+    still reaches the life you asked for. When nothing reaches it, that is
+    what it says.
+  - **Both life methods, and they are two calculations.** ANSI/AFBMA 9-1990
+    (ISO 281-1990) gives Lna = L10·a1·a2·a3; SKF AG gives Lna = L10·a1·aSKF·ft.
+    Choosing one swaps the factor controls and the result rows, because the
+    factors are genuinely different ones.
+  - **A duty cycle** through **Various Load Conditions** — load, speed and
+    duration per step, added, deleted and reordered — reduced by the p-th
+    power mean. The diagram beside it draws each step at the share of the
+    damage it does, which is the thing a load spectrum is easy to be wrong
+    about: a short burst at high load can own the life.
+  - **Lubrication that is computed, not asked for.** Pick an ISO VG grade
+    and an operating temperature and the panel works out the oil's actual
+    viscosity by ASTM D341, the viscosity the bearing needs at this size and
+    speed, and so **kappa** — the hard half of reading the aSKF diagram. A
+    kappa below 1 says plainly that wear, not fatigue, will end the bearing,
+    and that a thicker oil is worth more than a bigger bearing.
+  - The **three factors of additional forces** fd1, fd2 and fd3 (gear
+    accuracy, driven machine, belt tension) each from their own table; the
+    **temperature factor** ft from the ZKL and SKF tables, which disagree
+    and are both shown; **Desired Service Life** guide values by kind of
+    machine; the **Required Reliability** list with a1 computed and compared
+    against the published column; and the **shaft and housing seat
+    tolerances** in four tables, with the loading band read off your own
+    C/P.
+  - **Static safety, minimum load, limiting speed and friction** alongside
+    the life, each able to fail on its own and say so: a bearing can pass
+    the fatigue calculation and still be wrong because it is too lightly
+    loaded to roll.
+  - **It builds the bearing**: two rings and the rolling elements, with the
+    raceway grooves cut by a torus swept round the pitch circle, cylinders
+    for a roller family and cones for a tapered one, on any axis. The
+    internal proportions are **reconstructed** from the boundary dimensions
+    — good to within 2 % and one ball of the known internals of a 6204,
+    6208 and 6305 — which is enough to draw and fit the bearing and *not*
+    enough to rate one. The README for that distinction is the engine's own
+    `GEOMETRY_NOTE`, and the module refuses to compute a capacity from it.
+  - **C and C0 are catalogue values and are labelled as such.** Where this
+    workbench carries them the field is grey and read-only; where it does
+    not, the field is white and you fill it from your maker's table, and
+    until you do the panel declines to produce a life rather than inventing
+    one. That is Inventor's own grey/white convention and it is the honest
+    one.
 - **Spur Gear** — the Spur Gears Component Generator, as a non-modal docked
   panel with a **Design** tab and a **Calculation** tab, a Results pane on
   the right-hand chevron and a Summary of Messages on the bottom one.
@@ -181,11 +243,6 @@ that float around for springs are a minefield of unit conventions.
 - **Clevis Pin (EN 1993-1-8 3.13)** — shear, bearing and bending with the
   clause's interaction. Bending usually governs, because the clause spreads
   the load over the plate thicknesses: M = F(b + 4c + 2a)/8.
-- **Bearing Life (ISO 281)** — L10 = (C/P)^p, p = 3 for a ball and 10/3 for
-  a roller, life in hours, static safety. The **reliability factor a1 is
-  derived** from the Weibull slope of 1.5 rather than looked up, and
-  reproduces the published 0.62/0.53/0.44/0.33/0.21 to 0.8 %. C, C0, X and Y
-  are catalogue values you supply — the command says so.
 - **Parallel Key (DIN 6885)** — bearing pressure and shear from F = 2T/d,
   with the standard section suggested for the shaft, the width lost off a
   round-ended key, and the 0.75 share two keys really achieve.

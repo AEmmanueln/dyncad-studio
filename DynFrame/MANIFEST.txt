@@ -8,6 +8,7 @@ OpenFOAM14_solver_catalog.md
 README.md
 UPDATING.md
 VALIDATION.md
+dynframe_bearing.py
 dynframe_cfd.py
 dynframe_cfd_bc.py
 dynframe_cfd_examples.py

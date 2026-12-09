@@ -21,6 +21,10 @@ try:
 except Exception:                       # pragma: no cover
     gearmod = None
 try:
+    import dynframe_bearing as brgmod   # bearing catalogue + rating (pure)
+except Exception:                       # pragma: no cover
+    brgmod = None
+try:
     import dynframe_cfd as cfd            # OpenFOAM case driver (pure, testable)
 except Exception:                         # keep the workbench loading if absent
     cfd = None
@@ -23429,111 +23433,2095 @@ class ToleranceAnalysis:
                 rows[0][0] if rows else "-", rows[0][1] if rows else 0.0,
                 capline))
 
+
+def _bearing_axis_dir(axis):
+    """The unit vector of the bearing axis, by name."""
+    return {"X": (1.0, 0.0, 0.0), "+X": (1.0, 0.0, 0.0),
+            "Y": (0.0, 1.0, 0.0), "+Y": (0.0, 1.0, 0.0)}.get(
+                str(axis).upper(), (0.0, 0.0, 1.0))
+
+
+def _perp_pair(ax):
+    """Two unit vectors perpendicular to ax and to each other, so a ring of
+    rolling elements can be laid out whatever way the axis points."""
+    ref = (0.0, 0.0, 1.0)
+    if abs(ax[2]) > 0.9:
+        ref = (1.0, 0.0, 0.0)
+    u = FreeCAD.Vector(ax[1] * ref[2] - ax[2] * ref[1],
+                       ax[2] * ref[0] - ax[0] * ref[2],
+                       ax[0] * ref[1] - ax[1] * ref[0])
+    L = (u.x * u.x + u.y * u.y + u.z * u.z) ** 0.5
+    if L < 1e-12:
+        return FreeCAD.Vector(1.0, 0.0, 0.0), FreeCAD.Vector(0.0, 1.0, 0.0)
+    u = FreeCAD.Vector(u.x / L, u.y / L, u.z / L)
+    v = FreeCAD.Vector(ax[1] * u.z - ax[2] * u.y,
+                       ax[2] * u.x - ax[0] * u.z,
+                       ax[0] * u.y - ax[1] * u.x)
+    return u, v
+
+
+def _unit_radial(i, Z, u, v):
+    """The outward radial direction of element i of Z, as a unit vector."""
+    import math
+    a = 2.0 * math.pi * i / max(1, Z)
+    return FreeCAD.Vector(u.x * math.cos(a) + v.x * math.sin(a),
+                          u.y * math.cos(a) + v.y * math.sin(a),
+                          u.z * math.cos(a) + v.z * math.sin(a))
+
+
+def _tube(ri, ro, h, org, ax):
+    """A cylindrical tube. The bore is cut with an over-long cylinder so the
+    cut is clean through rather than coincident with the end faces."""
+    s = Part.makeCylinder(ro, h, org, ax)
+    if ri > 1e-9:
+        back = FreeCAD.Vector(org.x - ax.x, org.y - ax.y, org.z - ax.z)
+        s = s.cut(Part.makeCylinder(ri, h + 2.0, back, ax))
+    return s
+
+
+def _bearing_solid(b, g, axis="Z", base=(0.0, 0.0, 0.0), rollers=True):
+    """The bearing as a list of (label, shape) pairs.
+
+    Two rings and a set of rolling elements, proportioned by
+    build_geometry(). A ball family gets its raceway grooves cut by a torus
+    swept round the pitch circle, which is what a raceway groove IS; a
+    roller family gets plain cylinders or cones. See the engine's
+    GEOMETRY_NOTE: these are reconstructed proportions for a model that
+    looks and fits like the bearing, not a maker's internal design."""
+    import math
+    axv = _bearing_axis_dir(axis)
+    ax = FreeCAD.Vector(*axv)
+    O = FreeCAD.Vector(*base)
+    u, v = _perp_pair(axv)
+    d = g["d"]; D = g["D"]; Bw = g["B"]
+    rm = 0.5 * g["dm"]; Dw = g["Dw"]; Z = int(g["Z"]); t = g["ring_t"]
+    out = []
+
+    def along(h):
+        """A point h along the axis from the base - the only place the
+        bearing's own centre line is needed, so it takes no radius: a
+        version that added one to x alone would be right only for an
+        axis that happens to point along z."""
+        return FreeCAD.Vector(O.x + ax.x * h, O.y + ax.y * h,
+                              O.z + ax.z * h)
+
+    def around(i, r, h):
+        a = 2.0 * math.pi * i / max(1, Z)
+        cr = r * math.cos(a); sr = r * math.sin(a)
+        return FreeCAD.Vector(O.x + ax.x * h + u.x * cr + v.x * sr,
+                              O.y + ax.y * h + u.y * cr + v.y * sr,
+                              O.z + ax.z * h + u.z * cr + v.z * sr)
+
+    if g["thrust"]:
+        # A thrust bearing is two flat washers with the elements between
+        # them. The "width" of the catalogue entry is the height H.
+        hw = max(0.8, 0.30 * Bw)
+        lo = _tube(0.5 * d, 0.5 * D, hw, O, ax)
+        topo = FreeCAD.Vector(O.x + ax.x * (Bw - hw), O.y + ax.y * (Bw - hw),
+                              O.z + ax.z * (Bw - hw))
+        hi = _tube(0.5 * d, 0.5 * D, hw, topo, ax)
+        mid = Bw * 0.5
+        if g["kind"] == "ball":
+            # the washers are grooved where the balls run
+            tor = Part.makeTorus(rm, 0.5 * Dw, along(mid), ax)
+            lo = lo.cut(tor)
+            hi = hi.cut(tor)
+        out.append(("ShaftWasher", lo))
+        out.append(("HousingWasher", hi))
+        if rollers:
+            el = []
+            for i in range(Z):
+                c = around(i, rm, mid)
+                if g["kind"] == "ball":
+                    el.append(Part.makeSphere(0.5 * Dw, c))
+                else:
+                    # A thrust roller lies FLAT, its axis radial, running
+                    # from the inner raceway out to the outer one - so it
+                    # is placed at the bore and pointed outwards along its
+                    # own radius, not at the pitch circle.
+                    rad = _unit_radial(i, Z, u, v)
+                    L = max(1.0, 0.5 * (D - d) - 2.0)
+                    st = around(i, 0.5 * d + 1.0, mid)
+                    el.append(Part.makeCylinder(0.5 * Dw, L, st, rad))
+            if el:
+                out.append(("Elements", el[0].multiFuse(el[1:])
+                            if len(el) > 1 else el[0]))
+        return out
+
+    inner = _tube(0.5 * d, 0.5 * d + t, Bw, O, ax)
+    outer = _tube(0.5 * D - t, 0.5 * D, Bw, O, ax)
+    mid = 0.5 * Bw
+    if g["kind"] == "ball":
+        # One torus swept round the pitch circle cuts BOTH raceway grooves,
+        # because that is the same surface the ball runs on in each ring.
+        tor = Part.makeTorus(rm, 0.5 * Dw * 1.02, along(mid), ax)
+        inner = inner.cut(tor)
+        outer = outer.cut(tor)
+    out.append(("InnerRing", inner))
+    out.append(("OuterRing", outer))
+    if rollers and Z > 0:
+        el = []
+        for i in range(Z):
+            if g["kind"] == "ball":
+                el.append(Part.makeSphere(0.5 * Dw, around(i, rm, mid)))
+            else:
+                L = g["Lwe"] or (0.6 * Bw)
+                c = around(i, rm, mid - 0.5 * L)
+                if abs(g["alpha"]) > 1.0:
+                    # a tapered roller: a cone, big end outboard
+                    r1 = 0.5 * Dw * 1.12
+                    r2 = 0.5 * Dw * 0.88
+                    el.append(Part.makeCone(r1, r2, L, c, ax))
+                else:
+                    el.append(Part.makeCylinder(0.5 * Dw, L, c, ax))
+        if el:
+            out.append(("Rollers", el[0].multiFuse(el[1:])
+                        if len(el) > 1 else el[0]))
+    return out
+
+
+def _bearing_build(doc, model, b, g, r=None):
+    """Place the bearing in the document and record the calculation on it.
+
+    Returns (made, notes)."""
+    B = brgmod
+    made = []
+    notes = []
+    if doc is None or b is None:
+        return made, ["There is no active document, so nothing was built."]
+    if not model.get("build", True):
+        return made, ["Model generation is off, so only the numbers were "
+                      "written."]
+    try:
+        parts = _bearing_solid(b, g, model.get("axis", "Z"),
+                               model.get("pos") or [0.0, 0.0, 0.0],
+                               model.get("rollers", True))
+    except Exception as e:
+        return made, ["The bearing solid could not be built (%s). The "
+                      "calculation above is unaffected." % e]
+    if model.get("flip"):
+        notes.append("Flip Over is set, so the bearing is mated to the same "
+                     "plane turned through 180 degrees. For a symmetric "
+                     "family that changes nothing; for an angular contact "
+                     "or tapered bearing it reverses which way it takes "
+                     "thrust, which is the whole point of the control.")
+    name = str(b["desig"]).replace(" ", "")
+    for lab, shp in parts:
+        try:
+            o = doc.addObject("Part::Feature", "Brg%s_%s" % (name, lab))
+            o.Shape = shp
+            o.Label = "%s %s" % (b["desig"], lab)
+            made.append(o)
+        except Exception as e:
+            notes.append("%s could not be added to the document (%s)."
+                         % (lab, e))
+    for o in made:
+        try:
+            o.addProperty("App::PropertyString", "DynFrameBearing",
+                          "DynFrame", "The bearing this came from")
+            o.DynFrameBearing = "%s (%s)" % (b["desig"],
+                                             B.FAMILIES[b["fam"]]["name"])
+        except Exception:
+            pass
+    if r is not None:
+        try:
+            rows = [(lab, txt, unit) for lab, txt, unit
+                    in B.result_values(r)]
+            _sheet_out(doc, "Bearing%s" % name,
+                       "BEARING %s - %s, d %.0f / D %.0f / width %.3g mm, "
+                       "C %.3g kN, C0 %.3g kN"
+                       % (b["desig"], B.FAMILIES[b["fam"]]["name"],
+                          b["d"], b["D"], b["B"], r["C"] / 1e3,
+                          r["C0"] / 1e3),
+                       ["Quantity", "Value", "Unit"], rows)
+        except Exception as e:
+            notes.append("The calculation sheet could not be written (%s)."
+                         % e)
+    return made, notes
+
+def _bearing_classes():
+    """The Bearing Component Generator panel, built the way the generator
+    builds it: a Design tab that selects a bearing by family and by filters
+    on the boundary dimensions, a Calculation tab carrying the loads, the
+    lubrication and the life method, one list of bearings below both tabs
+    (Inventor shows the same list on each - here it is literally the same
+    widget), a Results pane on the right chevron and a Summary of Messages
+    on the bottom one.
+
+    Built in a factory so the Qt classes only exist when a panel is asked
+    for - the module has to import under a test harness with no Qt."""
+    import math
+    from PySide import QtCore
+
+    B = brgmod
+
+    def _qt(name, fallback):
+        try:
+            v = getattr(QtCore.Qt, name)
+        except Exception:
+            return fallback
+        return v if isinstance(v, int) or hasattr(v, "__int__") else fallback
+
+    PEN_RING = (150, 158, 170)
+    PEN_FILL = (78, 84, 94)
+    PEN_BALL = (96, 124, 160)
+    PEN_DIM = (225, 170, 90)
+    PEN_HILITE = (120, 200, 255)
+    PEN_AXIS = (140, 140, 150)
+    PEN_BAR = (96, 150, 110)
+    PEN_BAR2 = (190, 110, 90)
+
+    def _dsp(lo, hi, val, dec=3, step=0.5):
+        s = QW.QDoubleSpinBox()
+        s.setDecimals(dec); s.setRange(lo, hi)
+        s.setSingleStep(step); s.setValue(val)
+        return s
+
+    def _grey(w, from_catalogue):
+        """Inventor's own convention: a field carrying manufacturer data is
+        grey and a field you must fill is white. Here grey also means
+        read-only, because editing a catalogue figure and then not noticing
+        is how a wrong life gets believed - clear the designation first if
+        you want to type your own."""
+        try:
+            w.setStyleSheet("background:#4a4e57;" if from_catalogue
+                            else "background:#2b2f36;")
+            w.setReadOnly(bool(from_catalogue))
+        except Exception:
+            pass
+        return w
+
+    class _BCanvas(QW.QWidget):
+        """Two drawings on one surface. "sect" is the bearing in axial
+        section with its boundary dimensions, and it highlights whichever
+        filter field has the focus - that is the picture Inventor puts
+        beside the filter boxes. "spec" is the duty cycle, each step drawn
+        at the share of the damage it does, which is the thing a load
+        spectrum is easy to get wrong about: a short burst at high load can
+        own the life."""
+
+        def __init__(self, ui, mode="sect"):
+            super(_BCanvas, self).__init__()
+            self.ui = ui
+            self.mode = mode
+            self.hilite = None
+            self.setMinimumHeight(180 if mode == "sect" else 120)
+
+        def sizeHint(self):
+            try:
+                return QtCore.QSize(520, 240 if self.mode == "sect" else 150)
+            except Exception:
+                return QW.QWidget.sizeHint(self)
+
+        def paintEvent(self, _ev):
+            try:
+                self._draw()
+            except Exception as e:
+                FreeCAD.Console.PrintError(
+                    "DynFrame: bearing preview draw failed (%s)\n" % e)
+
+        def _pen(self, rgb, width=1, style=None):
+            p = QtGui.QPen(QtGui.QColor(*rgb))
+            p.setWidth(width)
+            if style is not None:
+                try:
+                    p.setStyle(style)
+                except Exception:
+                    pass
+            return p
+
+        def _draw(self):
+            pa = QtGui.QPainter(self)
+            try:
+                pa.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            except Exception:
+                pass
+            w = max(80, int(self.width()))
+            h = max(60, int(self.height()))
+            pa.fillRect(0, 0, w, h, QtGui.QColor(34, 37, 43))
+            if self.mode == "spec":
+                self._draw_spectrum(pa, w, h)
+            else:
+                self._draw_section(pa, w, h)
+            pa.end()
+
+        # ---- the bearing in section --------------------------------
+        def _draw_section(self, pa, w, h):
+            b = self.ui.current()
+            if b is None:
+                pa.setPen(self._pen(PEN_RING))
+                pa.drawText(12, int(h / 2),
+                            "No bearing selected. Pick one from the list "
+                            "below.")
+                return
+            g = B.build_geometry(b)
+            D = g["D"]; d = g["d"]; Bw = g["B"]
+            # world: x along the axis 0..Bw, y radial -D/2..D/2
+            mx, my = 54, 26
+            sx = (w - 2 * mx) / max(1e-6, Bw)
+            sy = (h - 2 * my) / max(1e-6, D)
+            s = min(sx, sy)
+            cx = w * 0.5
+            cy = h * 0.5
+
+            def X(ax):
+                return int(cx + (ax - 0.5 * Bw) * s)
+
+            def Y(r):
+                return int(cy - r * s)
+
+            pa.setPen(self._pen(PEN_AXIS, 1, _qt("DashDotLine", 4)))
+            pa.drawLine(X(-0.08 * Bw), Y(0.0), X(1.08 * Bw), Y(0.0))
+
+            def band(r_in, r_out, hilite=False):
+                for sgn in (1.0, -1.0):
+                    y0 = Y(sgn * r_out); y1 = Y(sgn * r_in)
+                    top = min(y0, y1); hh = abs(y1 - y0)
+                    pa.fillRect(X(0.0), top, max(1, X(Bw) - X(0.0)),
+                                max(1, hh), QtGui.QColor(*PEN_FILL))
+                    pa.setPen(self._pen(PEN_HILITE if hilite else PEN_RING,
+                                        2 if hilite else 1))
+                    pa.drawRect(X(0.0), top, max(1, X(Bw) - X(0.0)),
+                                max(1, hh))
+
+            t = g["ring_t"]
+            if g["thrust"]:
+                hw = max(0.8, 0.30 * Bw)
+                for sgn in (1.0, -1.0):
+                    for x0, x1 in ((0.0, hw), (Bw - hw, Bw)):
+                        y0 = Y(sgn * 0.5 * D); y1 = Y(sgn * 0.5 * d)
+                        pa.fillRect(X(x0), min(y0, y1),
+                                    max(1, X(x1) - X(x0)),
+                                    max(1, abs(y1 - y0)),
+                                    QtGui.QColor(*PEN_FILL))
+                        pa.setPen(self._pen(PEN_RING))
+                        pa.drawRect(X(x0), min(y0, y1),
+                                    max(1, X(x1) - X(x0)),
+                                    max(1, abs(y1 - y0)))
+            else:
+                band(0.5 * d, 0.5 * d + t, self.hilite == "d")
+                band(0.5 * D - t, 0.5 * D, self.hilite == "D")
+
+            # the rolling element, on the pitch circle, in section
+            rm = 0.5 * g["dm"]; Dw = g["Dw"]
+            pa.setPen(self._pen(PEN_BALL, 2))
+            pa.setBrush(QtGui.QColor(*PEN_BALL))
+            for sgn in (1.0, -1.0):
+                yc = Y(sgn * rm)
+                if g["kind"] == "ball":
+                    rr = max(2, int(0.5 * Dw * s))
+                    pa.drawEllipse(int(X(0.5 * Bw) - rr), int(yc - rr),
+                                   2 * rr, 2 * rr)
+                else:
+                    L = g["Lwe"] or (0.6 * Bw)
+                    hh = max(2, int(0.5 * Dw * s))
+                    if g["thrust"]:
+                        pa.drawRect(int(X(0.5 * Bw) - hh),
+                                    int(yc - 0.5 * L * s),
+                                    2 * hh, max(2, int(L * s)))
+                    else:
+                        pa.drawRect(int(X(0.5 * (Bw - L))), int(yc - hh),
+                                    max(2, int(L * s)), 2 * hh)
+            pa.setBrush(QtGui.QColor(0, 0, 0, 0))
+
+            # the three filter dimensions, each labelled
+            pa.setPen(self._pen(PEN_DIM))
+            try:
+                f = pa.font(); f.setPointSize(8); pa.setFont(f)
+            except Exception:
+                pass
+            xd = X(Bw) + 10
+            pa.drawLine(xd, Y(0.5 * D), xd, Y(-0.5 * D))
+            pa.drawText(xd + 3, Y(0.0) - 4, "D %.4g" % D)
+            xi = X(0.0) - 14
+            pa.drawLine(xi, Y(0.5 * d), xi, Y(-0.5 * d))
+            pa.drawText(6, Y(0.0) + 12, "d %.4g" % d)
+            yb = Y(-0.5 * D) + 12
+            pa.drawLine(X(0.0), yb, X(Bw), yb)
+            pa.drawText(X(0.0) + 2, yb + 12,
+                        ("H %.4g" if g["thrust"] else "B %.4g") % Bw)
+            pa.setPen(self._pen(PEN_RING))
+            pa.drawText(8, 14, "%s  -  %s" % (b["desig"],
+                                              B.FAMILIES[b["fam"]]["name"]))
+            pa.drawText(8, h - 6, "%d %s of %.2f mm on a %.2f mm pitch "
+                        "circle (reconstructed, for the model)"
+                        % (g["Z"], "balls" if g["kind"] == "ball"
+                           else "rollers", g["Dw"], g["dm"]))
+
+        # ---- the duty cycle ----------------------------------------
+        def _draw_spectrum(self, pa, w, h):
+            m = self.ui.model
+            rows = m.get("spectrum") or []
+            pa.setPen(self._pen(PEN_RING))
+            try:
+                f = pa.font(); f.setPointSize(8); pa.setFont(f)
+            except Exception:
+                pass
+            if not rows:
+                pa.drawText(12, int(h / 2),
+                            "One constant load. Open Various Load "
+                            "Conditions to enter a duty cycle.")
+                return
+            b = self.ui.current()
+            p = B.FAMILIES[b["fam"]]["p"] if b is not None else 3.0
+            Ps = []
+            for rw in rows:
+                if b is None:
+                    Ps.append(abs(float(rw.get("Fr", 0.0))) * 1e3)
+                else:
+                    Pi, _ = B.equiv_dynamic(
+                        b, float(rw.get("Fr", 0.0)) * 1e3,
+                        float(rw.get("Fa", 0.0)) * 1e3, self.ui.fd_total(),
+                        (m.get("C0") or b["C0"] or 0.0) * 1e3)
+                    Ps.append(Pi)
+            ns = [abs(float(r.get("n", 0.0))) for r in rows]
+            ts = [abs(float(r.get("t", 0.0))) for r in rows]
+            dmg = [n * t * (P ** p) for P, n, t in zip(Ps, ns, ts)]
+            tot = sum(dmg) or 1.0
+            Pmax = max(Ps) or 1.0
+            n = len(rows)
+            bw = max(6, int((w - 70) / max(1, n)) - 6)
+            base = h - 28
+            for i in range(n):
+                x = 48 + i * (bw + 6)
+                hh = int((base - 18) * (Ps[i] / Pmax))
+                pa.setBrush(QtGui.QColor(*PEN_BAR))
+                pa.setPen(self._pen(PEN_BAR, 1))
+                pa.drawRect(x, base - hh, bw, hh)
+                # the share of the damage, drawn as the darker overlay
+                sh = dmg[i] / tot
+                hd = int(hh * sh)
+                pa.setBrush(QtGui.QColor(*PEN_BAR2))
+                pa.setPen(self._pen(PEN_BAR2, 1))
+                pa.drawRect(x, base - hd, bw, hd)
+                pa.setPen(self._pen(PEN_RING))
+                pa.drawText(x, base + 12, "%d" % (i + 1))
+                pa.drawText(x, base - hh - 4, "%.0f%%" % (100.0 * sh))
+            pa.setBrush(QtGui.QColor(0, 0, 0, 0))
+            Peq, nm = B.spectrum_load(Ps, ns, ts, p)
+            pa.setPen(self._pen(PEN_DIM))
+            ye = base - int((base - 18) * (Peq / Pmax))
+            pa.drawLine(44, ye, w - 8, ye)
+            pa.drawText(6, ye - 3, "P eq")
+            pa.setPen(self._pen(PEN_RING))
+            pa.drawText(8, 12, "Green: the load of each step. Red: the share "
+                        "of the damage it does (goes as P^%.3g)." % p)
+            pa.drawText(8, h - 6, "P eq = %.0f N at a mean %.0f rpm"
+                        % (Peq, nm))
+
+    # ================= the dialogs the tabs open ====================
+    def _ok_cancel(dlg, on_ok):
+        row = QW.QHBoxLayout()
+        row.addStretch(1)
+        ok = QW.QPushButton("OK")
+        ok.clicked.connect(on_ok)
+        row.addWidget(ok)
+        ca = QW.QPushButton("Cancel")
+        ca.clicked.connect(dlg.reject)
+        row.addWidget(ca)
+        return row
+
+    def _table(heads, rows, widths=None):
+        t = QW.QTreeWidget()
+        t.setColumnCount(len(heads))
+        t.setHeaderLabels(list(heads))
+        for r in rows:
+            QW.QTreeWidgetItem(t, [str(x) for x in r])
+        if widths:
+            for i, wd in enumerate(widths):
+                try:
+                    t.setColumnWidth(i, wd)
+                except Exception:
+                    pass
+        return t
+
+    class _BLoads(QW.QDialog):
+        """Various Load Conditions. A duty cycle, one row per step: the
+        radial and axial load, the speed, and how long it lasts. Time may
+        be absolute or a percentage - only the RATIO matters to P, which is
+        the one thing worth knowing about this dialog."""
+
+        def __init__(self, ui):
+            super(_BLoads, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Various Load Conditions")
+            v = QW.QVBoxLayout(self)
+            v.addWidget(QW.QLabel(
+                "For the equivalent load P it is the TIME RATIO of the "
+                "steps that counts, not the absolute times: double every\n"
+                "duration and P does not move. Damage goes as P to the "
+                "life exponent, so a short burst at high load can own the\n"
+                "life even at a few percent of the time - the diagram on "
+                "the Calculation tab shows each step's share."))
+            self.t = QW.QTreeWidget()
+            self.t.setColumnCount(4)
+            self.t.setHeaderLabels(["Fr (kN)", "Fa (kN)", "Speed (rpm)",
+                                    "Time"])
+            try:
+                self.t.setRootIsDecorated(False)
+            except Exception:
+                pass
+            for r in (ui.model.get("spectrum") or []):
+                self._add_row(r)
+            v.addWidget(self.t)
+            row = QW.QHBoxLayout()
+            for lab, fn, tip in (
+                    ("Add load", self._add, "Add a step to the duty cycle"),
+                    ("Delete", self._del, "Remove the selected step"),
+                    ("Move up", lambda: self._move(-1), "Earlier"),
+                    ("Move down", lambda: self._move(1), "Later")):
+                bq = QW.QPushButton(lab)
+                bq.setToolTip(tip)
+                bq.clicked.connect(fn)
+                row.addWidget(bq)
+            row.addStretch(1)
+            v.addLayout(row)
+            self.pct = QW.QCheckBox("Times are percentages of the cycle")
+            self.pct.setChecked(bool(ui.model.get("spectrum_pct", True)))
+            self.pct.setToolTip(
+                "Only the ratio of the times enters P, so this changes "
+                "nothing in the answer - it is here so the numbers you "
+                "type read the way you think about them.")
+            v.addWidget(self.pct)
+            v.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(560, 360)
+            except Exception:
+                pass
+
+        def _add_row(self, r):
+            it = QW.QTreeWidgetItem(
+                self.t, ["%.4g" % float(r.get("Fr", 0.0)),
+                         "%.4g" % float(r.get("Fa", 0.0)),
+                         "%.4g" % float(r.get("n", 0.0)),
+                         "%.4g" % float(r.get("t", 0.0))])
+            try:
+                it.setFlags(it.flags() | _qt("ItemIsEditable", 2))
+            except Exception:
+                pass
+            return it
+
+        def _add(self):
+            m = self.ui.model
+            self._add_row({"Fr": m.get("Fr", 0.0), "Fa": m.get("Fa", 0.0),
+                           "n": m.get("n", 0.0), "t": 25.0})
+
+        def _del(self):
+            for it in list(self.t.selectedItems() or []):
+                try:
+                    self.t.takeTopLevelItem(self.t.indexOfTopLevelItem(it))
+                except Exception:
+                    pass
+
+        def _move(self, by):
+            try:
+                its = self.t.selectedItems() or []
+                if not its:
+                    return
+                i = self.t.indexOfTopLevelItem(its[0])
+                j = i + by
+                if 0 <= j < self.t.topLevelItemCount():
+                    it = self.t.takeTopLevelItem(i)
+                    self.t.insertTopLevelItem(j, it)
+                    self.t.setCurrentItem(it)
+            except Exception:
+                pass
+
+        def rows(self):
+            out = []
+            for i in range(self.t.topLevelItemCount()):
+                it = self.t.topLevelItem(i)
+                def num(c):
+                    try:
+                        return float(str(it.text(c)))
+                    except (TypeError, ValueError):
+                        return 0.0
+                out.append({"Fr": num(0), "Fa": num(1), "n": num(2),
+                            "t": num(3)})
+            return out
+
+        def _accept(self):
+            self.ui.model["spectrum"] = self.rows()
+            self.ui.model["spectrum_pct"] = bool(self.pct.isChecked())
+            self.ui.model["use_spectrum"] = bool(self.rows())
+            self.ui.after_loads()
+            self.accept()
+
+    class _BLifeDlg(QW.QDialog):
+        """Desired Service Life: the guiding values, by what the machine
+        is. Double-click a row to take it."""
+
+        def __init__(self, ui):
+            super(_BLifeDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Desired Service Life")
+            v = QW.QVBoxLayout(self)
+            v.addWidget(QW.QLabel(
+                "Guiding values of basic bearing life. These are what "
+                "industry has settled on for each kind of machine, not a\n"
+                "calculation - a longer life costs a bigger bearing, and "
+                "these are where that trade has been struck before."))
+            self.t = _table(["Type of machine", "Lh low (h)", "Lh high (h)"],
+                            [(lab, "%.0f" % lo, "%.0f" % hi)
+                             for lab, lo, hi in B.LIFE_PRESETS],
+                            [520, 90, 90])
+            self.t.itemDoubleClicked.connect(lambda *a: self._accept())
+            v.addWidget(self.t)
+            self.mid = QW.QCheckBox("Take the middle of the range")
+            self.mid.setChecked(True)
+            v.addWidget(self.mid)
+            v.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(760, 420)
+            except Exception:
+                pass
+
+        def _accept(self):
+            i = self.t.indexOfTopLevelItem(self.t.currentItem()) \
+                if self.t.currentItem() is not None else -1
+            if i < 0:
+                i = 0
+            lab, lo, hi = B.LIFE_PRESETS[i]
+            self.ui.set_life(0.5 * (lo + hi) if self.mid.isChecked() else lo,
+                             lab)
+            self.accept()
+
+    class _BRelDlg(QW.QDialog):
+        """Required Reliability, with what each one costs in life."""
+
+        def __init__(self, ui):
+            super(_BRelDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Required Reliability")
+            v = QW.QVBoxLayout(self)
+            v.addWidget(QW.QLabel(
+                "a1 here is COMPUTED from the Weibull slope of 1.5 that "
+                "bearing fatigue follows, not read off the table - and it\n"
+                "reproduces the published column to better than 1 % at "
+                "every row, which is how you know the table is that "
+                "distribution."))
+            rows = []
+            for R, pub in zip(B.RELIABILITIES, B.A1_PUBLISHED):
+                av = B.a1(R)
+                rows.append(("%.0f %%" % R, "L%d" % round((100 - R) or 10),
+                             "%.4f" % av, "%.2f" % pub,
+                             "%+.2f %%" % (100.0 * (av - pub) / pub)))
+            self.t = _table(["Reliability", "Life", "a1 computed",
+                             "a1 published", "difference"], rows,
+                            [90, 60, 100, 100, 90])
+            self.t.itemDoubleClicked.connect(lambda *a: self._accept())
+            v.addWidget(self.t)
+            v.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(560, 300)
+            except Exception:
+                pass
+
+        def _accept(self):
+            i = self.t.indexOfTopLevelItem(self.t.currentItem()) \
+                if self.t.currentItem() is not None else -1
+            if i < 0:
+                i = 0
+            self.ui.set_reliability(B.RELIABILITIES[i])
+            self.accept()
+
+    class _BFactorDlg(QW.QDialog):
+        """One of the three factors of additional forces: the gear's own
+        inaccuracy, the driven machine's kick, or a belt's tension."""
+
+        TITLES = {"fd1": ("Factor of Tooth Influence fd1",
+                          "A gear drive does not pull on the shaft with "
+                          "the force the torque says. The teeth have pitch "
+                          "and\nshape deviation, and the error shows up as "
+                          "extra radial force every time a tooth takes up.",
+                          B.FD1),
+                  "fd2": ("Factor of Machine Influence fd2",
+                          "What the drive is connected to. A turbine is "
+                          "smooth; a hammer mill is not, and the bearing "
+                          "feels\nevery bit of the difference.",
+                          B.FD2),
+                  "fd3": ("Factor of Belt Transmission Influence fd3",
+                          "A belt has to be tensioned to carry anything, "
+                          "and that tension is a radial load on the "
+                          "bearing\nwhether the drive is transmitting power "
+                          "or not. It is the biggest of the three by far.",
+                          B.FD3)}
+
+        def __init__(self, ui, which):
+            super(_BFactorDlg, self).__init__(_mw())
+            self.ui = ui
+            self.which = which
+            title, blurb, tbl = self.TITLES[which]
+            self.tbl = tbl
+            self.setWindowTitle(title)
+            v = QW.QVBoxLayout(self)
+            v.addWidget(QW.QLabel(blurb))
+            self.t = _table(["Case", "%s low" % which, "%s high" % which],
+                            [(r[0], "%.2f" % r[1], "%.2f" % r[2])
+                             for r in tbl], [520, 70, 70])
+            self.t.itemDoubleClicked.connect(lambda *a: self._accept())
+            v.addWidget(self.t)
+            self.mid = QW.QCheckBox("Take the middle of the range")
+            self.mid.setChecked(True)
+            v.addWidget(self.mid)
+            self.none = QW.QPushButton("This factor does not apply")
+            self.none.setToolTip("Clear it back to 1.0 - no gear, no belt, "
+                                 "or you have already allowed for it in "
+                                 "the loads you entered")
+            self.none.clicked.connect(self._clear)
+            v.addWidget(self.none)
+            v.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(740, 420)
+            except Exception:
+                pass
+
+        def _clear(self):
+            self.ui.set_fd(self.which, None, None)
+            self.accept()
+
+        def _accept(self):
+            i = self.t.indexOfTopLevelItem(self.t.currentItem()) \
+                if self.t.currentItem() is not None else -1
+            if i < 0:
+                i = 0
+            lab, lo, hi = self.tbl[i]
+            self.ui.set_fd(self.which,
+                           0.5 * (lo + hi) if self.mid.isChecked() else lo,
+                           lab)
+            self.accept()
+
+    class _BFtDlg(QW.QDialog):
+        """The temperature factor, from either catalogue - and they
+        disagree, which is the point of showing both."""
+
+        def __init__(self, ui):
+            super(_BFtDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Factor of Temperature Influence ft")
+            v = QW.QVBoxLayout(self)
+            v.addWidget(QW.QLabel(
+                "Above about 100 to 150 C the steel's hardness falls away "
+                "and with it the load the contact will take. The two\n"
+                "catalogues do not agree on where that starts: ZKL derates "
+                "from 100 C, SKF not until 150. Choosing between them is\n"
+                "a decision, not a fact, so both are here."))
+            temps = sorted(set(list(B.FT_TABLES["ZKL (1978)"][0])
+                               + list(B.FT_TABLES["SKF (1994)"][0])))
+            rows = [("%.0f" % T,
+                     "%.2f" % B.ft(T, "ZKL (1978)"),
+                     "%.2f" % B.ft(T, "SKF (1994)")) for T in temps]
+            v.addWidget(_table(["Temperature (C)", "ZKL (1978)",
+                                "SKF (1994)"], rows, [130, 110, 110]))
+            self.cb = QW.QComboBox()
+            self.cb.addItems(list(B.FT_ORDER))
+            self.cb.setCurrentIndex(
+                B.FT_ORDER.index(ui.model.get("ft_table", B.FT_ORDER[0])))
+            f = QW.QFormLayout()
+            f.addRow("Use table", self.cb)
+            v.addLayout(f)
+            v.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(480, 420)
+            except Exception:
+                pass
+
+        def _accept(self):
+            self.ui.model["ft_table"] = B.FT_ORDER[self.cb.currentIndex()]
+            self.ui.calculate()
+            self.accept()
+
+    class _BFitsDlg(QW.QDialog):
+        """The recommended shaft and housing fits. Four tables, because a
+        radial and an axial bearing want different things and the shaft and
+        the housing are not the same question."""
+
+        def __init__(self, ui, r=None):
+            super(_BFitsDlg, self).__init__(_mw())
+            self.setWindowTitle("Bearing Seat Tolerances")
+            v = QW.QVBoxLayout(self)
+            lab = QW.QLabel(
+                "A ring that turns RELATIVE TO ITS LOAD must be an "
+                "interference fit or it creeps round its seat and wears it\n"
+                "away. A ring whose load always bears on the same spot can "
+                "be looser - and one of the two should be, or the\nshaft's "
+                "thermal growth has nowhere to go.\n\n" + B.FIT_LOAD_NOTE)
+            v.addWidget(lab)
+            if r is not None and r.get("CP"):
+                cp = r["CP"]
+                kind = ("SMALL" if cp > 15 else
+                        "COMMON" if cp >= 7 else "HIGH")
+                v.addWidget(QW.QLabel(
+                    "For the bearing you have selected C/P = %.2f, so the "
+                    "loading in these tables is %s." % (cp, kind)))
+            tabs = QW.QTabWidget()
+            tabs.addTab(_table(["Operating conditions", "Example mounting",
+                                "Shaft diameter (mm)", "Tolerance"],
+                               B.SHAFT_FITS, [280, 230, 230, 80]),
+                        "Radial - shaft")
+            tabs.addTab(_table(["Operating conditions", "Example mounting",
+                                "Housing", "Tolerance"],
+                               B.HOUSING_FITS, [320, 230, 110, 80]),
+                        "Radial - housing")
+            tabs.addTab(_table(["Bearing type", "Way of loading",
+                                "Shaft diameter (mm)", "Tolerance"],
+                               B.AXIAL_SHAFT_FITS, [180, 300, 150, 80]),
+                        "Axial - shaft")
+            tabs.addTab(_table(["Bearing type", "Way of loading and note",
+                                "Tolerance"],
+                               B.AXIAL_HOUSING_FITS, [190, 460, 80]),
+                        "Axial - housing")
+            v.addWidget(tabs)
+            row = QW.QHBoxLayout()
+            row.addStretch(1)
+            cl = QW.QPushButton("Close")
+            cl.clicked.connect(self.accept)
+            row.addWidget(cl)
+            v.addLayout(row)
+            try:
+                self.resize(960, 560)
+            except Exception:
+                pass
+
+    class _BTypeDlg(QW.QDialog):
+        """Selecting Bearing Type: what each family is actually good at,
+        as a matrix. Double-click a row to switch the Design tab to it."""
+
+        COLS = ["purely radial", "purely axial", "combined", "moment",
+                "high speed", "running accuracy", "stiffness",
+                "quiet running", "low friction", "misalignment in service",
+                "initial alignment error", "locating", "non-locating",
+                "axial displacement in bearing"]
+        # +++ excellent, ++ good, + satisfactory, - wrong, -- inconvenient
+        GRID = {
+            "DGBB": "+,+,+,-,+++,+++,+,+++,+++,-,-,+++,+,--",
+            "DGBB2": "+,+,+,-,+++,+++,+,+++,+++,-,-,+++,+,--",
+            "SAB": "+,+,+,-,+++,+++,+,+++,+++,-,-,+++,+,--",
+            "ACBB": "+,+,++,-,++,+++,+,++,++,-,-,++,--,--",
+            "ACBB25": "+,+,++,-,++,+++,+,++,++,-,-,++,--,--",
+            "ACBB15": "+,+,++,-,++,+++,+,++,++,-,-,++,--,--",
+            "ACBB2": "++,+,++,+,+,++,++,+,+,--,--,++,+,--",
+            "QJ": "-,+,+,+,++,+,+,+,+,--,--,++,-,--",
+            "CRB": "++,--,--,--,+++,++,++,++,++,-,--,-,+++,+++",
+            "CRBA": "++,+,+,--,+++,++,++,+,++,-,-,+,+,+",
+            "CRB2": "+++,--,--,+,+++,+++,+++,++,++,--,--,--,+++,+++",
+            "NRB": "++,--,--,--,+,+,++,+,-,--,--,--,+++,+++",
+            "SRB": "+++,+,+++,--,+,+,++,+,+,+++,++,++,+,--",
+            "TRB": "++,++,+++,--,+,++,++,+,+,-,-,++,--,--",
+            "TBB": "--,+,--,--,+,++,+,-,+,--,--,+,--,--",
+            "TCRB": "--,++,--,--,-,++,++,-,-,--,--,+,--,--",
+            "TSRB": "--,+++,+,--,+,+,++,-,+,+++,++,++,--,--",
+        }
+
+        def __init__(self, ui):
+            super(_BTypeDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Selecting Bearing Type")
+            v = QW.QVBoxLayout(self)
+            v.addWidget(QW.QLabel(
+                "+++ excellent    ++ good    + satisfactory    - wrong    "
+                "-- inconvenient\n\nRead the column you care about, not the "
+                "row. Nothing here is about size or life - it is about "
+                "whether the\nfamily can do the JOB at all, and the "
+                "calculation that follows cannot rescue a wrong choice."))
+            rows = []
+            for fam in B.FAMILY_ORDER:
+                cells = self.GRID.get(fam, "").split(",")
+                rows.append([B.FAMILIES[fam]["name"]] + cells)
+            self.t = _table(["Bearing type"] + self.COLS, rows,
+                            [250] + [78] * len(self.COLS))
+            self.t.itemDoubleClicked.connect(lambda *a: self._accept())
+            v.addWidget(self.t)
+            v.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(1180, 520)
+            except Exception:
+                pass
+
+        def _accept(self):
+            i = self.t.indexOfTopLevelItem(self.t.currentItem()) \
+                if self.t.currentItem() is not None else -1
+            if i >= 0:
+                self.ui.set_family(B.FAMILY_ORDER[i])
+            self.accept()
+
+    class _BLubDlg(QW.QDialog):
+        """The lubricant, and what it buys. kappa is computed here from the
+        grade, the temperature, the size and the speed - that is the hard
+        half of reading the aSKF diagram, and the half a panel can do."""
+
+        def __init__(self, ui, r=None):
+            super(_BLubDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Lubrication")
+            m = ui.model
+            v = QW.QVBoxLayout(self)
+            v.addWidget(QW.QLabel(B.ASKF_NOTE))
+            f = QW.QFormLayout()
+            self.cb_vg = QW.QComboBox()
+            self.cb_vg.addItems(list(B.VG_ORDER))
+            try:
+                self.cb_vg.setCurrentIndex(B.VG_ORDER.index(m.get("vg")))
+            except ValueError:
+                pass
+            self.cb_vg.currentIndexChanged.connect(self._vg)
+            f.addRow("Viscosity grade", self.cb_vg)
+            self.sp40 = _dsp(1.0, 5000.0, float(m.get("nu40") or 46.0), 2, 1.0)
+            self.sp100 = _dsp(0.5, 1000.0, float(m.get("nu100") or 6.8), 2, 0.5)
+            f.addRow("Viscosity at 40 C (mm2/s)", self.sp40)
+            f.addRow("Viscosity at 100 C (mm2/s)", self.sp100)
+            self.spT = _dsp(-40.0, 320.0, float(m.get("T") or 70.0), 1, 5.0)
+            f.addRow("Operating temperature (C)", self.spT)
+            self.cb_c = QW.QComboBox()
+            self.cb_c.addItems(list(B.CONTAMINATION_ORDER))
+            try:
+                self.cb_c.setCurrentIndex(
+                    B.CONTAMINATION_ORDER.index(m.get("cont")))
+            except ValueError:
+                pass
+            self.cb_c.currentIndexChanged.connect(self._cont)
+            f.addRow("Contamination", self.cb_c)
+            self.spE = _dsp(0.0, 1.0, float(m.get("eta_c") or 0.5), 3, 0.05)
+            f.addRow("Contamination factor eta_c", self.spE)
+            v.addLayout(f)
+            self.out = QW.QLabel("")
+            try:
+                self.out.setWordWrap(True)
+            except Exception:
+                pass
+            v.addWidget(self.out)
+            for w in (self.sp40, self.sp100, self.spT, self.spE):
+                w.valueChanged.connect(self._refresh)
+            v.addLayout(_ok_cancel(self, self._accept))
+            self._refresh()
+            try:
+                self.resize(640, 480)
+            except Exception:
+                pass
+
+        def _vg(self, *a):
+            g = B.VG_ORDER[self.cb_vg.currentIndex()]
+            n40, n100 = B.VG_GRADES[g]
+            self.sp40.setValue(n40); self.sp100.setValue(n100)
+            self._refresh()
+
+        def _cont(self, *a):
+            lab = B.CONTAMINATION_ORDER[self.cb_c.currentIndex()]
+            lo, hi = B.CONTAMINATION[lab]
+            self.spE.setValue(0.5 * (lo + hi))
+            self._refresh()
+
+        def _refresh(self, *a):
+            b = self.ui.current()
+            nu = B.viscosity_at(self.sp40.value(), self.sp100.value(),
+                                self.spT.value())
+            dm = 0.5 * (b["d"] + b["D"]) if b is not None else 60.0
+            nu1 = B.viscosity_required(dm, self.ui.model.get("n", 0.0))
+            k = B.viscosity_ratio(nu, nu1)
+            txt = ("At %.0f C this oil is %.2f mm2/s. The bearing needs "
+                   "%.2f mm2/s at %.0f rpm on a %.1f mm mean diameter, "
+                   "so kappa = %s."
+                   % (self.spT.value(), nu or 0.0, nu1 or 0.0,
+                      self.ui.model.get("n", 0.0), dm,
+                      ("%.2f" % k) if k else "-"))
+            if k and k < 1.0:
+                txt += ("\n\nBelow 1 the film is thinner than the "
+                        "roughness: the raceways touch and wear, not "
+                        "fatigue, will end this bearing. A thicker grade "
+                        "or a lower temperature is worth more here than a "
+                        "bigger bearing.")
+            elif k and k > 4.0:
+                txt += ("\n\nAbove 4 there is no more life to buy: the "
+                        "aSKF diagram is read on the kappa = 4 curve and "
+                        "the extra drag starts to cost more than the film "
+                        "is worth.")
+            self.out.setText(txt)
+
+        def _accept(self):
+            m = self.ui.model
+            m["vg"] = B.VG_ORDER[self.cb_vg.currentIndex()]
+            m["nu40"] = self.sp40.value()
+            m["nu100"] = self.sp100.value()
+            m["T"] = self.spT.value()
+            m["cont"] = B.CONTAMINATION_ORDER[self.cb_c.currentIndex()]
+            m["eta_c"] = self.spE.value()
+            self.ui.after_lub()
+            self.accept()
+
+    # ===================== the panel ================================
+    class _BUi(object):
+        """The panel. The model is a plain dict throughout, so every control
+        edits data the selection, the check and the solid read directly and
+        nothing is scraped back out of a widget at Calculate time."""
+
+        COLS = ["Designation", "d", "D", "Width", "C (kN)", "C0 (kN)",
+                "Adjusted life (h)"]
+
+        def __init__(self, on_done):
+            self.on_done = on_done
+            self.model = B.new_model()
+            self.res = None
+            self.msgs = []
+            self.made = []
+            self.rows = []
+            self.canvases = []
+            self.dlg = None
+            self._loading = True
+            self.root = self._build()
+            self._loading = False
+            self.refresh_list()
+            self.calculate()
+
+        # ---- what is selected right now ----------------------------
+        def current(self):
+            """The catalogue entry the list has selected, or None."""
+            d = self.model.get("desig")
+            if not d:
+                return None
+            return B.find(d, self.model.get("fam"))
+
+        def fd_total(self):
+            t = 1.0
+            for k in ("fd1", "fd2", "fd3"):
+                v = self.model.get(k)
+                if v:
+                    t *= float(v)
+            return t
+
+        # ================= construction ==============================
+        def _build(self):
+            root = QW.QWidget()
+            lay = QW.QVBoxLayout(root)
+            self.tabs = QW.QTabWidget()
+            self.tabs.addTab(self._design_tab(), "Design")
+            self.tabs.addTab(self._calc_tab(), "Calculation")
+            split = QW.QHBoxLayout()
+            split.addWidget(self.tabs, 1)
+            self.results = self._results_pane()
+            split.addWidget(self.results)
+            lay.addLayout(split)
+
+            # One list, below both tabs. Inventor draws it on each tab and
+            # keeps them identical; this is the same list either way, which
+            # is the same thing with one fewer way to disagree with itself.
+            lay.addWidget(self._list_pane())
+
+            self.messages = self._messages_pane()
+            lay.addWidget(self.messages)
+
+            row = QW.QHBoxLayout()
+            self.btn_chev = QW.QPushButton(">>")
+            self.btn_chev.setToolTip("Show or hide the Results pane")
+            self.btn_chev.setMaximumWidth(34)
+            self.btn_chev.clicked.connect(self._toggle_results)
+            row.addWidget(self.btn_chev)
+            self.btn_msg = QW.QPushButton("v")
+            self.btn_msg.setToolTip("Show or hide the Summary of Messages")
+            self.btn_msg.setMaximumWidth(34)
+            self.btn_msg.clicked.connect(self._toggle_messages)
+            row.addWidget(self.btn_msg)
+            bq = QW.QPushButton("Calculate")
+            bq.setToolTip("Run the check, or in Bearing Design mode rank "
+                          "the list by adjusted life, and fill the Results "
+                          "pane")
+            bq.clicked.connect(self.calculate)
+            row.addWidget(bq)
+            row.addStretch(1)
+            ok = QW.QPushButton("OK")
+            ok.setToolTip("Build the bearing and write the calculation to "
+                          "the document")
+            ok.clicked.connect(self._ok)
+            row.addWidget(ok)
+            ca = QW.QPushButton("Cancel")
+            ca.clicked.connect(self._cancel)
+            row.addWidget(ca)
+            lay.addLayout(row)
+            self.results.setVisible(False)
+            self.messages.setVisible(False)
+            return root
+
+        # ---- Design tab ---------------------------------------------
+        def _design_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            top = QW.QHBoxLayout()
+            famb = QW.QGroupBox("Family / Category")
+            ff = QW.QFormLayout(famb)
+            self.cb_fam = QW.QComboBox()
+            for f in B.FAMILY_ORDER:
+                self.cb_fam.addItem(B.FAMILIES[f]["name"], f)
+            self.cb_fam.setCurrentIndex(B.FAMILY_ORDER.index(m["fam"]))
+            self.cb_fam.setToolTip(
+                "Which kind of bearing. This decides the load factors, the "
+                "life exponent and what the bearing can do at all - not "
+                "just which list you are picking from.")
+            self.cb_fam.currentIndexChanged.connect(self._fam_changed)
+            ff.addRow("Family", self.cb_fam)
+            bt = QW.QPushButton("Selecting Bearing Type...")
+            bt.setToolTip("The matrix of what each family is good at: "
+                          "radial, axial, speed, misalignment, stiffness")
+            bt.clicked.connect(self._type_dlg)
+            ff.addRow("", bt)
+            self.lb_fam = QW.QLabel("")
+            try:
+                self.lb_fam.setWordWrap(True)
+            except Exception:
+                pass
+            ff.addRow("", self.lb_fam)
+            top.addWidget(famb, 1)
+
+            filt = QW.QGroupBox("Filter Selection")
+            gf = QW.QGridLayout(filt)
+            gf.addWidget(QW.QLabel("from"), 0, 1)
+            gf.addWidget(QW.QLabel("to"), 0, 2)
+            self.filters = {}
+            for i, (key, lab, tip) in enumerate((
+                    ("f_D", "Outside diameter (mm)",
+                     "The housing bore this has to fit"),
+                    ("f_d", "Shaft (inside) diameter (mm)",
+                     "The shaft seat. Pick a cylindrical face in the model "
+                     "and press Measure to fill this from it."),
+                    ("f_B", "Bearing width (mm)",
+                     "The axial room you have. Leave it open if you do "
+                     "not care."))):
+                gf.addWidget(QW.QLabel(lab), i + 1, 0)
+                lo = _dsp(0.0, 2000.0, float(m[key][0]), 3, 1.0)
+                hi = _dsp(0.0, 2000.0, float(m[key][1]), 3, 1.0)
+                for w in (lo, hi):
+                    w.setToolTip(tip)
+                    w.valueChanged.connect(self._filter_changed)
+                gf.addWidget(lo, i + 1, 1)
+                gf.addWidget(hi, i + 1, 2)
+                self.filters[key] = (lo, hi)
+            mb = QW.QPushButton("Measure from selection")
+            mb.setToolTip(
+                "Read the shaft diameter from a cylindrical face you have "
+                "selected in the 3D view, and place the bearing on it - "
+                "this is what Inventor's arrow beside the filter does.")
+            mb.clicked.connect(self._measure)
+            gf.addWidget(mb, 4, 0, 1, 3)
+            self.lb_filter = QW.QLabel("")
+            gf.addWidget(self.lb_filter, 5, 0, 1, 3)
+            top.addWidget(filt, 1)
+            lay.addLayout(top)
+
+            self.canvas = _BCanvas(self, "sect")
+            self.canvas.setToolTip(
+                "The selected bearing in axial section, with the three "
+                "dimensions the filters work on. The ring being filtered "
+                "lights up.")
+            self.canvases.append(self.canvas)
+            lay.addWidget(self.canvas)
+
+            pl = QW.QGroupBox("Bearing placement")
+            pf = QW.QFormLayout(pl)
+            self.cb_axis = QW.QComboBox()
+            self.cb_axis.addItems(["Z", "X", "Y"])
+            self.cb_axis.setCurrentIndex(
+                ["Z", "X", "Y"].index(str(m.get("axis", "Z")).upper()[-1]))
+            self.cb_axis.setToolTip("Which way the bearing axis points")
+            self.cb_axis.currentIndexChanged.connect(self._place_changed)
+            pf.addRow("Axis", self.cb_axis)
+            pr = QW.QHBoxLayout()
+            self.sp_pos = []
+            for i, nm in enumerate("XYZ"):
+                sp = _dsp(-1e5, 1e5, float((m.get("pos") or [0, 0, 0])[i]),
+                          3, 1.0)
+                sp.setToolTip("Start plane: where the bearing's first face "
+                              "sits")
+                sp.valueChanged.connect(self._place_changed)
+                pr.addWidget(QW.QLabel(nm))
+                pr.addWidget(sp)
+                self.sp_pos.append(sp)
+            w = QW.QWidget(); w.setLayout(pr)
+            pf.addRow("Start plane", w)
+            self.ck_flip = QW.QCheckBox("Flip Over")
+            self.ck_flip.setChecked(bool(m.get("flip")))
+            self.ck_flip.setToolTip(
+                "Turn the bearing through 180 degrees on the same plane. "
+                "For a symmetric family that changes nothing; for an "
+                "angular contact or tapered bearing it reverses which way "
+                "it takes thrust.")
+            self.ck_flip.toggled.connect(self._place_changed)
+            pf.addRow("", self.ck_flip)
+            self.ck_build = QW.QCheckBox("Generate the solid model")
+            self.ck_build.setChecked(bool(m.get("build", True)))
+            self.ck_build.setToolTip(
+                "Off calculates only, and writes the numbers to the "
+                "document without building anything")
+            self.ck_build.toggled.connect(self._place_changed)
+            pf.addRow("", self.ck_build)
+            self.ck_roll = QW.QCheckBox("Include the rolling elements")
+            self.ck_roll.setChecked(bool(m.get("rollers", True)))
+            self.ck_roll.setToolTip(
+                "The elements are reconstructed proportions, not a maker's "
+                "internal design - off gives you the two rings only")
+            self.ck_roll.toggled.connect(self._place_changed)
+            pf.addRow("", self.ck_roll)
+            lay.addWidget(pl)
+            lay.addStretch(1)
+            self._fam_note()
+            return page
+
+        # ---- Calculation tab ----------------------------------------
+        def _calc_tab(self):
+            page = QW.QWidget()
+            outer = QW.QVBoxLayout(page)
+            m = self.model
+
+            kind = QW.QGroupBox("Type of Strength Calculation")
+            kv = QW.QVBoxLayout(kind)
+            self.rb_check = QW.QRadioButton("Check Calculation")
+            self.rb_check.setToolTip(
+                "Check the bearing you have selected against the loads and "
+                "the required life")
+            self.rb_design = QW.QRadioButton("Bearing Design")
+            self.rb_design.setToolTip(
+                "Work the other way: rank every bearing matching the "
+                "filters by adjusted life and pick the smallest that "
+                "reaches the required life. Adds the life column to the "
+                "list.")
+            self.rb_check.setChecked(m["calc"] == B.CALC_CHECK)
+            self.rb_design.setChecked(m["calc"] == B.CALC_DESIGN)
+            for r in (self.rb_check, self.rb_design):
+                r.toggled.connect(self._calc_changed)
+                kv.addWidget(r)
+            outer.addWidget(kind)
+
+            mid = QW.QHBoxLayout()
+
+            loads = QW.QGroupBox("Loads")
+            lf = QW.QFormLayout(loads)
+            self.sp_Fr = _dsp(0.0, 1e5, float(m["Fr"]), 4, 0.1)
+            self.sp_Fr.setToolTip("Radial component of the bearing load")
+            self.sp_Fa = _dsp(0.0, 1e5, float(m["Fa"]), 4, 0.1)
+            self.sp_Fa.setToolTip("Axial component of the bearing load")
+            self.sp_n = _dsp(0.0, 2e5, float(m["n"]), 2, 50.0)
+            self.sp_n.setToolTip("Shaft speed")
+            self.sp_s0 = _dsp(0.1, 20.0, float(m["s0_req"]), 2, 0.1)
+            self.sp_s0.setToolTip(
+                "Required static safety C0/P0. Around 1 for smooth running, "
+                "1.5 to 2 where shock or vibration can press a standing "
+                "bearing, 4 and up for a bearing that must stay silent.")
+            for w, lab in ((self.sp_Fr, "Radial load Fr (kN)"),
+                           (self.sp_Fa, "Axial load Fa (kN)"),
+                           (self.sp_n, "Speed (rpm)"),
+                           (self.sp_s0, "Required static safety factor")):
+                w.valueChanged.connect(self._loads_changed)
+                lf.addRow(lab, w)
+            bl = QW.QPushButton("Various Load Conditions...")
+            bl.setToolTip("Enter a duty cycle instead of one constant load")
+            bl.clicked.connect(self._loads_dlg)
+            lf.addRow("", bl)
+            self.ck_spec = QW.QCheckBox("Use the duty cycle")
+            self.ck_spec.setChecked(bool(m.get("use_spectrum")))
+            self.ck_spec.toggled.connect(self._loads_changed)
+            lf.addRow("", self.ck_spec)
+            self.spec_canvas = _BCanvas(self, "spec")
+            self.canvases.append(self.spec_canvas)
+            lf.addRow("", self.spec_canvas)
+            mid.addWidget(loads, 1)
+
+            right = QW.QVBoxLayout()
+
+            props = QW.QGroupBox("Bearing Properties")
+            pf = QW.QFormLayout(props)
+            self.sp_C = _grey(_dsp(0.0, 1e5, 0.0, 3, 1.0), True)
+            self.sp_C0 = _grey(_dsp(0.0, 1e5, 0.0, 3, 1.0), True)
+            self.sp_C.setToolTip(
+                "Basic dynamic load rating. Grey means it came from the "
+                "catalogue in this workbench; white means the catalogue "
+                "does not carry it and you must put your maker's figure in.")
+            self.sp_C0.setToolTip(
+                "Basic static load rating: the load that permanently "
+                "indents a raceway by 1/10000 of a rolling element "
+                "diameter. Same grey and white convention.")
+            for w in (self.sp_C, self.sp_C0):
+                w.valueChanged.connect(self._caps_changed)
+            pf.addRow("Dynamic load rating C (kN)", self.sp_C)
+            pf.addRow("Static load rating C0 (kN)", self.sp_C0)
+            bf = QW.QPushButton("Bearing seat tolerances...")
+            bf.setToolTip("The recommended shaft and housing fits")
+            bf.clicked.connect(self._fits_dlg)
+            pf.addRow("", bf)
+            right.addWidget(props)
+
+            addf = QW.QGroupBox("Factors of Additional Forces")
+            af = QW.QFormLayout(addf)
+            self.fd_lab = {}
+            for key, lab, tip in (
+                    ("fd1", "Tooth influence fd1",
+                     "The gear's own pitch and shape deviation"),
+                    ("fd2", "Machine influence fd2",
+                     "What the drive is connected to"),
+                    ("fd3", "Belt influence fd3",
+                     "Belt tension, which is a radial load whether the "
+                     "drive is working or not")):
+                rowl = QW.QHBoxLayout()
+                l = QW.QLabel("1.00  (not applied)")
+                try:
+                    l.setWordWrap(True)
+                except Exception:
+                    pass
+                bq = QW.QPushButton("...")
+                bq.setMaximumWidth(34)
+                bq.setToolTip(tip)
+                bq.clicked.connect(
+                    (lambda k: (lambda: self._fd_dlg(k)))(key))
+                rowl.addWidget(l, 1)
+                rowl.addWidget(bq)
+                wrap = QW.QWidget(); wrap.setLayout(rowl)
+                af.addRow(lab, wrap)
+                self.fd_lab[key] = l
+            self.lb_fd = QW.QLabel("")
+            af.addRow("Combined fd", self.lb_fd)
+            right.addWidget(addf)
+
+            lub = QW.QGroupBox("Lubrication")
+            uf = QW.QFormLayout(lub)
+            self.rb_grease = QW.QRadioButton("Grease lubrication")
+            self.rb_grease.setToolTip(
+                "Preferred where it will do: simple, seals the bearing "
+                "against dirt, suits shock and high load")
+            self.rb_oil = QW.QRadioButton("Oil lubrication")
+            self.rb_oil.setToolTip(
+                "For speed beyond grease's refill interval, temperature "
+                "above what a grease will take, or where the bearing needs "
+                "the oil flow to carry heat away")
+            self.rb_grease.setChecked(m.get("lub", B.GREASE) == B.GREASE)
+            self.rb_oil.setChecked(m.get("lub") == B.OIL)
+            for r in (self.rb_grease, self.rb_oil):
+                r.toggled.connect(self._loads_changed)
+                uf.addRow("", r)
+            bu = QW.QPushButton("Lubricant and kappa...")
+            bu.setToolTip("The grade, the temperature, the contamination - "
+                          "and the viscosity ratio kappa computed from them")
+            bu.clicked.connect(self._lub_dlg)
+            uf.addRow("", bu)
+            self.lb_lub = QW.QLabel("")
+            try:
+                self.lb_lub.setWordWrap(True)
+            except Exception:
+                pass
+            uf.addRow("", self.lb_lub)
+            right.addWidget(lub)
+            mid.addLayout(right, 1)
+            outer.addLayout(mid)
+
+            life = QW.QGroupBox("Bearing Life Calculation")
+            lg = QW.QGridLayout(life)
+            self.cb_method = QW.QComboBox()
+            self.cb_method.addItems(list(B.METHODS))
+            self.cb_method.setCurrentIndex(B.METHODS.index(m["method"]))
+            self.cb_method.setToolTip(
+                "Which adjusted-life route. They do not agree, and the "
+                "factors they ask for are different ones.")
+            self.cb_method.currentIndexChanged.connect(self._method_changed)
+            lg.addWidget(QW.QLabel("Calculation method"), 0, 0)
+            lg.addWidget(self.cb_method, 0, 1, 1, 2)
+            self.sp_Lreq = _dsp(0.0, 1e7, float(m["L_req"]), 1, 1000.0)
+            self.sp_Lreq.setToolTip("The life the bearing has to reach")
+            self.sp_Lreq.valueChanged.connect(self._loads_changed)
+            lg.addWidget(QW.QLabel("Required life (h)"), 1, 0)
+            lg.addWidget(self.sp_Lreq, 1, 1)
+            bq = QW.QPushButton("...")
+            bq.setMaximumWidth(34)
+            bq.setToolTip("Guiding values by kind of machine")
+            bq.clicked.connect(self._life_dlg)
+            lg.addWidget(bq, 1, 2)
+            self.sp_R = _dsp(50.0, 99.9, float(m["R_req"]), 1, 1.0)
+            self.sp_R.setToolTip("Required reliability: the share of a "
+                                 "batch expected to reach the life")
+            self.sp_R.valueChanged.connect(self._loads_changed)
+            lg.addWidget(QW.QLabel("Required reliability (%)"), 2, 0)
+            lg.addWidget(self.sp_R, 2, 1)
+            bq = QW.QPushButton("...")
+            bq.setMaximumWidth(34)
+            bq.setToolTip("The reliability list, with a1 computed and "
+                          "compared against the published column")
+            bq.clicked.connect(self._rel_dlg)
+            lg.addWidget(bq, 2, 2)
+
+            self.w_iso = QW.QWidget()
+            iv = QW.QFormLayout(self.w_iso)
+            self.sp_a2 = _dsp(0.1, 5.0, float(m["a2"]), 3, 0.05)
+            self.sp_a2.setToolTip(
+                "Special bearing properties: the steel, how it was made, "
+                "the internal design. 1.0 is a standard bearing. This is "
+                "yours to set - no equation here will invent it.")
+            self.sp_a3 = _dsp(0.05, 5.0, float(m["a3"]), 3, 0.05)
+            self.sp_a3.setToolTip(
+                "Operating conditions, chiefly lubrication. 1.0 when the "
+                "film separates the surfaces. Below 1 when it does not - "
+                "and then a2 may not be taken above 1.")
+            for w, lab in ((self.sp_a2, "a2 (bearing properties)"),
+                           (self.sp_a3, "a3 (operating conditions)")):
+                w.valueChanged.connect(self._loads_changed)
+                iv.addRow(lab, w)
+            lg.addWidget(self.w_iso, 3, 0, 1, 3)
+
+            self.w_skf = QW.QWidget()
+            sv = QW.QFormLayout(self.w_skf)
+            self.sp_askf = _dsp(B.ASKF_MIN, B.ASKF_MAX,
+                                float(m["a_skf"]), 3, 0.1)
+            self.sp_askf.setToolTip(
+                "Read off the SKF diagram at the kappa shown and the "
+                "eta_c Pu/P in the Results. It tends to 0.1 as eta_c Pu/P "
+                "tends to zero, and above 50 the source says it is not "
+                "meaningful.")
+            self.sp_askf.valueChanged.connect(self._loads_changed)
+            sv.addRow("aSKF (life modification)", self.sp_askf)
+            bq = QW.QPushButton("Temperature factor ft...")
+            bq.setToolTip("The ZKL and SKF derating tables")
+            bq.clicked.connect(self._ft_dlg)
+            sv.addRow("", bq)
+            self.lb_ft = QW.QLabel("")
+            sv.addRow("", self.lb_ft)
+            lg.addWidget(self.w_skf, 4, 0, 1, 3)
+            self.lb_method = QW.QLabel("")
+            try:
+                self.lb_method.setWordWrap(True)
+            except Exception:
+                pass
+            lg.addWidget(self.lb_method, 5, 0, 1, 3)
+            outer.addWidget(life)
+            outer.addStretch(1)
+            self._method_vis()
+            return page
+
+        # ---- the list, results and messages -------------------------
+        def _list_pane(self):
+            box = QW.QGroupBox("List of Bearings")
+            v = QW.QVBoxLayout(box)
+            self.list = QW.QTreeWidget()
+            self.list.setColumnCount(len(self.COLS))
+            self.list.setHeaderLabels(list(self.COLS))
+            try:
+                self.list.setRootIsDecorated(False)
+                for i, wd in enumerate((150, 60, 60, 70, 80, 80, 120)):
+                    self.list.setColumnWidth(i, wd)
+            except Exception:
+                pass
+            self.list.setToolTip(
+                "Every bearing of the family that matches the filters. "
+                "Click one to select it; its capacities move into the "
+                "Calculation tab. In Bearing Design mode the list is "
+                "ranked by adjusted life and the life column is filled.")
+            self.list.currentItemChanged.connect(self._list_changed)
+            self.list.setMinimumHeight(150)
+            v.addWidget(self.list)
+            self.lb_sel = QW.QLabel("")
+            v.addWidget(self.lb_sel)
+            return box
+
+        def _results_pane(self):
+            box = QW.QGroupBox("Results")
+            v = QW.QVBoxLayout(box)
+            self.res_tree = QW.QTreeWidget()
+            self.res_tree.setColumnCount(3)
+            self.res_tree.setHeaderLabels(["Quantity", "Value", "Unit"])
+            try:
+                self.res_tree.setRootIsDecorated(False)
+                self.res_tree.setColumnWidth(0, 230)
+                self.res_tree.setColumnWidth(1, 110)
+            except Exception:
+                pass
+            v.addWidget(self.res_tree)
+            self.res_verdict = QW.QLabel("")
+            try:
+                self.res_verdict.setWordWrap(True)
+            except Exception:
+                pass
+            v.addWidget(self.res_verdict)
+            try:
+                box.setMinimumWidth(430)
+            except Exception:
+                pass
+            return box
+
+        def _messages_pane(self):
+            box = QW.QGroupBox("Summary of Messages")
+            v = QW.QVBoxLayout(box)
+            self.msg_box = QW.QTextEdit()
+            try:
+                self.msg_box.setReadOnly(True)
+                self.msg_box.setMinimumHeight(110)
+            except Exception:
+                pass
+            v.addWidget(self.msg_box)
+            return box
+
+        def _toggle_results(self):
+            on = not self.results.isVisible()
+            self.results.setVisible(on)
+            self.btn_chev.setText("<<" if on else ">>")
+
+        def _toggle_messages(self):
+            on = not self.messages.isVisible()
+            self.messages.setVisible(on)
+            self.btn_msg.setText("^" if on else "v")
+
+        # ---- handlers ----------------------------------------------
+        def _fam_note(self):
+            f = B.FAMILIES[self.model["fam"]]
+            n = len(B.catalogue(self.model["fam"]))
+            have = sum(1 for x in B.catalogue(self.model["fam"]) if x["C"])
+            txt = f["note"]
+            tn = B.tilt_note(self.model["fam"])
+            if tn:
+                txt += "\n\n" + tn
+            if have < n:
+                txt += ("\n\n%d of the %d listed bearings of this family "
+                        "carry no capacity here, because I will not print a "
+                        "C I cannot stand behind. Their dimensions are ISO "
+                        "and correct; put your maker's C and C0 in."
+                        % (n - have, n))
+            self.lb_fam.setText(txt)
+
+        def _fam_changed(self, *a):
+            if self._loading:
+                return
+            i = self.cb_fam.currentIndex()
+            self.model["fam"] = B.FAMILY_ORDER[max(0, i)]
+            self.model["desig"] = None
+            self._fam_note()
+            self.refresh_list()
+            self.calculate()
+
+        def set_family(self, fam):
+            self.model["fam"] = fam
+            self.model["desig"] = None
+            try:
+                self.cb_fam.setCurrentIndex(B.FAMILY_ORDER.index(fam))
+            except (ValueError, Exception):
+                pass
+            self._fam_note()
+            self.refresh_list()
+            self.calculate()
+
+        def _filter_changed(self, *a):
+            if self._loading:
+                return
+            for key, (lo, hi) in self.filters.items():
+                self.model[key] = [lo.value(), hi.value()]
+            self.refresh_list()
+            self.calculate()
+
+        def _place_changed(self, *a):
+            if self._loading:
+                return
+            m = self.model
+            m["axis"] = ["Z", "X", "Y"][self.cb_axis.currentIndex()]
+            m["pos"] = [s.value() for s in self.sp_pos]
+            m["flip"] = bool(self.ck_flip.isChecked())
+            m["build"] = bool(self.ck_build.isChecked())
+            m["rollers"] = bool(self.ck_roll.isChecked())
+            self._repaint()
+
+        def _calc_changed(self, *a):
+            if self._loading:
+                return
+            self.model["calc"] = (B.CALC_DESIGN if self.rb_design.isChecked()
+                                  else B.CALC_CHECK)
+            self.calculate()
+
+        def _loads_changed(self, *a):
+            if self._loading:
+                return
+            m = self.model
+            m["Fr"] = self.sp_Fr.value()
+            m["Fa"] = self.sp_Fa.value()
+            m["n"] = self.sp_n.value()
+            m["s0_req"] = self.sp_s0.value()
+            m["L_req"] = self.sp_Lreq.value()
+            m["R_req"] = self.sp_R.value()
+            m["a2"] = self.sp_a2.value()
+            m["a3"] = self.sp_a3.value()
+            m["a_skf"] = self.sp_askf.value()
+            m["use_spectrum"] = bool(self.ck_spec.isChecked())
+            m["lub"] = B.OIL if self.rb_oil.isChecked() else B.GREASE
+            self.calculate()
+
+        def _caps_changed(self, *a):
+            if self._loading:
+                return
+            b = self.current()
+            # Only remember an override where the catalogue has nothing,
+            # so a grey field can never silently diverge from the entry -
+            # and tag it with the designation it was typed for, because an
+            # untagged override outlives the bearing it belonged to and
+            # then quietly becomes the capacity of whatever is selected
+            # next.
+            self.model["C"] = (None if (b and b["C"])
+                               else (self.sp_C.value() or None))
+            self.model["C0"] = (None if (b and b["C0"])
+                                else (self.sp_C0.value() or None))
+            self.model["cap_for"] = b["desig"] if b is not None else None
+            self.calculate()
+
+        def _resolved(self):
+            """The model with the capacity override applied only if it was
+            typed for the bearing that is actually selected."""
+            m = dict(self.model)
+            if m.get("cap_for") != m.get("desig"):
+                m["C"] = None
+                m["C0"] = None
+            return m
+
+        def _method_changed(self, *a):
+            if self._loading:
+                return
+            self.model["method"] = B.METHODS[self.cb_method.currentIndex()]
+            self._method_vis()
+            self.calculate()
+
+        def _method_vis(self):
+            skf = self.model["method"] == B.METHOD_SKF
+            self.w_iso.setVisible(not skf)
+            self.w_skf.setVisible(skf)
+            self.lb_method.setText(B.METHOD_NOTE[self.model["method"]])
+
+        def _list_changed(self, *a):
+            if self._loading:
+                return
+            it = self.list.currentItem()
+            if it is None:
+                return
+            i = self.list.indexOfTopLevelItem(it)
+            if not (0 <= i < len(self.rows)):
+                return
+            self.model["desig"] = self.rows[i]["desig"]
+            self.model["C"] = None
+            self.model["C0"] = None
+            self.calculate()
+
+        def _measure(self):
+            """Read a shaft diameter from a selected cylindrical face, and
+            put the bearing on it."""
+            try:
+                import FreeCADGui
+                sel = FreeCADGui.Selection.getSelectionEx()
+            except Exception:
+                sel = []
+            found = None
+            for s in (sel or []):
+                for sub in (getattr(s, "SubObjects", None) or []):
+                    surf = getattr(getattr(sub, "Surface", None),
+                                   "Radius", None)
+                    if surf:
+                        cen = getattr(getattr(sub, "Surface", None),
+                                      "Center", None)
+                        found = (float(surf) * 2.0, cen)
+                        break
+                if found:
+                    break
+            if not found:
+                self.note("Select a cylindrical face in the 3D view first - "
+                          "usually the shaft seat. That is what sets the "
+                          "shaft diameter filter and where the bearing "
+                          "goes.")
+                return
+            dia, cen = found
+            lo, hi = self.filters["f_d"]
+            self._loading = True
+            lo.setValue(dia); hi.setValue(dia)
+            if cen is not None:
+                for i, sp in enumerate(self.sp_pos):
+                    try:
+                        sp.setValue([cen.x, cen.y, cen.z][i])
+                    except Exception:
+                        pass
+            self._loading = False
+            self.lb_filter.setText(
+                "Measured %.3f mm from the selected face." % dia)
+            self._filter_changed()
+            self._place_changed()
+
+        # ---- dialog openers ----------------------------------------
+        # Each keeps the dialog on self rather than in a local. These all
+        # exec_(), which blocks, so nothing can be collected mid-show; but
+        # a dialog reachable after it closes is a dialog whose controls can
+        # be driven by a test, and an untestable dialog is where a button
+        # that does nothing goes unnoticed.
+        def _open(self, dlg):
+            self.dlg = dlg
+            dlg.exec_()
+            return dlg
+
+        def _type_dlg(self):
+            return self._open(_BTypeDlg(self))
+
+        def _loads_dlg(self):
+            return self._open(_BLoads(self))
+
+        def _life_dlg(self):
+            return self._open(_BLifeDlg(self))
+
+        def _rel_dlg(self):
+            return self._open(_BRelDlg(self))
+
+        def _fd_dlg(self, which):
+            return self._open(_BFactorDlg(self, which))
+
+        def _ft_dlg(self):
+            return self._open(_BFtDlg(self))
+
+        def _fits_dlg(self):
+            return self._open(_BFitsDlg(self, self.res))
+
+        def _lub_dlg(self):
+            return self._open(_BLubDlg(self, self.res))
+
+        # ---- things the dialogs call back into ---------------------
+        def set_life(self, hours, label=None):
+            self._loading = True
+            self.sp_Lreq.setValue(float(hours))
+            self._loading = False
+            self.model["L_req"] = float(hours)
+            if label:
+                self.model["L_req_label"] = label
+            self.calculate()
+
+        def set_reliability(self, R):
+            self._loading = True
+            self.sp_R.setValue(float(R))
+            self._loading = False
+            self.model["R_req"] = float(R)
+            self.calculate()
+
+        def set_fd(self, which, value, label):
+            self.model[which] = value
+            self.model[which + "_label"] = label
+            lab = self.fd_lab.get(which)
+            if lab is not None:
+                if value:
+                    lab.setText("%.2f  %s" % (value, label or ""))
+                else:
+                    lab.setText("1.00  (not applied)")
+            self.calculate()
+
+        def after_loads(self):
+            self._loading = True
+            self.ck_spec.setChecked(bool(self.model.get("use_spectrum")))
+            self._loading = False
+            self.calculate()
+
+        def after_lub(self):
+            self.calculate()
+
+        def note(self, text):
+            self.msgs = [text]
+            self._show_messages()
+            if not self.messages.isVisible():
+                self._toggle_messages()
+
+        def _repaint(self):
+            for c in self.canvases:
+                try:
+                    c.update()
+                except Exception:
+                    pass
+
+        # ---- the list ----------------------------------------------
+        def refresh_list(self):
+            m = self.model
+            self.rows = B.filter_catalogue(m["fam"], m["f_d"], m["f_D"],
+                                           m["f_B"])
+            keep = m.get("desig")
+            self._loading = True
+            try:
+                self.list.clear()
+            except Exception:
+                pass
+            for b in self.rows:
+                QW.QTreeWidgetItem(self.list, [
+                    b["desig"], "%.4g" % b["d"], "%.4g" % b["D"],
+                    "%.4g" % b["B"],
+                    ("%.4g" % b["C"]) if b["C"] else "-",
+                    ("%.4g" % b["C0"]) if b["C0"] else "-", ""])
+            self.lb_filter.setText(
+                "%d of the %d bearings in this family match the filters."
+                % (len(self.rows), len(B.catalogue(m["fam"]))))
+            # the guard stays up THROUGH the selection: setCurrentItem
+            # fires currentItemChanged, and letting that reach calculate()
+            # re-enters _design_pass, which sets the selection again
+            if self.rows:
+                names = [b["desig"] for b in self.rows]
+                i = names.index(keep) if keep in names else 0
+                m["desig"] = names[i]
+                try:
+                    self.list.setCurrentItem(self.list.topLevelItem(i))
+                except Exception:
+                    pass
+            else:
+                m["desig"] = None
+            self._loading = False
+
+        # ================= calculate =================================
+        def calculate(self):
+            if self._loading:
+                return
+            m = self.model
+            self.msgs = []
+            self.res = None
+            self.lb_fd.setText("%.3f" % self.fd_total())
+
+            if m["calc"] == B.CALC_DESIGN:
+                self._design_pass()
+            b = self.current()
+            if b is None:
+                self.msgs.append(
+                    "No bearing matches the filters, so there is nothing to "
+                    "check. Widen the ranges, or leave a dimension at zero "
+                    "to drop that filter altogether.")
+                self._show_results(None)
+                self._show_messages()
+                self._repaint()
+                return
+
+            mm = self._resolved()
+            self._loading = True
+            self.sp_C.setValue(float(mm.get("C") or b["C"] or 0.0))
+            self.sp_C0.setValue(float(mm.get("C0") or b["C0"] or 0.0))
+            _grey(self.sp_C, bool(b["C"]))
+            _grey(self.sp_C0, bool(b["C0"]))
+            self._loading = False
+
+            try:
+                r, msgs = B.check(b, mm)
+            except Exception as e:
+                self.msgs.append("The check could not be run: %s" % e)
+                self._show_results(None)
+                self._show_messages()
+                self._repaint()
+                return
+            self.res = r
+            self.msgs.extend(msgs)
+            self.lb_sel.setText(
+                "%s  -  %s,  d %.4g / D %.4g / width %.4g mm"
+                % (b["desig"], B.FAMILIES[b["fam"]]["name"], b["d"], b["D"],
+                   b["B"]))
+            if r.get("kappa"):
+                self.lb_lub.setText(
+                    "%s, %s at %.0f C: nu %.2f against the %.2f mm2/s "
+                    "needed, so kappa = %.2f."
+                    % (m.get("lub", B.GREASE), m.get("vg", "-"),
+                       r["T"], r.get("nu") or 0.0, r.get("nu1") or 0.0,
+                       r["kappa"]))
+            if r.get("ft") is not None:
+                self.lb_ft.setText("ft = %.3f at %.0f C from %s"
+                                   % (r["ft"], r["T"], r.get("ft_table")))
+            self._show_results(r)
+            self._show_messages()
+            self._repaint()
+
+        def _design_pass(self):
+            """Bearing Design mode: rank the list by adjusted life and take
+            the smallest bearing that still reaches the required life."""
+            m = self.model
+            ranked, rows = B.select(self._resolved(), self.rows)
+            lives = {}
+            for b, L, r in rows:
+                lives[b["desig"]] = L
+            order = [x[0] for x in ranked]
+            self.rows = order + [b for b, L, r in rows
+                                 if b not in order]
+            self._loading = True
+            try:
+                self.list.clear()
+            except Exception:
+                pass
+            for b in self.rows:
+                L = lives.get(b["desig"])
+                QW.QTreeWidgetItem(self.list, [
+                    b["desig"], "%.4g" % b["d"], "%.4g" % b["D"],
+                    "%.4g" % b["B"],
+                    ("%.4g" % b["C"]) if b["C"] else "-",
+                    ("%.4g" % b["C0"]) if b["C0"] else "-",
+                    ("%.0f" % L) if L is not None else "-"])
+            good = [b for b in self.rows
+                    if lives.get(b["desig"]) is not None
+                    and lives[b["desig"]] >= m["L_req"]]
+            if good:
+                m["desig"] = good[0]["desig"]
+                try:
+                    self.list.setCurrentItem(
+                        self.list.topLevelItem(self.rows.index(good[0])))
+                except Exception:
+                    pass
+                self.msgs.append(
+                    "Bearing Design: of the %d bearings matching the "
+                    "filters, %d reach %.0f h. The smallest of those is "
+                    "%s at %.0f h, and it is the one selected - a longer "
+                    "life is further down the list."
+                    % (len(self.rows), len(good), m["L_req"],
+                       good[0]["desig"], lives[good[0]["desig"]]))
+            else:
+                withlife = [b for b in self.rows
+                            if lives.get(b["desig"]) is not None]
+                if withlife:
+                    best = max(withlife, key=lambda b: lives[b["desig"]])
+                    m["desig"] = best["desig"]
+                    self.msgs.append(
+                        "Bearing Design: NOTHING matching the filters "
+                        "reaches %.0f h. The best is %s at %.0f h. Widen "
+                        "the filters, lower the load, or accept a shorter "
+                        "life - this is the message to take seriously, not "
+                        "to work around."
+                        % (m["L_req"], best["desig"],
+                           lives[best["desig"]]))
+                    try:
+                        self.list.setCurrentItem(
+                            self.list.topLevelItem(self.rows.index(best)))
+                    except Exception:
+                        pass
+            self._loading = False
+
+        def _show_results(self, r):
+            try:
+                self.res_tree.clear()
+            except Exception:
+                pass
+            if r is None:
+                self.res_verdict.setText("")
+                return
+            for lab, txt, unit in B.result_values(r):
+                QW.QTreeWidgetItem(self.res_tree, [lab, txt, unit])
+            # A check that stopped for want of a capacity returns the
+            # little it could work out and no verdict at all. Reading
+            # life_ok out of it regardless is how a missing C turns into
+            # a traceback instead of the sentence that explains it.
+            if "life_ok" not in r:
+                self.res_verdict.setText(
+                    "No verdict: this bearing's capacity is not known "
+                    "here, so there is no life and no static safety to "
+                    "judge. The Summary of Messages says what to enter.")
+                return
+            parts = []
+            parts.append("Life %s: %.0f h against %.0f h required."
+                         % ("OK" if r["life_ok"] else "SHORT",
+                            r["Lnah"], r["L_req"]))
+            parts.append("Static %s: C0/P0 = %.2f against %.2f required."
+                         % ("OK" if r["static_ok"] else "LOW",
+                            r["s0"], r["s0_req"]))
+            if not r["min_load_ok"]:
+                parts.append("Below the minimum load.")
+            if not r["speed_ok"]:
+                parts.append("Above the limiting speed.")
+            self.res_verdict.setText("  ".join(parts))
+
+        def _show_messages(self):
+            if not self.msgs:
+                self.msg_box.setPlainText(
+                    "Nothing to report: the bearing passes every check "
+                    "this generator makes.")
+                return
+            self.msg_box.setPlainText(
+                "\n\n".join("- " + m for m in self.msgs))
+
+        # ================= OK / Cancel ==============================
+        def _ok(self):
+            doc = FreeCAD.ActiveDocument
+            b = self.current()
+            if b is None:
+                self.note("There is no bearing selected, so there is "
+                          "nothing to build.")
+                return
+            if self.res is None:
+                self.calculate()
+            g = B.build_geometry(b)
+            made, notes = _bearing_build(doc, self._resolved(), b, g,
+                                         self.res)
+            self.made = made
+            if doc is not None:
+                try:
+                    doc.recompute()
+                except Exception:
+                    pass
+            if notes:
+                self.msgs.extend(notes)
+                self._show_messages()
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+        def _cancel(self):
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+    class _BTask(object):
+        """Docked Task-panel host, beside the 3D view where it belongs."""
+
+        def __init__(self):
+            self.ui = _BUi(self._done)
+            self.form = self.ui.root
+
+        def _done(self):
+            _close_task_dialog()
+
+        def getStandardButtons(self):
+            return 0                  # the panel carries its own buttons
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def accept(self):
+            _close_task_dialog(); return True
+
+        def reject(self):
+            _close_task_dialog(); return True
+
+    class _BDialog(QW.QDialog):
+        """Floating fallback for when the Task panel is unavailable."""
+
+        def __init__(self):
+            super(_BDialog, self).__init__(_mw())
+            self.setWindowTitle("Bearing Component Generator")
+            self.ui = _BUi(self.close)
+            v = QW.QVBoxLayout(self)
+            v.addWidget(self.ui.root)
+            try:
+                self.resize(1100, 860)
+            except Exception:
+                pass
+
+    return _BUi, _BTask, _BDialog
+
+
 class BearingLife:
-    _TYPES = {"Deep groove ball": 3.0, "Angular contact ball": 3.0,
-              "Self-aligning ball": 3.0, "Cylindrical roller": 10.0 / 3.0,
-              "Tapered roller": 10.0 / 3.0, "Spherical roller": 10.0 / 3.0,
-              "Needle roller": 10.0 / 3.0}
+    """The Bearing Component Generator: select a bearing by family and by
+    filters on its boundary dimensions, check it against the loads and the
+    required life by either the ISO 281-1990 or the SKF route, or run it the
+    other way and let the generator pick the smallest bearing that lasts."""
 
     def GetResources(self):
-        return {"Pixmap": _icon("bearing"), "MenuText": "Bearing Life (ISO 281)",
-                "ToolTip": "Basic and adjusted rating life of a rolling "
-                           "bearing from its catalogue capacity and the "
-                           "loads on it.", "Accel": "M, B"}
+        return {"Pixmap": _icon("bearing"), "MenuText": "Bearing",
+                "ToolTip": "Bearing Component Generator - pick a rolling "
+                           "bearing by family and boundary dimensions, "
+                           "check its rating life, static safety, minimum "
+                           "load and limiting speed, or have the generator "
+                           "size it for the life you need.",
+                "Accel": "M, B"}
 
     def IsActive(self):
         return True
 
     def Activated(self):
-        doc = FreeCAD.ActiveDocument
-        vals = form_dialog("Bearing Life (ISO 281)", [
-            {"key": "_i", "kind": "info", "default":
-             "L10 = (C/P)^p, with p = 3 for a ball bearing and 10/3 for a "
-             "roller - the exponents come from the contact itself, point "
-             "against line.\n\nC, C0 and the X/Y load factors are CATALOGUE "
-             "values for the bearing you have chosen; take them from the "
-             "maker's table. Everything else here is computed. The "
-             "reliability factor a1 is derived from the Weibull slope of "
-             "1.5 rather than looked up, and reproduces the published table "
-             "to better than 1 %."},
-            {"key": "typ", "label": "Bearing type", "kind": "combo",
-             "options": list(self._TYPES.keys()), "default": "Deep groove ball"},
-            {"key": "C", "label": "Dynamic capacity C (kN) - from catalogue",
-             "kind": "float", "default": 19.5},
-            {"key": "C0", "label": "Static capacity C0 (kN) - from catalogue",
-             "kind": "float", "default": 11.2},
-            {"key": "Fr", "label": "Radial load Fr (kN)", "kind": "float",
-             "default": 3.0},
-            {"key": "Fa", "label": "Axial load Fa (kN)", "kind": "float",
-             "default": 0.0},
-            {"key": "X", "label": "X factor - from catalogue", "kind": "float",
-             "default": 1.0, "decimals": 3},
-            {"key": "Y", "label": "Y factor - from catalogue", "kind": "float",
-             "default": 0.0, "decimals": 3},
-            {"key": "n", "label": "Speed (rev/min)", "kind": "float",
-             "default": 1450.0},
-            {"key": "R", "label": "Required reliability", "kind": "combo",
-             "options": ["90 % (the basic L10)", "95 %", "96 %", "97 %",
-                         "98 %", "99 %"], "default": "90 % (the basic L10)"},
-        ])
-        if not vals:
+        if brgmod is None:
+            err("The bearing module could not be loaded, so the generator "
+                "cannot open."); return
+        try:
+            _BUi, _BTask, _BDialog = _bearing_classes()
+        except Exception as e:
+            err("The bearing panel could not be built:\n\n%s" % e); return
+        if _cfd_dock(lambda: _BTask()):
             return
-        p = self._TYPES.get(vals["typ"], 3.0)
-        Cc = max(1e-9, vals["C"]) * 1e3; C0 = max(1e-9, vals["C0"]) * 1e3
-        Fr = vals["Fr"] * 1e3; Fa = vals["Fa"] * 1e3
-        P = _bearing_P(Fr, Fa, vals["X"], vals["Y"])
-        if P <= 0.0:
-            info("With no load there is no fatigue life to compute - but a "
-                 "bearing still needs a minimum load to keep its rolling "
-                 "elements rolling instead of skidding."); return
-        L10 = _bearing_life(Cc, P, p)
-        L10h = _bearing_hours(L10, vals["n"])
-        Rtxt = str(vals["R"]).split(" ")[0]
-        Rv = float(Rtxt) / 100.0
-        a1 = 1.0 if Rv >= 0.9 else (_bearing_a1(Rv) or 1.0)
-        Lnh = L10h * a1
-        P0 = max(abs(Fr), 0.6 * abs(Fr) + 0.5 * abs(Fa))     # ISO 76 ball
-        S0 = C0 / P0 if P0 > 0 else float("inf")
-        msgs = []
-        if P > 0.5 * Cc:
-            msgs.append("P is over half of C: the bearing is working very "
-                        "hard and the life equation is outside the range it "
-                        "was fitted over.")
-        if S0 < 1.0:
-            msgs.append("Static safety C0/P0 = %.2f is below 1: the races "
-                        "will take a permanent indentation before fatigue "
-                        "ever matters." % S0)
-        if vals["Fa"] > 0 and vals["Y"] == 0.0:
-            msgs.append("There is an axial load but Y = 0, so it is being "
-                        "ignored. Take X and Y from the catalogue for this "
-                        "bearing at Fa/C0 = %.3f." % (Fa / C0))
-        if doc is not None:
-            _sheet_out(doc, "BearingLife",
-                       "BEARING LIFE (ISO 281) - %s, C = %.1f kN, "
-                       "C0 = %.1f kN" % (vals["typ"], vals["C"], vals["C0"]),
-                       ["Quantity", "Value", "Unit"],
-                       [("Life exponent p", p, "-"),
-                        ("Equivalent load P", P / 1e3, "kN"),
-                        ("C/P", Cc / P, "-"),
-                        ("L10", L10, "million rev"),
-                        ("L10h at %.0f rpm" % vals["n"], L10h, "h"),
-                        ("Reliability", Rv * 100.0, "%"),
-                        ("a1", a1, "-"),
-                        ("Adjusted life", Lnh, "h"),
-                        ("Static equivalent P0", P0 / 1e3, "kN"),
-                        ("Static safety C0/P0", S0, "-")])
-            doc.recompute()
-        info("Bearing life (ISO 281) - %s\n\n"
-             "Equivalent load P = %.2f kN, C/P = %.2f, exponent p = %.3f\n"
-             "L10 = %.1f million revolutions = %.0f hours at %.0f rpm\n"
-             "At %s %% reliability, a1 = %.3f -> %.0f hours\n"
-             "Static safety C0/P0 = %.2f\n\n"
-             "C, C0, X and Y came from your catalogue entry; everything "
-             "above was computed from them. a1 is derived from the Weibull "
-             "slope of 1.5, not looked up.%s"
-             % (vals["typ"], P / 1e3, Cc / P, p, L10, L10h, vals["n"],
-                Rtxt, a1, Lnh, S0,
-                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+        _BDialog().show()
 
 
 class KeyDIN6885:

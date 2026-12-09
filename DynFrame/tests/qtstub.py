@@ -15,6 +15,7 @@ It must be imported BEFORE dynframe_commands, and only from a test that
 wants it: a stand-in this permissive changes which branch other code takes,
 which is why each panel test runs in its own process.
 """
+import math
 import sys, os, types
 
 DF = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,7 +36,11 @@ class W(object):
         object.__setattr__(s, "_d", {})
         s.args = a
         s.children = []
-        s.rows = []
+        # Named form_rows, not rows: this records QFormLayout rows, real
+        # Qt widgets carry no such attribute, and a bare `rows` shadows any
+        # panel method or attribute of that name - a collision that exists
+        # only under test, which is the worst kind there is.
+        s.form_rows = []
         s._checked = False
         s._enabled = True
         s._text = str(a[0]) if a and isinstance(a[0], str) else ""
@@ -46,6 +51,13 @@ class W(object):
         # is hidden" could never fail - which is how a test ends up written
         # to pass rather than to check.
         s._vis = True
+        # setReadOnly/isReadOnly exist on spin boxes, line edits and text
+        # edits, and a panel uses them to say "this came from the
+        # catalogue, do not type over it". Left to __getattr__,
+        # isReadOnly() came back as an invented truthy object, so a test
+        # asserting a field IS read-only passed whatever the panel did -
+        # and one asserting a field is NOT read-only could never pass.
+        s._ro = False
         # Real geometry, because a paintEvent asks for it: left to
         # __getattr__, width() comes back as an invented widget and the
         # first max(60, self.width()) raises a TypeError the preview
@@ -64,6 +76,9 @@ class W(object):
             raise AttributeError(k)
         return W()
 
+    def setReadOnly(s, b): s._ro = bool(b)
+    def isReadOnly(s): return s._ro
+
     def __call__(s, *a, **k): return W()
     # layout
     def addWidget(s, w, *a):
@@ -74,13 +89,22 @@ class W(object):
                 r._sibs = group
     def addLayout(s, w, *a): s.children.append(w)
     def addRow(s, *a):
-        s.rows.append(a)
+        s.form_rows.append(a)
         for x in a:
             s.children.append(x)
     def setLayout(s, l): s.children.append(l)
     # text / state
     def setText(s, t): s._text = str(t)
     def text(s): return s._text
+    # A QTextEdit carries its body through setPlainText/toPlainText, not
+    # setText/text. Left to __getattr__, setPlainText threw the text away
+    # and toPlainText invented an object, so a test asserting what the
+    # Summary of Messages SAYS could neither pass honestly nor fail.
+    def setPlainText(s, t): s._text = str(t)
+    def toPlainText(s): return s._text
+    def setHtml(s, t): s._text = str(t)
+    def append(s, t): s._text = (s._text + "\n" + str(t)) if s._text \
+        else str(t)
     def setToolTip(s, t): s._tip = str(t)
     def toolTip(s): return s._tip
     # geometry
@@ -151,6 +175,12 @@ class Combo(W):
             s.addItem(str(x))
     def clear(s): s.items = []; s.idx = -1
     def count(s): return len(s.items)
+    def currentIndex(s):
+        # A core QComboBox method that was simply absent, so every
+        # currentIndex() in a panel came back as an invented object and
+        # any list[combo.currentIndex()] blew up at the stub's expense
+        # rather than the panel's. Panels are entitled to use it.
+        return s.idx
     def currentText(s):
         return s.items[s.idx][0] if 0 <= s.idx < len(s.items) else ""
     def currentData(s):
@@ -258,7 +288,116 @@ sys.modules["PySide.QtGui"] = QtGui
 sys.modules["PySide.QtWidgets"] = QtW
 sys.modules["PySide.QtCore"] = QtCore
 
+# ---------------------------------------------------------------- Part
+# The old stand-in answered every Part call with a generic widget, which
+# let a build run but made it unfalsifiable: a test could assert the
+# builder "worked" having asked for no solids at all. These primitives
+# record what they were asked for and carry a nominal volume, so a test
+# can check the builder requested the RIGHT solids at the right radii.
+class Shape(W):
+    """A recorded Part primitive or boolean."""
+
+    def __init__(s, kind, args=(), kids=()):
+        W.__init__(s)
+        s.kind = kind
+        s.cargs = tuple(args)
+        s.kids = tuple(kids)
+        s.moves = []
+
+    # --- nominal volume, so a test can sanity-check a built assembly.
+    # Exact for a primitive; for a boolean it is only a BOUND, because
+    # nothing here intersects solids: a tube cut with a deliberately
+    # over-long bore (which is how you actually write it, so the cut is
+    # clean) has the overshoot counted as removed even though it was
+    # never there. So assert on primitives and their radii, which are
+    # exact, and treat a boolean's volume as indicative only.
+    @property
+    def Volume(s):
+        a = [x for x in s.cargs if isinstance(x, (int, float))]
+        k = s.kind
+        try:
+            if k == "makeCylinder":
+                return math.pi * a[0] ** 2 * a[1]
+            if k == "makeSphere":
+                return 4.0 / 3.0 * math.pi * a[0] ** 3
+            if k == "makeTorus":
+                return 2.0 * math.pi ** 2 * a[0] * a[1] ** 2
+            if k == "makeCone":
+                return (math.pi * a[2] / 3.0
+                        * (a[0] ** 2 + a[0] * a[1] + a[1] ** 2))
+            if k == "makeBox":
+                return a[0] * a[1] * a[2]
+            if k == "cut":
+                return max(0.0, _vol(s.kids[0]) - _vol(s.kids[1]))
+            if k in ("fuse", "multiFuse", "makeCompound"):
+                return sum(_vol(x) for x in s.kids)
+            if k == "common":
+                return min([_vol(x) for x in s.kids] or [0.0])
+        except (IndexError, TypeError):
+            pass
+        return 0.0
+
+    def _bool(s, name):
+        def f(*a):
+            flat = []
+            for x in a:
+                flat.extend(x if isinstance(x, (list, tuple)) else [x])
+            return Shape(name, (), (s,) + tuple(flat))
+        return f
+
+    def __getattr__(s, k):
+        if k.startswith("__"):
+            raise AttributeError(k)
+        if k in ("cut", "fuse", "common", "multiFuse", "removeSplitter",
+                 "copy", "extrude", "revolve"):
+            return s._bool(k)
+        if k in ("translate", "rotate"):
+            def mv(*a):
+                s.moves.append((k, a))
+                return s
+            return mv
+        return W()
+
+    def walk(s):
+        """This shape and everything it was built from."""
+        out = [s]
+        for k in s.kids:
+            out.extend(k.walk() if isinstance(k, Shape) else [k])
+        return out
+
+    def primitives(s, kind=None):
+        return [x for x in s.walk()
+                if isinstance(x, Shape) and x.kind.startswith("make")
+                and (kind is None or x.kind == kind)]
+
+
+def _vol(x):
+    try:
+        return float(x.Volume)
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
+PART_LOG = []
+
+
+def _part_maker(name):
+    def f(*a, **k):
+        sh = Shape(name, a)
+        PART_LOG.append(sh)
+        return sh
+    return f
+
+
 Part = types.ModuleType("Part")
+for _n in ("makeCylinder", "makeSphere", "makeTorus", "makeCone",
+           "makeBox", "makePolygon", "makeLine", "makeCircle",
+           "makeLoft", "makeShell", "makeSolid", "makeCompound",
+           "makeFace", "makeRevolution", "makeHelix", "makeTube",
+           "makePlane", "makeRuledSurface", "makeSweepSurface"):
+    setattr(Part, _n, _part_maker(_n))
+Part.Shape = Shape
+Part.PART_LOG = PART_LOG
 Part.__getattr__ = lambda k: W
 sys.modules["Part"] = Part
 
@@ -417,6 +556,24 @@ class Tree(W):
         s.currentItemChanged.emit(it, None)
     def indexOfTopLevelItem(s, it):
         return s.tops.index(it) if it in s.tops else -1
+    # Without these four, a dialog that edits its own rows - add, delete,
+    # move up, move down - falls through to __getattr__ and quietly does
+    # nothing, so a test of its Delete button passes having deleted no
+    # row. They are the whole point of such a dialog, so they are real.
+    def takeTopLevelItem(s, i):
+        if not (0 <= i < len(s.tops)):
+            return None
+        it = s.tops.pop(i)
+        if s.cur is it:
+            s.cur = s.tops[min(i, len(s.tops) - 1)] if s.tops else None
+        return it
+    def insertTopLevelItem(s, i, it):
+        s.tops.insert(max(0, min(int(i), len(s.tops))), it)
+    def addTopLevelItems(s, lst):
+        for x in lst:
+            s.tops.append(x)
+    def selectedItems(s):
+        return [s.cur] if s.cur is not None else []
 
 
 class ListW(W):

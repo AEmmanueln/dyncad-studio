@@ -68,7 +68,7 @@ def _texts():
 
 def _labels(w, out=None):
     out = [] if out is None else out
-    for row in getattr(w, "rows", []):
+    for row in getattr(w, "form_rows", []):
         if row and isinstance(row[0], str):
             out.append(row[0])        # keep the blank slots: they say where
             #                           the bare check boxes sit

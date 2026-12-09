@@ -7491,4 +7491,295 @@ print("  a pair whose path of contact comes out negative is called "
 print("spur gear generator OK")
 
 
+print("\n== Bearing generator (catalogue, loads, rating life) ==")
+import dynframe_bearing as _BB
+import math as _bmath
+
+_b6208 = _BB.find("6208")
+
+# ---- the e column of ISO 281 is not data: it is continuity -----------
+# Below e, P = X1 Fr + Y1 Fa; above it, P = X2 Fr + Y2 Fa. P must not
+# jump, so at Fa/Fr = e the two branches agree and e = (X1-X2)/(Y2-Y1).
+# That single statement reproduces the standard's published e column for
+# the deep groove table, AND the standard's own stated relation
+# e = 1.5 tan(alpha) for a tapered roller bearing. Two unrelated
+# constructions agreeing is the only reason to believe either.
+_w = 0.0
+for _r, _Y, _ep in zip(_BB._DGBB_FaC0, _BB._DGBB_Y, _BB._DGBB_E_PUBLISHED):
+    _w = max(_w, abs(_BB.transition_e(1.0, 0.0, 0.56, _Y) - _ep))
+assert _w < 0.006, _w
+print("  the deep groove e column is (1-0.56)/Y at all six rows: worst "
+      "difference %.4f, which is two-decimal rounding and nothing else"
+      % _w)
+_w = 0.0
+for _a in (8.0, 10.0, 12.5, 14.0, 20.0, 28.8, 35.0, 45.0):
+    _f = _BB.load_factors({"fam": "TRB", "extra": {"alpha": _a}, "C": 1.0,
+                           "C0": 1.0, "desig": "x"})
+    _w = max(_w, abs(_f["e"] - 1.5 * _bmath.tan(_bmath.radians(_a))))
+    assert abs(_f["Y2"] - 0.4 / _bmath.tan(_bmath.radians(_a))) < 1e-12
+assert _w < 1e-12, _w
+print("  and for a tapered roller bearing it gives the standard's own "
+      "e = 1.5 tan(alpha) to %.1e over 8 to 45 degrees, with "
+      "Y = 0.4 cot(alpha) exactly" % _w)
+
+# ---- P really is continuous, in every family but one -----------------
+# The transition has to be found SELF-CONSISTENTLY for a deep groove
+# bearing, because its e depends on Fa through Y(Fa/C0): probing at
+# e(Fa = 0) lands in the lower branch on both sides and the check passes
+# having tested nothing. The 6208's real transition is at Fa = 1383 N,
+# not the 1100 N that e(0) suggests.
+_w = 0.0
+_n = 0
+for _d in ("6208", "7208 B", "1208", "2208", "22208", "30208", "32208",
+           "6020", "22311", "6305", "7310 B", "22312"):
+    _e = _BB.find(_d)
+    _C0 = (_e["C0"] or 1.0) * 1e3
+    _Fa = _BB.transition_point(_e, 5000.0, _C0)
+    if _Fa is None:
+        continue
+    _lo, _ = _BB.equiv_dynamic(_e, 5000.0, _Fa * (1 - 1e-9), 1.0, _C0)
+    _hi, _ = _BB.equiv_dynamic(_e, 5000.0, _Fa * (1 + 1e-9), 1.0, _C0)
+    _w = max(_w, abs(_lo - _hi) / max(_lo, _hi))
+    _n += 1
+assert _w < 1e-9, _w
+print("  P across the self-consistent transition in %d bearings of six "
+      "families: worst relative step %.1e" % (_n, _w))
+
+# ...and the one family where it is NOT continuous, which is the one
+# family whose e the source STATES rather than leaves to follow. For NJ
+# and NUP the rule is P = Fr up to Fa/Fr = 0.12 and 0.92 Fr + 0.2 Fa
+# above it. Continuity would have put the threshold at (1-0.92)/0.2 =
+# 0.40; at 0.12 the upper branch gives 0.944 Fr, so P steps DOWN 5.6 %.
+# That is in the source, and it means the rule is deliberately
+# conservative below the threshold rather than smooth across it.
+_e = _BB.find("NJ 208")
+_f = _BB.load_factors(_e, 0.0)
+assert _f["e"] == 0.12 and _f.get("discontinuous") is True
+assert abs(_BB.transition_e(1.0, 0.0, 0.92, 0.2) - 0.40) < 1e-12
+_lo, _ = _BB.equiv_dynamic(_e, 5000.0, 5000.0 * 0.12 * (1 - 1e-9))
+_hi, _ = _BB.equiv_dynamic(_e, 5000.0, 5000.0 * 0.12 * (1 + 1e-9))
+assert abs(_lo - 5000.0) < 1e-6 and abs(_hi - 4720.0) < 1e-6
+assert abs(abs(_lo - _hi) / _lo - 0.056) < 1e-9
+print("  the NJ and NUP rule is the exception and is checked as such: its "
+      "stated threshold of 0.12 is not a continuity point (that would be "
+      "0.40), so P steps down exactly 5.600 % there - a property of the "
+      "published rule, asserted rather than discovered twice")
+
+# ---- the duty-cycle mean IS Palmgren-Miner --------------------------
+# Miner says damage sums to 1 at failure: sum over steps of (revolutions
+# done)/(revolutions to failure at that load) = 1. Solve that for the
+# total revolutions and compare against the p-th power mean route. They
+# are not approximately equal, they are the same number.
+_C = 30700.0
+for _p in (3.0, 10.0 / 3.0):
+    _Ps = [2000.0, 6000.0, 1200.0, 9000.0]
+    _ns = [1450.0, 600.0, 2900.0, 100.0]
+    _ts = [0.5, 0.2, 0.3, 0.02]
+    _Peq, _nm = _BB.spectrum_load(_Ps, _ns, _ts, _p)
+    _rev_eq = _BB.basic_life(_C, _Peq, _p) * 1e6
+    _num = sum(n * t for n, t in zip(_ns, _ts))
+    _den = sum(n * t * (P ** _p) for P, n, t in zip(_Ps, _ns, _ts))
+    _rev_miner = 1e6 * (_C ** _p) * _num / _den
+    assert abs(_rev_eq - _rev_miner) / _rev_miner < 1e-12, (_p, _rev_eq)
+    assert min(_Ps) < _Peq < max(_Ps)
+assert abs(_BB.spectrum_load([4000.0], [1000.0], [1.0], 3.0)[0]
+           - 4000.0) < 1e-9
+assert abs(_BB.spectrum_load([4000.0, 4000.0], [100.0, 9000.0],
+                             [0.9, 0.1], 3.0)[0] - 4000.0) < 1e-9
+print("  the p-th power mean equals Palmgren-Miner's own answer to 1e-12 "
+      "for both life exponents, and a one-step cycle reduces exactly to "
+      "the constant load")
+
+# ---- a1 from the Weibull slope, against the published column ---------
+_w = 0.0
+for _R, _pub in zip(_BB.RELIABILITIES, _BB.A1_PUBLISHED):
+    _w = max(_w, abs(_BB.a1(_R) - _pub) / _pub)
+assert _w < 0.01, _w
+print("  a1 derived from the Weibull slope of 1.5 matches the published "
+      "column at all six reliabilities, worst error %.2f %% - the table "
+      "IS that distribution" % (100.0 * _w))
+
+# ---- ASTM D341, exactly through its two anchors ----------------------
+_w = 0.0
+for _g in _BB.VG_ORDER:
+    _n40, _n100 = _BB.VG_GRADES[_g]
+    _w = max(_w, abs(_BB.viscosity_at(_n40, _n100, 40.0) - _n40),
+             abs(_BB.viscosity_at(_n40, _n100, 100.0) - _n100))
+    for _T in range(20, 140, 10):
+        assert _BB.viscosity_at(_n40, _n100, _T) > \
+            _BB.viscosity_at(_n40, _n100, _T + 10)
+assert _w < 1e-6, _w
+print("  the Walther equation reproduces all %d viscosity grades at both "
+      "their defining temperatures to %.1e mm2/s and falls monotonically "
+      "between and beyond them" % (len(_BB.VG_ORDER), _w))
+
+# ---- the fatigue load limit, from the contact mechanics --------------
+# C0 is defined at 4200 MPa for a ball and 4000 for a roller; Pu is the
+# load reaching about 1500. Hertz gives p ~ Q^(1/3) for a point contact
+# and Q^(1/2) for a line, so the ratios follow without a table.
+_rb = 19000.0 / _BB.fatigue_load_limit(19000.0, _BB.BALL)
+_rr = 50000.0 / _BB.fatigue_load_limit(50000.0, _BB.ROLLER)
+assert abs(_rb - 21.95) < 0.02 and abs(_rr - 7.11) < 0.02
+print("  Pu from the stress ratio gives C0/Pu = %.2f for a ball and %.2f "
+      "for a roller, against published figures of about 23.7 and 7.5 - "
+      "within 8 %%, which is as close as a derivation gets here"
+      % (_rb, _rr))
+
+# ---- the ISO 281 rating formula scales as its exponents say ----------
+_c1 = _BB.rating_dynamic(9, 12.0, 60.0, 0.0, 1)
+assert abs(_BB.rating_dynamic(18, 12.0, 60.0, 0.0, 1) / _c1
+           - 2.0 ** (2.0 / 3.0)) < 1e-9
+assert abs(_BB.rating_dynamic(9, 24.0, 120.0, 0.0, 1) / _c1
+           - 2.0 ** 1.8) < 1e-9
+_s1 = _BB.rating_static(9, 12.0, 0.0, 1)
+assert abs(_BB.rating_static(9, 24.0, 0.0, 1) / _s1 - 4.0) < 1e-9
+assert abs(_BB.rating_static(9, 12.0, 40.0, 1) / _s1
+           - _bmath.cos(_bmath.radians(40.0))) < 1e-9
+print("  C goes as Z^(2/3) and Dw^1.8, C0 as Dw^2 and cos(alpha), each to "
+      "1e-9 - the formulas are transcribed, not paraphrased")
+
+# ---- and what that formula canNOT do, stated out loud ---------------
+# Feed it the reconstructed internals and invert against the catalogue's
+# C0, and f0 comes out between 12 and 16, not the 21 usually quoted. One
+# of the two is wrong and this module does not know which, which is
+# precisely why the catalogue's capacities are catalogue values.
+_f0 = []
+for _d in ("6204", "6208", "6212", "6305", "6020"):
+    _e = _BB.find(_d)
+    _g2 = _BB.build_geometry(_e)
+    _f0.append(_e["C0"] * 1e3 / (_g2["Z"] * _g2["Dw"] ** 2))
+assert 11.0 < min(_f0) and max(_f0) < 17.0, _f0
+assert max(_f0) < 21.0
+print("  inverting ISO 76 against the catalogue with reconstructed "
+      "internals gives f0 = %.1f to %.1f, not the 21 usually quoted: the "
+      "reconstruction is good enough to DRAW a bearing and not to rate "
+      "one, and the module says so" % (min(_f0), max(_f0)))
+
+# ---- the reconstruction is good enough for the model ----------------
+for _d, _Zk, _Dwk in (("6204", 8, 7.94), ("6208", 9, 12.0),
+                      ("6305", 8, 11.1)):
+    _g2 = _BB.build_geometry(_BB.find(_d))
+    assert abs(_g2["Dw"] - _Dwk) / _Dwk < 0.03, (_d, _g2["Dw"])
+    assert abs(_g2["Z"] - _Zk) <= 1, (_d, _g2["Z"])
+for _e in _BB.catalogue():
+    _g2 = _BB.build_geometry(_e)
+    assert _g2["Dw"] > 0 and _g2["Z"] >= 3 and _g2["ring_t"] > 0, _e["desig"]
+    assert abs((0.5 * _e["D"] - _g2["ring_t"])
+               - (0.5 * _e["d"] + _g2["ring_t"]) - _g2["Dw"]) < 1e-9
+print("  Dw = 0.30 (D-d) and Z = round(pi dm / 1.6 Dw) hit the known "
+      "internals of a 6204, 6208 and 6305 within 2 %% and one element, and "
+      "all %d catalogue entries leave exactly one element diameter between "
+      "the two rings" % len(_BB.catalogue()))
+
+# ---- the catalogue checked against itself ---------------------------
+_bad = _BB.catalogue_audit()
+assert not _bad, _bad
+assert all(x["D"] > x["d"] and x["B"] > 0 for x in _BB.catalogue())
+print("  catalogue audit clean: %d bearings in %d families, every series "
+      "rising in both C and C0, with %d knowingly-noted exception(s). This "
+      "checks the table against ITSELF and against no maker - a transposed "
+      "digit fails, a wrong catalogue does not."
+      % (len(_BB.catalogue()), len(_BB.FAMILY_ORDER),
+         len(_BB.audit_exceptions())))
+
+# ---- the filter, and the design pass --------------------------------
+assert [x["desig"] for x in
+        _BB.filter_catalogue("DGBB", (40, 40), (80, 80), (18, 18))] \
+    == ["6208"]
+assert _BB.filter_catalogue("DGBB", (1000, 2000)) == []
+assert len(_BB.filter_catalogue("DGBB")) == len(_BB.catalogue("DGBB"))
+_m = _BB.new_model()
+_m.update({"fam": "DGBB", "calc": _BB.CALC_DESIGN, "Fr": 5.0, "Fa": 0.0,
+           "n": 1450.0, "L_req": 20000.0, "f_d": [40.0, 40.0]})
+_ranked, _rowsb = _BB.select(_m)
+_pass = [(x[0]["desig"], x[1]) for x in _ranked
+         if x[1] is not None and x[1] >= 20000.0]
+assert _pass, _ranked[:3]
+assert all(_pass[0][1] <= x[1] for x in _pass), _pass
+print("  bearing design: of the %d bearings with a 40 mm bore, %d reach "
+      "20000 h at 5 kN and the first ranked is %s at %.0f h - the "
+      "SHORTEST-lived that passes, which is the smallest bearing that does"
+      % (len(_rowsb), len(_pass), _pass[0][0], _pass[0][1]))
+
+# ---- the two life methods are two calculations ----------------------
+_m = _BB.new_model(); _m["a2"] = 1.0; _m["a3"] = 0.7
+_riso, _ = _BB.check(_b6208, _m)
+_m2 = dict(_m); _m2["method"] = _BB.METHOD_SKF
+_m2["a_skf"] = 0.7; _m2["T"] = 180.0
+_rskf, _ = _BB.check(_b6208, _m2)
+assert abs(_riso["a_total"] - _riso["a1"] * 1.0 * 0.7) < 1e-12
+assert abs(_rskf["a_total"] - _rskf["a1"] * 0.7 * _rskf["ft"]) < 1e-12
+assert "a2" in _riso and "a_skf" not in _riso
+assert "a_skf" in _rskf and "a2" not in _rskf
+assert abs(_riso["Lnah"] - _rskf["Lnah"]) > 1.0
+assert _BB.ft(20.0, "ZKL (1978)") == 1.0
+assert _BB.ft(100.0, "SKF (1994)") == 1.0
+assert _BB.ft(175.0, "ZKL (1978)") < _BB.ft(175.0, "SKF (1994)")
+print("  ISO 281-1990 gives %.0f h through a1 a2 a3 and SKF gives %.0f h "
+      "through a1 aSKF ft: two routes, different factors, different "
+      "answers, and neither is the other under another name"
+      % (_riso["Lnah"], _rskf["Lnah"]))
+
+# ---- the limiting-speed rule against published figures --------------
+_worst = 0.0
+for _d, _pub in (("6204", 19000), ("6208", 9500), ("6212", 6700),
+                 ("6220", 3800), ("NU 208", 9500), ("30208", 7500),
+                 ("51208", 3800), ("22208", 5300)):
+    _e = _BB.find(_d)
+    _m = _BB.new_model(); _m["desig"] = _d; _m["fam"] = _e["fam"]
+    _r, _ = _BB.check(_e, _m)
+    _worst = max(_worst, abs(_bmath.log(_r["n_lim"] / _pub)))
+assert _worst < _bmath.log(1.45), _bmath.exp(_worst)
+print("  the dm.n rule lands within a factor of %.2f of published limiting "
+      "speeds across eight bearings in five families - a usable rule of "
+      "thumb, and labelled as one" % _bmath.exp(_worst))
+
+# ---- and the nonsense is named, not formatted -----------------------
+_m = _BB.new_model(); _m["Fr"] = 3.0; _m["Fa"] = 2.0
+_r, _msg = _BB.check(_BB.find("NU 208"), _m)
+assert abs(_r["P"] - 3000.0) < 1e-9
+assert any("carries" in x and "none" in x for x in _msg)
+_m = _BB.new_model(); _m["Fr"] = 1.0; _m["Fa"] = 9.0
+_r, _msg = _BB.check(_BB.find("51208"), _m)
+assert abs(_r["P"] - 9000.0) < 1e-9
+assert any("own radial bearing" in x for x in _msg)
+# Fa has to be cleared as well: new_model() carries 0.5 kN of thrust, and
+# with it P is nowhere near the minimum load however small Fr gets.
+_m = _BB.new_model(); _m["Fr"] = 0.05; _m["Fa"] = 0.0
+_r, _msg = _BB.check(_b6208, _m)
+assert any("minimum" in x for x in _msg), _msg
+assert _r["P"] < _r["Fmin"], (_r["P"], _r["Fmin"])
+_m = _BB.new_model(); _m["Fr"] = 20.0
+_r, _msg = _BB.check(_b6208, _m)
+assert any("half of C" in x for x in _msg)
+_m = _BB.new_model(); _m["a2"] = 1.5; _m["a3"] = 0.6
+_r, _msg = _BB.check(_b6208, _m)
+assert any("forbids" in x for x in _msg)
+_m = _BB.new_model()
+_r, _msg = _BB.check(_BB.find("QJ 208"), _m)
+assert any("not known" in x for x in _msg) and "Lnah" not in _r
+# Both ends of the aSKF diagram. Neither can be reached from the panel,
+# whose spin box is clamped to the same two constants - these are the
+# engine refusing to trust a caller that is not the panel.
+for _v, _word in ((500.0, "meaningful"), (0.01, "bottoms out")):
+    _m = _BB.new_model(); _m["method"] = _BB.METHOD_SKF; _m["a_skf"] = _v
+    _r, _msg = _BB.check(_b6208, _m)
+    assert any(_word in x for x in _msg), (_v, _msg)
+_m = _BB.new_model(); _m["method"] = _BB.METHOD_SKF
+_m["a_skf"] = _BB.ASKF_MAX
+_r, _msg = _BB.check(_b6208, _m)
+assert not any("meaningful" in x or "bottoms out" in x for x in _msg), _msg
+_m = _BB.new_model(); _m["L_req"] = 10000.0; _m["Fa"] = 0.0
+_m["nu40"], _m["nu100"] = _BB.VG_GRADES["ISO VG 150"]
+_r, _msg = _BB.check(_b6208, _m)
+assert not _msg, _msg
+print("  an NU ignoring thrust, a thrust bearing given radial load, too "
+      "light a load, P over half of C, a2 above 1 with a3 below it, a "
+      "bearing with no catalogue C, and an aSKF off either end of the "
+      "diagram are each reported in words - and a clean case, and the "
+      "limit value itself, report nothing at all")
+
+print("bearing generator OK")
+
+
 print("\nALL RUNTIME CHECKS PASSED")

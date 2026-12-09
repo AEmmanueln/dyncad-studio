@@ -27,7 +27,7 @@ print("panel built")
 
 # ---- the fields the frame generator shows, in its own order ----
 def _labels(w, out):
-    for row in getattr(w, "rows", []):
+    for row in getattr(w, "form_rows", []):
         if row and isinstance(row[0], str) and row[0]:
             out.append(row[0])
     for c in getattr(w, "children", []):

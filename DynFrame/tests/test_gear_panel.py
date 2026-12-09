@@ -60,7 +60,7 @@ def _labels():
     """Every QFormLayout row label anywhere in the panel."""
     out = []
     for w in _ALL:
-        for row in getattr(w, "rows", []):
+        for row in getattr(w, "form_rows", []):
             if row and isinstance(row[0], str):
                 out.append(row[0])
     return out

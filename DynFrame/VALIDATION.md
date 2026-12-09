@@ -437,6 +437,80 @@ the length and the cost becomes near-linear:
     impossible in words — along with a tip circle inside its own base circle
     and a tip shortening of whole modules — rather than printed as a contact
     ratio of −8.8181. A sane internal pair raises nothing.
+- **Bearing generator** — the engine behind the component generator. The
+  question with a bearing calculation is never the arithmetic, it is where
+  the numbers came from, so each item below is either derived from a
+  second construction or labelled as the catalogue value it is:
+  - **The `e` column of ISO 281 is not data — it is continuity.** Below e,
+    P = X₁F_r + Y₁F_a; above it, P = X₂F_r + Y₂F_a; P may not jump, so
+    e = (X₁−X₂)/(Y₂−Y₁). That one statement reproduces the published deep
+    groove column at **all six rows to 0.005** — two-decimal rounding and
+    nothing else — *and* returns the standard's own stated
+    **e = 1.5 tan α** for a tapered roller bearing to **2.2e-16** over
+    8°–45°, with Y = 0.4 cot α exactly. Two unrelated constructions
+    agreeing is the only reason to believe either.
+  - **P across the transition, in 12 bearings of six families: worst
+    relative step 9.9e-10.** For a deep groove bearing e itself depends on
+    F_a through Y(F_a/C₀), so the transition is a **fixed point**
+    (F_a/F_r = e(F_a)), solved by iteration: the 6208's real transition is
+    1383 N, not the 1100 N that probing at e(F_a = 0) suggests. That matters
+    — probing there lands in the *same* branch on both sides and makes a
+    continuity check pass without testing anything.
+  - **The NJ/NUP rule is the exception, and is checked as one.** Its stated
+    threshold of 0.12 is *not* a continuity point (continuity would put it
+    at 0.40), so P steps **down exactly 5.600 %** there. That is a property
+    of the published rule, not of this code; it is asserted to the digit and
+    flagged `discontinuous` rather than quietly smoothed.
+  - **The duty-cycle p-th power mean *is* Palmgren–Miner.** Derived and
+    asserted equal to Miner's own summation to **1e-12** for both life
+    exponents, with a one-step cycle reducing exactly to the constant load.
+  - **a1 derived from the Weibull slope of 1.5** matches the published
+    0.62/0.53/0.44/0.33/0.21 column at all six reliabilities, worst error
+    **0.76 %**, and is exactly 1 at 90 %. The table *is* that distribution.
+  - **The Walther (ASTM D341) equation reproduces all 13 ISO VG grades at
+    both their defining temperatures to 8.0e-12 mm²/s**, and falls
+    monotonically between and beyond them — so κ is computed, not eyeballed.
+  - **C goes as Z^(2/3) and D_w^1.8, C₀ as D_w² and cos α, each to 1e-9** —
+    the ISO 281 / ISO 76 formulas are transcribed, not paraphrased. **P_u**
+    from the Hertz stress ratio gives C₀/P_u = 21.95 for a ball and 7.11 for
+    a roller against the published ≈23.7 and ≈7.5: within 8 %, and said to
+    be within 8 % rather than rounded into agreement.
+  - **Inverting ISO 76 against the catalogue gives f₀ = 11.8 to 15.8, not
+    the 21 usually quoted.** This is reported as a *disagreement*, because
+    that is what it is: the geometry reconstruction is good enough to draw a
+    bearing and not good enough to rate one, and the module says which of
+    the two it trusts (neither, for rating).
+  - **The reconstruction, stated as what it is**: D_w = 0.30(D−d) and
+    Z = round(π·d_m/1.6D_w) hit the known internals of a **6204, 6208 and
+    6305 within 2 % and one element**, and across all **432** catalogue
+    entries leave exactly one element diameter between the two rings — a
+    closure check every entry has to pass.
+  - **The catalogue audit checks the table against itself**: 432 bearings in
+    17 families, every dimension series rising in both C and C₀, with **one
+    knowingly-noted exception** (2205, whose C falls as its C₀ rises against
+    a 2204 — carried with its reason so a *new* transposed digit still
+    fails). This validates against no maker, and says so in those words.
+  - **Bearing Design runs the problem backwards and is checked that way**:
+    of the 6 bearings with a 40 mm bore, 1 reaches 20000 h at 5 kN, and the
+    one offered is the 6408 at 23768 h — the **shortest-lived that passes**,
+    which is the smallest bearing that does. Picking the longest-lived would
+    pass a weaker test and hand over a bearing twice the size.
+  - **The two methods are two calculations.** On one pair of loads
+    ANSI/AFBMA 9-1990 gives **8622 h** through a1·a2·a3 and SKF AG gives
+    **7243 h** through a1·a_SKF·f_t. Different factors, different answers,
+    and neither is the other under another name — which is why choosing the
+    method swaps the controls instead of relabelling them.
+  - **The d_m·n speed rule lands within a factor of 1.14 of published
+    limiting speeds** across eight bearings in five families. It was **2×
+    conservative** on the old d·n rule of thumb and was recalibrated against
+    real limiting speeds; it is still labelled a rule of thumb.
+  - **Each warning fires on its own and a clean case is silent**: an NU
+    asked to take thrust, a thrust bearing given radial load, too light a
+    load to roll, P over half of C, an a2 above 1 with an a3 below it, a
+    bearing with no catalogue C, and an a_SKF off either end of the diagram
+    are each reported **in words** — while a sound case, *and the limit
+    value itself*, report nothing at all. A pane that always has something
+    in it is a pane people stop reading.
 - **Cams** — every law moves the follower exactly h; only cycloidal and the
   polynomials start **and** finish at zero acceleration; peak accelerations
   are asserted in order (parabolic 40.5 < harmonic 50.0 < 3-4-5 58.5 <
@@ -517,9 +591,7 @@ the length and the cost becomes near-linear:
 - **Pins** — area, 2×0.6A·f_up/γ_M2, M_Rd = 1.5W_el·f_yp and
   M_Ed = F(b+4c+2a)/8 to 1e-6, and closing a 1 mm gap drops the bending
   utilisation 0.387 → 0.364.
-- **Power transmission** — the bearing **a1 derived from the Weibull slope**
-  reproduces the published 0.62/0.53/0.44/0.33/0.21 to **0.8 %** and is
-  exactly 1 at 90 %. **Hertz** line contact: the two expressions for p_max
+- **Power transmission** — **Hertz** line contact: the two expressions for p_max
   agree to 1e-12 and integrating the semi-elliptical pressure returns the
   load exactly. **Key**: a round-ended 12×8×56 has 44 mm effective and the
   bearing/shear ratio is exactly b/(h/2). **Spline**: k is exactly a divisor,
@@ -675,6 +747,50 @@ Said here rather than left to be discovered:
 - **The teeth-mesh and rack animations are kinematic pictures**, drawn from
   the geometry at a sequence of angles. They are not a contact analysis and
   show no load, deflection or transmission error.
+
+### What the bearing generator does *not* do
+
+- **C and C₀ are catalogue values, and 102 of the 432 bearings do not have
+  them here.** Where this workbench carries a capacity the field is grey and
+  read-only; where it does not, the field is white and empty and the panel
+  **declines to produce a life** until you type your maker's figure. The
+  values that are carried are representative of the series, not a particular
+  maker's current catalogue, and the audit above checks them against each
+  other and against nobody.
+- **The generated solid is a drawing, not a rated bearing.** Internal
+  proportions are reconstructed from the boundary dimensions, which is why
+  inverting ISO 76 through them gives f₀ = 11.8–15.8 against the quoted 21.
+  `build_geometry` draws; `rating_dynamic` and `rating_static` run only from
+  numbers you give them, and the module will not feed one into the other.
+- **a_SKF is read off the diagram, not computed.** The hard half — κ, from
+  the oil's actual viscosity at temperature and the viscosity the bearing
+  needs at this size and speed — *is* computed, by ASTM D341. The last step
+  from (κ, η_c·P_u/P) to a_SKF is yours to read off the diagram; the control
+  is bounded to the 0.1–50 the diagram covers, and the engine re-checks both
+  ends for callers that drive it from a script instead.
+- **a2 and a3 are judgements, and are left as judgements.** Material and
+  operating-condition factors come from the user with guide text beside
+  them; Inventor does not compute them either. An a2 above 1 with an a3
+  below it is flagged, because that combination usually means the two have
+  been read off the wrong rows.
+- **No ISO 281:2007 integral life.** The life is the modified rating life
+  with factors, not the a_ISO integral over the stress distribution inside
+  the contact. For the bearings and loads this panel is for, the two routes
+  are the same calculation with different factor curves — but it is the
+  factor route that is implemented, and a_SKF is SKF's curve for it.
+- **Fits are tabulated, not solved.** Shaft and housing tolerances come from
+  the four ISO 286 seat tables with the loading band read off your own C/P;
+  the resulting interference, the hoop stress it puts in the ring and the
+  internal clearance it eats are not computed.
+- **Friction and limiting speed are rules of thumb and are labelled as
+  such.** A constant friction coefficient per family and a d_m·n speed limit
+  calibrated to published values within a factor of 1.14 — enough to size a
+  motor and to catch a bearing being run twice as fast as it should be, not
+  a power-loss or a thermal calculation.
+- **Life is fatigue life.** It says nothing about the seal, the grease's own
+  life, or the cage — and when κ < 1 the panel says in words that wear will
+  end the bearing before fatigue does, so the life number above it is not
+  the one to design to.
 
 On the generated gear and cam solids: the **profiles** are validated above
 without FreeCAD, which is where the geometry actually lives. The few lines

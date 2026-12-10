@@ -9,6 +9,7 @@ README.md
 UPDATING.md
 VALIDATION.md
 dynframe_bearing.py
+dynframe_bolt.py
 dynframe_cam.py
 dynframe_cfd.py
 dynframe_cfd_bc.py
@@ -35,6 +36,7 @@ icons/barload.svg
 icons/baseplate.svg
 icons/bearing.svg
 icons/bolt.svg
+icons/boltconn.svg
 icons/bom.svg
 icons/bridge2d.svg
 icons/bucklength.svg

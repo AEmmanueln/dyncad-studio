@@ -48,6 +48,10 @@ try:
 except Exception:
     invmod = None
 try:
+    import dynframe_bolt as boltmod   # bolted connection engine (pure)
+except Exception:
+    boltmod = None
+try:
     import dynframe_cfd as cfd            # OpenFOAM case driver (pure, testable)
 except Exception:                         # keep the workbench loading if absent
     cfd = None
@@ -22692,68 +22696,6 @@ def _shaft_stress(M, T, do, di, kt=1.0):
     return sig, tau, math.sqrt(sig * sig + 3.0 * tau * tau)
 
 
-# ── bolt preload (VDI 2230) ────────────────────────────────────────
-def _thread_geom(d, P):
-    """(pitch diameter d2, minor diameter d3, stress area As) of an ISO
-    metric thread. d2 = d - 0.6495 P and d3 = d - 1.2269 P are the 60 degree
-    profile written out: 0.6495 is 3*sqrt(3)/8 and 1.2269 is 17*sqrt(3)/24.
-    The stress area uses the mean of the two, which is the convention."""
-    import math
-    d2 = d - 0.6495 * P
-    d3 = d - 1.2269 * P
-    As = math.pi / 4.0 * ((d2 + d3) / 2.0) ** 2
-    return d2, d3, As
-
-
-def _bolt_compliance(lk, d, As, E, Ahead=None):
-    """Axial compliance of the bolt, mm/N. The shank and the engaged thread
-    are springs in series; the head and the nut each contribute about 0.4 d
-    of nominal section, which is the usual allowance for the material that
-    deforms outside the clamped length."""
-    import math
-    An = math.pi * d * d / 4.0
-    Ah = Ahead if Ahead else An
-    return (0.4 * d / (E * Ah) + lk / (E * As) + 0.4 * d / (E * An))
-
-
-def _member_compliance(lk, dh, dw, E, phi_deg=30.0, nstep=400):
-    """Compliance of the clamped members, by integrating the PRESSURE CONE.
-
-    The load spreads from under the head at an angle, so the area carrying
-    it grows with depth: A(x) = pi/4 [(dw + 2 x tan(phi))^2 - dh^2]. Two
-    cones meet at the mid-plane. Integrating 1/(E A) along them is the
-    compliance - done numerically here rather than with the closed form, so
-    there is no transcription to get wrong."""
-    import math
-    if lk <= 0 or dw <= dh:
-        return None
-    tp = math.tan(math.radians(phi_deg))
-    half = lk / 2.0
-    s = 0.0
-    for i in range(nstep):
-        x = half * (i + 0.5) / nstep
-        A = math.pi / 4.0 * ((dw + 2.0 * x * tp) ** 2 - dh * dh)
-        if A <= 0:
-            return None
-        s += (half / nstep) / (E * A)
-    return 2.0 * s
-
-
-def _bolt_torque(FM, P, d2, muG, DKm, muK):
-    """(total tightening torque, thread torque) for a preload FM.
-
-        MA = FM [ P/(2 pi) + d2 muG /(2 cos(30 deg)) ] + FM muK DKm/2
-
-    The first bracket is the helix, the second the thread-flank friction
-    raised by the 60 degree profile (1/cos 30 = 1.1547, so d2 muG * 0.5774),
-    and the last term the friction under the head. Those are the 0.16 P and
-    0.58 d2 of the usual formula, written out."""
-    import math
-    MG = FM * (P / (2.0 * math.pi) + 0.5 * d2 * muG / math.cos(math.radians(30.0)))
-    MK = FM * muK * DKm / 2.0
-    return MG + MK, MG
-
-
 # ── pin connection (EN 1993-1-8 3.13) ──────────────────────────────
 def _pin_check(F, d, t_single, t_double, fup, fyp, fy_plate, a, b, c,
                gM0=1.0, gM2=1.25):
@@ -39258,136 +39200,3409 @@ class DiscCam:
         _CDialog().show()
 
 
-class BoltPreload:
-    _GRADES = {"8.8": (640.0, 800.0), "10.9": (900.0, 1000.0),
-               "12.9": (1080.0, 1200.0), "A2-70": (450.0, 700.0),
-               "A4-80": (600.0, 800.0)}
-    _THREADS = {"M6 x 1.0": (6.0, 1.0), "M8 x 1.25": (8.0, 1.25),
-                "M10 x 1.5": (10.0, 1.5), "M12 x 1.75": (12.0, 1.75),
-                "M16 x 2.0": (16.0, 2.0), "M20 x 2.5": (20.0, 2.5),
-                "M24 x 3.0": (24.0, 3.0), "M30 x 3.5": (30.0, 3.5),
-                "M36 x 4.0": (36.0, 4.0)}
+def _bc_vec(t):
+    return FreeCAD.Vector(float(t[0]), float(t[1]), float(t[2]))
+
+
+def _bc_at(c, w, t):
+    """The point t along the bolt axis w from centre c on the start
+    plane."""
+    return FreeCAD.Vector(c[0] + w[0] * t, c[1] + w[1] * t,
+                          c[2] + w[2] * t)
+
+
+def _bc_hex(s):
+    """A regular hexagon s across the flats, about the origin."""
+    import math
+    R = s / math.sqrt(3.0)
+    return [(R * math.cos(math.radians(60.0 * i)),
+             R * math.sin(math.radians(60.0 * i))) for i in range(6)]
+
+
+def _bc_cyl(r, c, w, t0, t1):
+    return Part.makeCylinder(float(r), float(t1 - t0), _bc_at(c, w, t0),
+                             _bc_vec(w))
+
+
+def _bc_prism(pts, c, fr, t0, t1):
+    u, v, w = fr
+    return _key_prism(pts, None, tuple(_bc_at(c, w, t0)), u, v, w,
+                      float(t1 - t0))
+
+
+def _bc_parts(m, stack, grip_len, length, c, fr):
+    """[(label, shape)] of the fasteners of one connection at centre c.
+
+    Each fastener is the solid it is drawn as - a hexagon or a socket
+    head on a plain shank, washers as rings, the nut as a hexagon with a
+    bore - and no thread is cut on any of them: a thread modelled as a
+    helix in every bolt is what makes an assembly too heavy to turn, and
+    Inventor's own fasteners carry a cosmetic thread for the same
+    reason."""
+    B = boltmod
+    size = B.lib_size(m)
+    out = []
+    if size is None or not stack:
+        return out
+    u, v, w = fr
+    d = float(size)
+    head = None
+    # the solids come out in the order of the list - bolt, the washers
+    # under it, the washers and nut below - not in the order they sit
+    # along the axis, so the tree reads as the generator's list does
+    order = dict((id(x), i) for i, x in enumerate(stack))
+    for role, x, t0, t1, dims in B.stack_layout(m, stack, grip_len, length):
+        if role == "head":
+            if dims["head"] == "hex":
+                head = _bc_prism(_bc_hex(dims["s"]), c, fr, t0, t1)
+            else:
+                cap = _bc_cyl(0.5 * dims["dk"], c, w, t0, t1)
+                # ISO 4762 sockets are about half the thread deep
+                head = cap.cut(_bc_prism(_bc_hex(dims["sk"]), c, fr, t0,
+                                         t0 + 0.5 * d))
+        elif role == "shank":
+            shank = _bc_cyl(0.5 * d, c, w, t0, t1)
+            body = head.fuse(shank) if head is not None else shank
+            out.append((order[id(x)], B.designation(x, m, length), body))
+        elif role == "washer":
+            ring = _bc_cyl(0.5 * dims["d2"], c, w, t0, t1).cut(
+                _bc_cyl(0.5 * dims["d1"], c, w, t0, t1))
+            out.append((order[id(x)], B.designation(x, m), ring))
+        elif role == "nut":
+            nut = _bc_prism(_bc_hex(dims["s"]), c, fr, t0, t1).cut(
+                _bc_cyl(0.5 * d, c, w, t0, t1))
+            out.append((order[id(x)], B.designation(x, m), nut))
+    return [(lab, sh) for _i, lab, sh in sorted(out, key=lambda r: r[0])]
+
+
+def _bc_holes(m, stack, grip_len, length, c, w, existing=False):
+    """[(label, shape)] of the hole TOOLS of one connection: the clearance
+    hole through the clamped plates and, for a blind connection, the tap
+    drill of the threaded hole with its 118-degree point. Tools, not cuts,
+    as in every generator here: the plates are the user's, and a
+    generator that cut them would be editing parts it was not given.
+
+    The clearance tool stands 1 mm proud of the start plane, and of the
+    termination on a through connection, so a cut with it leaves no skin;
+    on a blind connection it stops exactly at the blind start plane,
+    where the threaded part begins. By Hole has its clearance hole
+    already, and only the threaded one is made."""
+    import math
+    B = boltmod
+    out = []
+    dh = B.hole_diameter(m, m.get("hole_fit", "Normal"))
+    blind = m.get("conn") == B.CONN_BLIND
+    if not existing and dh:
+        t1 = grip_len if blind else grip_len + 1.0
+        out.append(("ClearanceHoleTool",
+                    _bc_cyl(0.5 * dh, c, w, -1.0, t1)))
+    if blind:
+        g = B.thread_of(m)
+        if isinstance(g, str):
+            return out
+        td, hd = _bc_blind_depths(m, stack, grip_len, length)
+        rd = 0.5 * (g["d"] - g["p"])
+        drill = _bc_cyl(rd, c, w, grip_len, grip_len + hd)
+        tip = Part.makeCone(rd, 0.0, rd / math.tan(math.radians(59.0)),
+                            _bc_at(c, w, grip_len + hd), _bc_vec(w))
+        out.append(("ThreadedHoleTool", drill.fuse(tip)))
+    return out
+
+
+def _bc_blind_depths(m, stack, grip_len, length):
+    """(thread depth, hole depth) of a blind connection's threaded hole:
+    the ones typed in Modify Hole, else the bolt's reach plus two pitches
+    of thread and three more of drill. With no bolt to measure from, the
+    engagement the plate material asks for is used."""
+    B = boltmod
+    g = B.thread_of(m)
+    p = g["p"] if not isinstance(g, str) else 1.0
+    if length and B.lib_size(m) is not None and \
+            any(x["kind"] == "bolt" for x in stack):
+        td, hd = B.blind_hole(m, stack, grip_len, length)
+    else:
+        e = B.ENGAGE[B.nut_material(m)] * (g["d"] if not isinstance(g, str)
+                                           else 1.0)
+        td, hd = e + 2.0 * p, e + 5.0 * p
+    if m.get("td_user"):
+        td = float(m["td_user"])
+    if m.get("hd_user"):
+        hd = max(float(m["hd_user"]), td)
+    return td, hd
+
+
+def _bc_build(doc, m, state, r=None, fr_=None):
+    """Place the bolted connection in the document: the fasteners of every
+    centre the placement gives, the hole tools, and the results sheet.
+    Returns (made, notes); notes always say what was and was not made."""
+    B = boltmod
+    made = []
+    notes = []
+    if doc is None:
+        return made, ["There is no active document, so nothing was built."]
+    if not state.get("ok"):
+        return made, ["Nothing was built: the placement is not complete. "
+                      + (state.get("why") or
+                         "Pick %s." % ", ".join(state.get("missing", [])))]
+    stack = list(m.get("stack") or [])
+    grip_len = float(state["grip"])
+    w = state["axis"]
+    fr = B.frame(w)
+    existing = m.get("placement") == B.PLACE_HOLE
+    length = None
+    if any(x["kind"] == "bolt" for x in stack) and B.lib_size(m):
+        length = m.get("length")
+        if not length:
+            length, why = B.fit_length(m, stack, grip_len)
+            if length is None:
+                # By Hole on a through joint makes no hole tool at all
+                tools = (not existing) or m.get("conn") == B.CONN_BLIND
+                notes.append(why + (" The fasteners were not built; the "
+                                    "hole tools were." if tools else
+                                    " The fasteners were not built."))
+    grp = []          # made on the first solid, so a failed build
+                      # leaves no empty group behind
+    built = 0
+    for i, c in enumerate(state["centers"]):
+        shapes = []
+        try:
+            if length or not any(x["kind"] == "bolt" for x in stack):
+                shapes += _bc_parts(m, stack, grip_len, length, c, fr)
+            shapes += _bc_holes(m, stack, grip_len, length, c, w, existing)
+        except Exception as e:
+            notes.append("Connection %d could not be built: %s" % (i + 1, e))
+            continue
+        whole = bool(shapes)
+        for label, sh in shapes:
+            try:
+                if not grp:
+                    g = doc.addObject("App::DocumentObjectGroup",
+                                      "BoltedConnection")
+                    g.Label = "Bolted Connection %s" % m.get("thread", "")
+                    grp.append(g)
+                o = doc.addObject("Part::Feature", "BoltPart")
+                o.Label = label
+                o.Shape = sh
+                made.append(o)
+                grp[0].addObject(o)
+            except Exception as e:
+                whole = False
+                notes.append("%s could not be added: %s" % (label, e))
+        built += 1 if whole else 0
+    n = len(state["centers"])
+    if not made:
+        notes.append("Nothing was built: %s" % (
+            "the reasons are above." if notes else
+            "there are no fasteners in the list and no hole to make. Add "
+            "one with \"Click to add a fastener\"."))
+        return made, notes
+    with_bolt = any(x["kind"] == "bolt" for x in stack)
+    parts = ([B.designation(x, m, length) for x in stack]
+             if B.lib_size(m) and (length or not with_bolt) else [])
+    msg = ("Built %d connection%s along the %.4g mm grip: %s."
+           % (built, "" if built == 1 else "s", grip_len,
+              ", ".join(parts) if parts else "no fasteners"))
+    if built < n:
+        msg += (" %d of the %d placed could not be built whole; the "
+                "reasons are above." % (n - built, n))
+    if existing and m.get("conn") != B.CONN_BLIND:
+        msg += (" The bolts go into the existing holes, so no hole tool "
+                "was made.")
+    else:
+        msg += (" The holes are TOOL solids: boolean them out of the "
+                "plates to make the holes - a generator that cut them "
+                "would be editing parts it was not given.")
+    notes.append(msg)
+    if parts:
+        notes.append("Threads are not modelled on the solids: the bolt is "
+                     "its plain %g mm shank and the nut its plain bore, "
+                     "as a cosmetic thread would show them."
+                     % float(B.lib_size(m)))
+    if r is not None and not r.get("fatal") and not r.get("ok"):
+        notes.insert(0, "This connection was built although it does NOT "
+                        "pass the strength check. The reasons are below.")
+    if fr_ is not None and not fr_.get("fatal") and not fr_.get("ok"):
+        notes.insert(0, "This connection was built although it does NOT "
+                        "pass the fatigue check. The reasons are below.")
+    return made, notes
+
+
+def _bc_classes():
+    """The Bolted Connection Component Generator panel, built the way
+    Inventor builds it: a Design tab carrying the connection type, the
+    placement and its references, the thread, the fastener stack on the
+    right with "Click to add a fastener" and the Templates Library under
+    More; a Calculation tab carrying the type of strength calculation,
+    the loads, the plates and bolt materials, the joint and the bolt, with
+    the joint picture and the joint diagram; a Fatigue Calculation tab
+    carrying the loads, the stroke factor, the life, the required safety,
+    the strength ratios and the Haigh diagram; a Results pane on the
+    right-hand chevron and a Summary of Messages on the bottom one.
+
+    Built in a factory so the Qt classes only exist when a panel is asked
+    for - the module has to import under a test harness with no Qt."""
+    import math
+    from PySide import QtCore
+
+    B = boltmod
+    TPL_PATH = "User parameter:BaseApp/Preferences/Mod/DynFrame/BoltTemplates"
+    TPL_PREFIX = "T:"
+
+    def _qt(name, fallback):
+        try:
+            v = getattr(QtCore.Qt, name)
+        except Exception:
+            return fallback
+        return v if isinstance(v, int) or hasattr(v, "__int__") else fallback
+
+    ROLE = _qt("UserRole", 32)
+    PEN_PLATE = (120, 130, 145)
+    PEN_FILL = (78, 84, 94)
+    PEN_BOLT = (225, 170, 90)
+    PEN_HUB = (120, 200, 255)
+    PEN_AXIS = (140, 140, 150)
+    PEN_DIM = (150, 220, 140)
+    PEN_WARN = (230, 110, 90)
+
+    def _dsp(lo, hi, val, dec=3, step=0.5):
+        s = QW.QDoubleSpinBox()
+        s.setDecimals(dec); s.setRange(lo, hi)
+        s.setSingleStep(step); s.setValue(val)
+        return s
+
+    def _isp(lo, hi, val):
+        s = QW.QSpinBox()
+        s.setRange(lo, hi); s.setValue(int(val))
+        return s
+
+    def _grey(w, from_catalogue):
+        """Inventor's convention: a field carrying database data is grey
+        and a field you must fill is white. Grey also means read-only
+        here - a database figure quietly edited is how a wrong allowable
+        gets believed."""
+        try:
+            w.setStyleSheet("background:#4a4e57;" if from_catalogue
+                            else "background:#2b2f36;")
+            w.setReadOnly(bool(from_catalogue))
+        except Exception:
+            pass
+        return w
+
+    def _red(w, on):
+        """An input that fails the calculation is shown red, as the
+        generator shows it."""
+        try:
+            if on:
+                w.setStyleSheet("background:#6a2b2b;")
+        except Exception:
+            pass
+
+    def _ok_cancel(dlg, on_ok):
+        row = QW.QHBoxLayout()
+        row.addStretch(1)
+        ok = QW.QPushButton("OK")
+        ok.clicked.connect(on_ok)
+        row.addWidget(ok)
+        ca = QW.QPushButton("Cancel")
+        ca.clicked.connect(dlg.reject)
+        row.addWidget(ca)
+        return row
+
+    def _pick(cb, items, want):
+        """Fill a combo with `items` and select `want` when it is one of
+        them. The caller guards the change signal."""
+        cb.clear()
+        labels = [str(x) for x in items]
+        for s_ in labels:
+            cb.addItem(s_)
+        if str(want) in labels:
+            cb.setCurrentIndex(labels.index(str(want)))
+        return labels
+
+    def _btn(text, tip, slot, width=None):
+        b = QW.QPushButton(text)
+        b.setToolTip(tip)
+        # clicked(bool) passes the checked state: a handler with an
+        # optional argument must not receive it
+        b.clicked.connect(lambda *_a: slot())
+        if width:
+            b.setMaximumWidth(width)
+        return b
+
+    def _alt_held():
+        try:
+            return bool(QW.QApplication.keyboardModifiers()
+                        & QtCore.Qt.AltModifier)
+        except Exception:
+            return False
+
+    def _ro_field():
+        e = QW.QLineEdit()
+        _grey(e, True)
+        return e
+
+    def _thread_label(ttype, name):
+        """The Diameter combo shows the nominal size, as the generator's
+        Threads table does: "10 mm" for ISO, the size of the designation
+        for ANSI ("1/4 in", "#10")."""
+        dp = B.thread_lookup(ttype, name)
+        if dp is None:
+            return str(name)
+        if ttype == B.THREAD_ISO:
+            return "%g mm" % dp[0]
+        size = str(name).split("-")[0]
+        return size if size.startswith("#") else "%s in" % size
+
+    def _vec(v):
+        return (float(v.x), float(v.y), float(v.z))
+
+    def _later(fn):
+        """Run fn once the signal that asked for it has returned: a dialog
+        that rebuilds the list must not do it from inside the list's own
+        selection signal."""
+        try:
+            QtCore.QTimer.singleShot(0, fn)
+        except Exception:
+            fn()
+
+    # ================================================= selection reading
+    def _selection():
+        """[(object, sub-shape or None, sub-name)] of the 3D selection."""
+        try:
+            sel = FreeCADGui.Selection.getSelectionEx()
+        except Exception:
+            return []
+        out = []
+        for s_ in sel or []:
+            obj = getattr(s_, "Object", None)
+            subs = list(getattr(s_, "SubObjects", None) or [])
+            names = list(getattr(s_, "SubElementNames", None) or [])
+            if not subs:
+                out.append((obj, None, ""))
+            for i, sub in enumerate(subs):
+                out.append((obj, sub, names[i] if i < len(names) else ""))
+        return out
+
+    def _kind(sub, attr):
+        try:
+            return getattr(sub, attr).__class__.__name__
+        except Exception:
+            return ""
+
+    def _obj_name(obj):
+        return getattr(obj, "Label", None) or getattr(obj, "Name", "?")
+
+    def _plane_of(obj, sub):
+        """(plane, inside point) of a planar face or a work plane."""
+        if sub is not None and _kind(sub, "Surface") == "Plane":
+            try:
+                n = _vec(sub.normalAt(0, 0))
+            except Exception:
+                n = _vec(sub.Surface.Axis)
+            try:
+                p = _vec(sub.CenterOfMass)
+            except Exception:
+                p = _vec(sub.Surface.Position)
+            pl = B.plane(p, n)
+            return (pl, p) if not isinstance(pl, str) else (None, None)
+        if sub is None and obj is not None and \
+                "Plane" in str(getattr(obj, "TypeId", "")):
+            try:
+                rot = obj.Placement.Rotation
+                n = _vec(rot.multVec(FreeCAD.Vector(0, 0, 1)))
+                p = _vec(obj.Placement.Base)
+            except Exception:
+                return None, None
+            pl = B.plane(p, n)
+            return (pl, p) if not isinstance(pl, str) else (None, None)
+        return None, None
+
+    # ================================================= the previews
+    class _BCanvas(QW.QWidget):
+        """The generator's pictures, each drawn from the model as it
+        stands: the stack in section on the Design tab, the joint with
+        its forces and the joint diagram on the Calculation tab, the Haigh
+        diagram on the Fatigue Calculation tab, the recommended fatigue
+        safety in its dialog."""
+
+        def __init__(self, ui, mode, height=200):
+            super(_BCanvas, self).__init__()
+            self.ui = ui
+            self.mode = mode
+            self.setMinimumHeight(height)
+            ui.canvases.append(self)
+
+        def paintEvent(self, ev):
+            try:
+                p = QtGui.QPainter(self)
+                self._paint(p)
+                p.end()
+            except Exception as e:
+                try:
+                    FreeCAD.Console.PrintError(
+                        "bolted connection preview: %s\n" % e)
+                except Exception:
+                    pass
+
+        def _paint(self, p):
+            w = max(60, self.width())
+            h = max(60, self.height())
+            try:
+                p.fillRect(0, 0, w, h, QtGui.QColor(34, 36, 40))
+            except Exception:
+                pass
+            getattr(self, "_" + self.mode)(p, w, h)
+
+        def _pen(self, p, rgb, width=1.0, dotted=False):
+            try:
+                pen = QtGui.QPen(QtGui.QColor(*rgb))
+                pen.setWidthF(width)
+                if dotted:
+                    pen.setStyle(_qt("DotLine", 3))
+                p.setPen(pen)
+            except Exception:
+                pass
+
+        def _line(self, p, a, b):
+            try:
+                p.drawLine(int(a[0]), int(a[1]), int(b[0]), int(b[1]))
+            except Exception:
+                pass
+
+        def _rect(self, p, x0, y0, x1, y1, fill=None):
+            try:
+                if fill is not None:
+                    p.fillRect(int(min(x0, x1)), int(min(y0, y1)),
+                               int(abs(x1 - x0)), int(abs(y1 - y0)),
+                               QtGui.QColor(*fill))
+                p.drawRect(int(min(x0, x1)), int(min(y0, y1)),
+                           int(abs(x1 - x0)), int(abs(y1 - y0)))
+            except Exception:
+                pass
+
+        def _label_at(self, p, x, y, t):
+            # not _text: a widget may carry a _text of its own
+            try:
+                p.drawText(int(x), int(y), t)
+            except Exception:
+                pass
+
+        def _arrow(self, p, a, b):
+            self._line(p, a, b)
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            ln = math.hypot(dx, dy) or 1.0
+            ux, uy = dx / ln, dy / ln
+            for s_ in (1.0, -1.0):
+                self._line(p, b, (b[0] - 7 * ux + s_ * 4 * uy,
+                                  b[1] - 7 * uy - s_ * 4 * ux))
+
+        # -- the stack in section, along the bolt axis drawn downwards
+        def _stack(self, p, w, h):
+            ui = self.ui
+            m = ui.model
+            st = ui.place_state()
+            g = B.thread_of(m)
+            if isinstance(g, str):
+                self._pen(p, PEN_WARN)
+                self._label_at(p, 6, 14, "no thread")
+                return
+            d = g["d"]
+            grip_len = st["grip"] if st.get("ok") else float(m.get("L", 30.0))
+            stack = list(m.get("stack") or [])
+            length = ui.bolt_length()
+            lay = B.stack_layout(m, stack, grip_len, length) \
+                if B.lib_size(m) else []
+            blind = m.get("conn") == B.CONN_BLIND
+            t_lo = min([t0 for _r, _x, t0, _t1, _d in lay] + [-0.3 * d])
+            depth = (_bc_blind_depths(m, stack, grip_len, length)[1]
+                     if blind else 0.0)
+            t_hi = max([t1 for _r, _x, _t0, t1, _d in lay]
+                       + [grip_len + depth + (1.0 * d if blind else 0.3 * d)])
+            half = 3.2 * d
+            k = min((h - 34) / max(1e-9, t_hi - t_lo),
+                    (w - 20) / (2.0 * half))
+            cx = w * 0.5
+            y0 = 20 - t_lo * k
+
+            def Y(t):
+                return y0 + t * k
+
+            dh = B.hole_diameter(m, m.get("hole_fit", "Normal")) or d
+            self._pen(p, PEN_PLATE, 1.0)
+            bottom = grip_len + (depth + 1.0 * d if blind else 0.0)
+            for sgn in (-1.0, 1.0):
+                xa = cx + sgn * 0.5 * dh * k
+                xb = cx + sgn * half * k
+                self._rect(p, xa, Y(0.0), xb, Y(grip_len), PEN_FILL)
+                if blind:
+                    rd = 0.5 * (g["d"] - g["p"])
+                    self._rect(p, cx + sgn * rd * k, Y(grip_len), xb,
+                               Y(bottom), (70, 76, 86))
+            if blind:
+                self._pen(p, PEN_HUB, 1.0, True)
+                td = _bc_blind_depths(m, stack, grip_len, length)[0]
+                for sgn in (-1.0, 1.0):
+                    self._line(p, (cx + sgn * 0.5 * d * k, Y(grip_len)),
+                               (cx + sgn * 0.5 * d * k, Y(grip_len + td)))
+            self._pen(p, PEN_BOLT, 1.4)
+            for role, x, t0, t1, dims in lay:
+                if role == "head":
+                    r = 0.5 * (dims["s"] if dims["head"] == "hex"
+                               else dims["dk"])
+                elif role == "shank":
+                    r = 0.5 * d
+                elif role == "washer":
+                    r = 0.5 * dims["d2"]
+                else:
+                    r = 0.5 * dims["s"]
+                self._rect(p, cx - r * k, Y(t0), cx + r * k, Y(t1))
+            self._pen(p, PEN_AXIS, 1.0, True)
+            self._line(p, (cx, Y(t_lo) - 6), (cx, Y(t_hi) + 4))
+            self._pen(p, PEN_DIM, 1.0)
+            self._label_at(p, 6, 14, "%s, grip %.4g mm%s" % (
+                m.get("thread"), grip_len,
+                "" if st.get("ok") else " (typed - no placement yet)"))
+            if length:
+                self._label_at(p, 6, h - 6, "bolt length %g mm" % length)
+
+        # -- the joint with its loads
+        def _joint(self, p, w, h):
+            cx, cy = w * 0.5, h * 0.5
+            bw, ph = w * 0.36, h * 0.18
+            self._pen(p, PEN_PLATE, 1.0)
+            self._rect(p, cx - bw, cy - ph, cx + bw, cy, PEN_FILL)
+            self._rect(p, cx - bw, cy, cx + bw, cy + ph, PEN_FILL)
+            self._pen(p, PEN_BOLT, 1.6)
+            self._rect(p, cx - 6, cy - ph - 10, cx + 6, cy + ph + 10)
+            self._pen(p, PEN_HUB, 1.6)
+            self._arrow(p, (cx + bw * 0.7, cy - ph - 4),
+                        (cx + bw * 0.7, cy - ph - 30))
+            self._arrow(p, (cx + bw * 0.7, cy + ph + 4),
+                        (cx + bw * 0.7, cy + ph + 30))
+            self._label_at(p, cx + bw * 0.7 + 6, cy - ph - 18, "F_a")
+            self._arrow(p, (cx - bw + 10, cy - ph * 0.5),
+                        (cx - bw - 30, cy - ph * 0.5))
+            self._arrow(p, (cx + bw - 10, cy + ph * 0.5),
+                        (cx + bw + 30, cy + ph * 0.5))
+            self._label_at(p, cx - bw - 30, cy - ph * 0.5 - 6, "F_t")
+            m = self.ui.model
+            self._pen(p, PEN_DIM, 1.0)
+            self._label_at(p, 6, 14, "F_a %.5g N, F_t %.5g N on %d bolt%s"
+                       % (float(m.get("Fa", 0)), float(m.get("Ft", 0)),
+                          int(m.get("z", 1)),
+                          "" if int(m.get("z", 1)) == 1 else "s"))
+
+        # -- the joint diagram: force against elongation
+        def _diagram(self, p, w, h):
+            r = self.ui.res
+            if not r or r.get("fatal"):
+                self._pen(p, PEN_WARN)
+                self._label_at(p, 6, 14, "no joint diagram - see the Summary")
+                return
+            rw = r["rows"]
+            c1, c2, Fo, Fx = rw["c1"], rw["c2"], rw["Fo"], rw["Fmax"]
+            FK = rw["FK"]
+            xb = Fo * c1
+            xe = xb + Fo * c2
+            xw = Fx * c1
+            top = max(Fx, Fo) * 1.15
+            kx = (w - 40) / max(1e-12, xe)
+            ky = (h - 40) / max(1e-12, top)
+
+            def P(x, y):
+                return (20 + x * kx, h - 20 - y * ky)
+
+            self._pen(p, PEN_AXIS, 1.0)
+            self._line(p, P(0, 0), P(xe, 0))
+            self._line(p, P(0, 0), P(0, top))
+            self._pen(p, PEN_BOLT, 1.6)
+            self._line(p, P(0, 0), P(xw, Fx))
+            self._pen(p, PEN_HUB, 1.6)
+            self._line(p, P(xb, Fo), P(xe, 0))
+            self._pen(p, PEN_DIM, 1.0, True)
+            self._line(p, P(xw, max(FK, 0.0)), P(xw, Fx))
+            self._line(p, P(0, Fo), P(xb, Fo))
+            self._pen(p, PEN_DIM, 1.0)
+            self._label_at(p, P(0, Fo)[0] + 4, P(0, Fo)[1] - 4,
+                       "F_v %.4g" % Fo)
+            self._label_at(p, P(xw, Fx)[0] + 4, P(xw, Fx)[1] + 2,
+                       "F_max %.4g" % Fx)
+            self._label_at(p, P(xw, max(FK, 0))[0] + 4,
+                       P(xw, max(FK, 0))[1] + 12, "F_K %.4g" % FK)
+            self._label_at(p, 6, 14, "joint diagram: bolt c1, plates c2, "
+                                 "Phi %.4g" % rw["Phi"])
+
+        # -- the Haigh diagram of the method in force
+        def _haigh(self, p, w, h):
+            ui = self.ui
+            fr = ui.fres
+            m = ui.model
+            Su = float(m.get("Su", 0.0))
+            Sy = float(m.get("Sy", 0.0))
+            if not fr or fr.get("fatal") or Su <= 0:
+                self._pen(p, PEN_WARN)
+                self._label_at(p, 6, 14, "no Haigh diagram - see the Summary")
+                return
+            rw = fr["rows"]
+            se = rw["sf"]
+            meth = fr.get("method", B.FM_GOODMAN)
+            psi = float(m.get("psi", 0.2))
+            xmax = Su * 1.05
+            ymax = max(se, rw.get("sa", 0.0)) * 1.6 + 1e-9
+            kx = (w - 40) / xmax
+            ky = (h - 40) / ymax
+
+            def P(x, y):
+                return (20 + x * kx, h - 20 - y * ky)
+
+            self._pen(p, PEN_AXIS, 1.0)
+            self._line(p, P(0, 0), P(xmax, 0))
+            self._line(p, P(0, 0), P(0, ymax))
+            self._pen(p, PEN_WARN, 1.0, True)
+            self._line(p, P(0, min(Sy, ymax)), P(Sy, 0))
+            self._pen(p, PEN_HUB, 1.6)
+            last = None
+            for i in range(0, 61):
+                sm = Su * i / 60.0
+                q = P(sm, B.haigh_amplitude(meth, sm, se, Su, Sy, psi))
+                if last is not None:
+                    self._line(p, last, q)
+                last = q
+            self._pen(p, PEN_DIM, 1.0, True)
+            self._line(p, P(0, 0), P(rw["sM"], rw["sA"]))
+            self._pen(p, PEN_BOLT, 2.0)
+            q = P(rw["sm"], rw["sa"])
+            self._rect(p, q[0] - 3, q[1] - 3, q[0] + 3, q[1] + 3)
+            self._pen(p, PEN_DIM, 1.0)
+            self._label_at(p, 6, 14, "%s: sigma_e %.4g, S_u %.4g, S_y %.4g MPa"
+                       % (meth, se, Su, Sy))
+
+        # -- the recommended fatigue safety against cycle asymmetry
+        def _nf(self, p, w, h):
+            r = getattr(self.ui, "r_cycle", 0.0)
+
+            def P(x, y):
+                return (20 + (x + 1.0) * 0.5 * (w - 40),
+                        h - 20 - (y - 1.0) / 2.5 * (h - 40))
+
+            self._pen(p, PEN_AXIS, 1.0)
+            self._line(p, P(-1, 1), P(1, 1))
+            self._line(p, P(-1, 1), P(-1, 3.5))
+            self._pen(p, PEN_HUB, 1.4)
+            for k_ in (0, 1):
+                last = None
+                for i in range(0, 41):
+                    x = -1.0 + 2.0 * i / 40.0
+                    q = P(x, B.recommended_nf(x)[k_])
+                    if last is not None:
+                        self._line(p, last, q)
+                    last = q
+            self._pen(p, PEN_BOLT, 1.4, True)
+            self._line(p, P(r, 1), P(r, 3.5))
+            self._pen(p, PEN_DIM, 1.0)
+            self._label_at(p, 6, 14, "recommended n_f against r = "
+                                 "sigma_n / sigma_h; this joint r = %.3g"
+                       % r)
+
+    class _BForcePic(QW.QWidget):
+        """One of the four pictures of the Force Input Factor dialog: the
+        plates with the planes the working load enters at."""
+
+        def __init__(self, frac):
+            super(_BForcePic, self).__init__()
+            self.frac = frac
+            self.setMinimumHeight(70)
+            try:
+                self.setMinimumWidth(90)
+            except Exception:
+                pass
+
+        def paintEvent(self, ev):
+            try:
+                p = QtGui.QPainter(self)
+                w, h = max(60, self.width()), max(40, self.height())
+                p.fillRect(0, 0, w, h, QtGui.QColor(34, 36, 40))
+                p.setPen(QtGui.QPen(QtGui.QColor(*PEN_PLATE)))
+                p.drawRect(int(w * 0.15), int(h * 0.2), int(w * 0.7),
+                           int(h * 0.6))
+                p.setPen(QtGui.QPen(QtGui.QColor(*PEN_HUB)))
+                half = 0.3 * h * self.frac
+                for y in (0.5 * h - half, 0.5 * h + half):
+                    p.drawLine(int(w * 0.1), int(y), int(w * 0.9), int(y))
+                p.end()
+            except Exception:
+                pass
+
+    # ================================================= dialogs
+    class _BFastDlg(QW.QDialog):
+        """What "Click to add a fastener" opens - and the change button
+        too: the fasteners that fit the slot, filtered by Standard and
+        Category as the generator filters them."""
+
+        def __init__(self, ui, slot, replace=None):
+            super(_BFastDlg, self).__init__(_mw())
+            self.ui = ui
+            self.slot = slot
+            self.replace = replace
+            self.setWindowTitle("Click to add a fastener" if replace is None
+                                else "Change fastener")
+            lay = QW.QVBoxLayout(self)
+            f = QW.QFormLayout()
+            self.cb_std = QW.QComboBox()
+            self.cb_std.addItems(["All", "ISO"])
+            self.cb_std.currentIndexChanged.connect(self._fill)
+            f.addRow("Standard", self.cb_std)
+            self.cb_cat = QW.QComboBox()
+            self.cb_cat.currentIndexChanged.connect(self._fill)
+            f.addRow("Category", self.cb_cat)
+            lay.addLayout(f)
+            self.lst = QW.QListWidget()
+            try:
+                self.lst.itemDoubleClicked.connect(lambda *_a:
+                                                   self._accept())
+            except Exception:
+                pass
+            lay.addWidget(self.lst)
+            self.lbl = QW.QLabel("")
+            self.lbl.setWordWrap(True)
+            lay.addWidget(self.lbl)
+            lay.addLayout(_ok_cancel(self, self._accept))
+            cats = ["All"] + sorted(set(x["cat"] for x in self._offer()))
+            _pick(self.cb_cat, cats, "All")
+            self._fill()
+
+        def _offer(self):
+            m = self.ui.model
+            if self.replace is not None:
+                k = m["stack"][self.replace]["kind"]
+                return [f for f in B.FASTENERS if B.kind_of(f["id"]) == k]
+            return B.offered(self.slot, m.get("stack") or [], m)
+
+        def _fill(self, *_a):
+            cat = self.cb_cat.currentText() or "All"
+            std = self.cb_std.currentText() or "All"
+            self.items = [f for f in self._offer()
+                          if (cat == "All" or f["cat"] == cat)
+                          and (std == "All" or f["std"] == std)]
+            self.lst.clear()
+            for f in self.items:
+                self.lst.addItem("%s - %s" % (f["id"], f["title"]))
+            if self.items:
+                self.lst.setCurrentRow(0)
+            self.lbl.setText("" if self.items else
+                             "Nothing in the library fits here.")
+
+        def _accept(self):
+            row = self.lst.currentRow()
+            self.accept()
+            if not 0 <= row < len(self.items):
+                return
+            fid = self.items[row]["id"]
+            if self.replace is None:
+                self.ui.add_fastener(fid, self.slot)
+            else:
+                self.ui.change_fastener(self.replace, fid)
+
+    class _BTableDlg(QW.QDialog):
+        """The Table dialog behind "...": the fastener's own table, its
+        rows the sizes of it the connection can take - for a bolt every
+        offered length of the thread in force, for a washer or a nut its
+        one size, with the dimensions it is drawn with."""
+
+        def __init__(self, ui, idx):
+            super(_BTableDlg, self).__init__(_mw())
+            self.ui = ui
+            self.idx = idx
+            m = ui.model
+            x = m["stack"][idx]
+            self.x = x
+            size = B.lib_size(m)
+            self.setWindowTitle("Table - %s" % x["id"])
+            lay = QW.QVBoxLayout(self)
+            self.tree = QW.QTreeWidget()
+            dims = B.item_dims(x["id"], size) if size else None
+            self.rows = []
+            if x["kind"] == "bolt" and dims:
+                self.tree.setColumnCount(6)
+                self.tree.setHeaderLabels(
+                    ["Designation", "d [mm]", "l [mm]", "b [mm]",
+                     "s / dk [mm]", "k [mm]"])
+                head = dims["s"] if dims["head"] == "hex" else dims["dk"]
+                for l in B.lengths_for(x["id"], size):
+                    it = QW.QTreeWidgetItem(
+                        [B.designation(x, m, l), "%g" % size, "%g" % l,
+                         "%g" % B.thread_length(x["id"], size, l),
+                         "%g" % head, "%g" % dims["k"]])
+                    it.setData(0, ROLE, l)
+                    self.tree.addTopLevelItem(it)
+                    self.rows.append(it)
+                    if l == ui.bolt_length():
+                        self.tree.setCurrentItem(it)
+            elif x["kind"] == "washer" and dims:
+                self.tree.setColumnCount(4)
+                self.tree.setHeaderLabels(["Designation", "d1 [mm]",
+                                           "d2 [mm]", "h [mm]"])
+                it = QW.QTreeWidgetItem([B.designation(x, m),
+                                         "%g" % dims["d1"], "%g" % dims["d2"],
+                                         "%g" % dims["h"]])
+                self.tree.addTopLevelItem(it)
+                self.rows.append(it)
+            elif dims:
+                self.tree.setColumnCount(3)
+                self.tree.setHeaderLabels(["Designation", "s [mm]",
+                                           "m [mm]"])
+                it = QW.QTreeWidgetItem([B.designation(x, m),
+                                         "%g" % dims["s"], "%g" % dims["m"]])
+                self.tree.addTopLevelItem(it)
+                self.rows.append(it)
+            lay.addWidget(self.tree)
+            lay.addLayout(_ok_cancel(self, self._accept))
+
+        def _accept(self):
+            it = self.tree.currentItem()
+            self.accept()
+            if it is None or self.x["kind"] != "bolt":
+                return
+            l = it.data(0, ROLE)
+            if l:
+                self.ui.set_length(float(l), custom=False)
+
+    class _BLenDlg(QW.QDialog):
+        """Modify Length/Hole for a bolt: the length from the list the
+        bolt is made in, or - Custom Length ticked - any length typed,
+        which the Design tab then shows on green."""
+
+        def __init__(self, ui):
+            super(_BLenDlg, self).__init__(_mw())
+            self.ui = ui
+            m = ui.model
+            self.setWindowTitle("Modify Length/Hole")
+            lay = QW.QVBoxLayout(self)
+            box = QW.QGroupBox("Modify Bolt")
+            f = QW.QFormLayout(box)
+            bolt = [x for x in m.get("stack") or [] if x["kind"] == "bolt"]
+            size = B.lib_size(m)
+            self.lengths = (B.lengths_for(bolt[0]["id"], size)
+                            if bolt and size else [])
+            self.cb_len = QW.QComboBox()
+            cur = ui.bolt_length()
+            _pick(self.cb_len, ["%g" % l for l in self.lengths],
+                  "%g" % cur if cur else "")
+            f.addRow("Length [mm]", self.cb_len)
+            self.ck_custom = QW.QCheckBox("Custom Length")
+            self.ck_custom.setChecked(bool(m.get("len_custom")))
+            self.ck_custom.toggled.connect(self._custom)
+            f.addRow("", self.ck_custom)
+            self.sp_len = _dsp(1.0, 2000.0, float(cur or 0.0) or 50.0, 2,
+                               1.0)
+            f.addRow("Custom length [mm]", self.sp_len)
+            lay.addWidget(box)
+            lay.addLayout(_ok_cancel(self, self._accept))
+            self._custom()
+
+        def _custom(self, *_a):
+            on = self.ck_custom.isChecked()
+            self.sp_len.setEnabled(on)
+            self.cb_len.setEnabled(not on)
+
+        def _accept(self):
+            self.accept()
+            if self.ck_custom.isChecked():
+                self.ui.set_length(float(self.sp_len.value()), custom=True)
+                return
+            i = self.cb_len.currentIndex()
+            if 0 <= i < len(self.lengths):
+                self.ui.set_length(float(self.lengths[i]), custom=False)
+
+    class _BHoleDlg(QW.QDialog):
+        """Modify Length/Hole for a hole: the clearance hole's type, with
+        its designation and driven diameter, or the threaded hole's thread
+        and hole depths."""
+
+        def __init__(self, ui, which):
+            super(_BHoleDlg, self).__init__(_mw())
+            self.ui = ui
+            self.which = which
+            m = ui.model
+            self.setWindowTitle("Modify Length/Hole")
+            lay = QW.QVBoxLayout(self)
+            box = QW.QGroupBox("Modify Hole")
+            f = QW.QFormLayout(box)
+            self.cb_type = QW.QComboBox()
+            self.sp_td = self.sp_hd = None
+            if which == "clear":
+                _pick(self.cb_type, B.HOLE_FITS, m.get("hole_fit", "Normal"))
+                self.cb_type.currentIndexChanged.connect(self._live)
+                f.addRow("Type", self.cb_type)
+                self.lbl_des = QW.QLabel("")
+                f.addRow("Designation", self.lbl_des)
+                self.ed_d = _ro_field()
+                f.addRow("Hole Diameter [mm]", self.ed_d)
+            else:
+                _pick(self.cb_type, ["Threaded"], "Threaded")
+                self.cb_type.setEnabled(False)
+                f.addRow("Type", self.cb_type)
+                self.lbl_des = QW.QLabel("")
+                f.addRow("Designation", self.lbl_des)
+                self.ed_d = _ro_field()
+                f.addRow("Hole Diameter [mm]", self.ed_d)
+                st = ui.place_state()
+                td, hd = _bc_blind_depths(
+                    m, m.get("stack") or [],
+                    st["grip"] if st.get("ok") else float(m.get("L", 30.0)),
+                    ui.bolt_length())
+                self.sp_td = _dsp(0.1, 1000.0, td, 3, 1.0)
+                f.addRow("Thread Depth [mm]", self.sp_td)
+                self.sp_hd = _dsp(0.1, 1000.0, hd, 3, 1.0)
+                f.addRow("Hole Depth [mm]", self.sp_hd)
+            lay.addWidget(box)
+            lay.addLayout(_ok_cancel(self, self._accept))
+            self._live()
+
+        def _live(self, *_a):
+            m = dict(self.ui.model)
+            if self.which == "clear":
+                fit = self.cb_type.currentText() or "Normal"
+                dh = B.hole_diameter(m, fit)
+                self.lbl_des.setText(
+                    "ISO 273 %s, %s" % (fit.lower(), m.get("thread"))
+                    if B.lib_size(m) else
+                    "about 1.1 d - no ISO 273 row for %s" % m.get("thread"))
+                self.ed_d.setText("%.4g" % dh if dh else "")
+            else:
+                g = B.thread_of(m)
+                self.lbl_des.setText("%s x %g" % (m.get("thread"), g["p"])
+                                     if not isinstance(g, str) else "")
+                self.ed_d.setText("%.4g (tap drill d - p)" % B.tap_drill(m))
+
+        def _accept(self):
+            self.accept()
+            if self.which == "clear":
+                self.ui.set_hole_fit(self.cb_type.currentText() or "Normal")
+            else:
+                self.ui.set_hole_depths(float(self.sp_td.value()),
+                                        float(self.sp_hd.value()))
+
+    class _BTplDescDlg(QW.QDialog):
+        """Template Description: the name a template is kept under."""
+
+        def __init__(self, ui, old=None):
+            super(_BTplDescDlg, self).__init__(_mw())
+            self.ui = ui
+            self.old = old
+            self.setWindowTitle("Template Description")
+            lay = QW.QVBoxLayout(self)
+            self.ed = QW.QLineEdit()
+            self.ed.setText(old or ui.template_default_name())
+            lay.addWidget(self.ed)
+            lay.addLayout(_ok_cancel(self, self._accept))
+
+        def _accept(self):
+            name = str(self.ed.text()).strip()
+            self.accept()
+            if not name:
+                return
+            if self.old is None:
+                self.ui.template_add(name)
+            else:
+                self.ui.template_rename(self.old, name)
+
+    class _BTableValDlg(QW.QDialog):
+        """A factor table behind a "..." button: pick a row, and for a
+        friction table whether the joint is dry or lubricated, and its
+        value goes into the field. A range is read at its low end for the
+        joint friction - slip is what it guards against - and at its
+        middle for the thread and head friction."""
+
+        def __init__(self, ui, title, heads, rows, target, mode="low",
+                     note="", two_cols=True, value_of=None):
+            super(_BTableValDlg, self).__init__(_mw())
+            self.ui = ui
+            self.rows = rows
+            self.target = target
+            self.mode = mode
+            self.two = two_cols
+            self.value_of = value_of
+            self.setWindowTitle(title)
+            lay = QW.QVBoxLayout(self)
+            self.tree = QW.QTreeWidget()
+            self.tree.setColumnCount(len(heads))
+            self.tree.setHeaderLabels(list(heads))
+            self.items = []
+            for row in rows:
+                it = QW.QTreeWidgetItem([str(c) for c in row])
+                self.tree.addTopLevelItem(it)
+                self.items.append(it)
+            lay.addWidget(self.tree)
+            self.rb_dry = self.rb_lub = None
+            if two_cols:
+                rr = QW.QHBoxLayout()
+                self.rb_dry = QW.QRadioButton(heads[1])
+                self.rb_dry.setChecked(True)
+                rr.addWidget(self.rb_dry)
+                self.rb_lub = QW.QRadioButton(heads[2])
+                rr.addWidget(self.rb_lub)
+                rr.addStretch(1)
+                lay.addLayout(rr)
+            if note:
+                lb = QW.QLabel(note)
+                lb.setWordWrap(True)
+                lay.addWidget(lb)
+            lay.addLayout(_ok_cancel(self, self._accept))
+
+        def value(self):
+            it = self.tree.currentItem()
+            if it is None or it not in self.items:
+                return None
+            row = self.rows[self.items.index(it)]
+            if self.value_of is not None:
+                return self.value_of(row)
+            col = 2 if (self.rb_lub is not None
+                        and self.rb_lub.isChecked()) else 1
+            return B.table_value(row[col], self.mode)
+
+        def _accept(self):
+            v = self.value()
+            self.accept()
+            if v is not None:
+                self.ui.set_value(self.target, v)
+
+    class _BForceDlg(QW.QDialog):
+        """Force Input Factor: the four places a working load can enter
+        the plates, each with its picture and its n."""
+
+        def __init__(self, ui):
+            super(_BForceDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Force Input Factor")
+            lay = QW.QVBoxLayout(self)
+            grid = QW.QHBoxLayout()
+            self.rbs = []
+            # each radio sits in its own column under its picture, so the
+            # exclusivity is made explicit rather than left to Qt's
+            # same-parent rule
+            self.grp = QW.QButtonGroup(self)
+            cur = float(ui.model.get("n", 1.0))
+            for n, txt in B.FORCE_INPUT:
+                col = QW.QVBoxLayout()
+                col.addWidget(_BForcePic(n))
+                rb = QW.QRadioButton("n = %g" % n)
+                rb.setToolTip(txt)
+                rb.setChecked(abs(n - cur) < 1e-9)
+                self.grp.addButton(rb)
+                col.addWidget(rb)
+                self.rbs.append((n, rb))
+                grid.addLayout(col)
+            lay.addLayout(grid)
+            lb = QW.QLabel("The factor accounts for where the working load "
+                           "enters the connected materials: the part of "
+                           "the plates between the two planes it enters "
+                           "at is relieved, the rest goes with the bolt. "
+                           "To ignore it, use 1.")
+            lb.setWordWrap(True)
+            lay.addWidget(lb)
+            lay.addLayout(_ok_cancel(self, self._accept))
+
+        def _accept(self):
+            self.accept()
+            for n, rb in self.rbs:
+                if rb.isChecked():
+                    self.ui.set_value("n", n)
+                    return
+
+    class _BFactorsDlg(QW.QDialog):
+        """Factors Reference: what the five factors of the Calculation
+        tab mean and what they do, as the generator explains them."""
+
+        def __init__(self, ui):
+            super(_BFactorsDlg, self).__init__(_mw())
+            self.setWindowTitle("Factors Reference")
+            lay = QW.QVBoxLayout(self)
+            txt = QW.QPlainTextEdit()
+            txt.setReadOnly(True)
+            txt.setPlainText(
+                "Tightness Factor\n" + B.TIGHTNESS_NOTE + "\n\n"
+                "Force Input Factor\nUsed in the calculation of the "
+                "prestress force: it accounts for where the working load "
+                "acts in the connected materials. To ignore it, use 1.\n\n"
+                "Joint Friction Factor\nUsed in the calculation of the "
+                "working force: the friction between the connected "
+                "materials carries the tangent force.\n\n"
+                "Thread Friction Factor and Head Friction Factor\nUsed in "
+                "the calculation of the required tightening moment: the "
+                "friction in the thread, and under the head or the nut.")
+            lay.addWidget(txt)
+            row = QW.QHBoxLayout()
+            row.addStretch(1)
+            ok = QW.QPushButton("OK")
+            ok.clicked.connect(self.accept)
+            row.addWidget(ok)
+            lay.addLayout(row)
+
+    class _BSafetyDlg(QW.QDialog):
+        """Required Safety Degree: the recommended band for the joint's
+        cycle asymmetry, drawn, with the value to take."""
+
+        def __init__(self, ui):
+            super(_BSafetyDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Required Safety Degree")
+            lay = QW.QVBoxLayout(self)
+            self.canvases = []
+            self.model = ui.model
+            fr = ui.fres
+            self.r_cycle = (fr["rows"]["r"] if fr and not fr.get("fatal")
+                            else 0.0)
+            self.res = None
+            self.fres = fr
+            lay.addWidget(_BCanvas(self, "nf", 160))
+            lo, hi = B.recommended_nf(self.r_cycle)
+            lb = QW.QLabel("Recommended at r = %.3g: n_f = %.3g to %.3g. "
+                           "Reversed loading is less favourable than "
+                           "fluctuating, so the band narrows and falls as r "
+                           "rises." % (self.r_cycle, lo, hi))
+            lb.setWordWrap(True)
+            lay.addWidget(lb)
+            f = QW.QFormLayout()
+            self.sp = _dsp(1.0, 10.0, 0.5 * (lo + hi), 3, 0.05)
+            f.addRow("Required Safety Degree n_f", self.sp)
+            lay.addLayout(f)
+            lay.addLayout(_ok_cancel(self, self._accept))
+
+        def _accept(self):
+            self.accept()
+            self.ui.set_value("nf", float(self.sp.value()))
+
+    # ================================================= the generator
+    class _BUi(object):
+        """Everything the generator shows, on a plain QWidget so it can
+        be hosted in the Task panel or in a floating dialog."""
+
+        def __init__(self, on_done):
+            self.on_done = on_done
+            m = B.defaults()
+            m.update({"stack": [], "length": None, "len_custom": False,
+                      "hole_fit": "Normal", "td_user": None,
+                      "hd_user": None, "follow": False, "o1": None,
+                      "o2": None})
+            self.model = m
+            self.place = {}
+            self.res = None
+            self.fres = None
+            self.msgs = []
+            # Notes the panel itself makes go here and the next
+            # calculation carries them into the Summary. Written straight
+            # into self.msgs they would be thrown away by the
+            # recalculation that follows every edit.
+            self.pending = []
+            self.made = []
+            self.canvases = []
+            self._L_user_off = False
+            self._loading = True
+            self.root = self._build()
+            self._loading = False
+            self._sync_widgets()
+            self.calculate()
+
+        # ---- frame ---------------------------------------------------
+        def _build(self):
+            root = QW.QWidget()
+            try:
+                root.setWindowTitle("Bolted Connection Component Generator")
+            except Exception:
+                pass
+            lay = QW.QVBoxLayout(root)
+            top = QW.QHBoxLayout()
+            top.addStretch(1)
+            self.btn_calc_on = QW.QPushButton("Calculation")
+            self.btn_calc_on.setCheckable(True)
+            self.btn_calc_on.setChecked(True)
+            self.btn_calc_on.setToolTip("Enables/disables calculation")
+            self.btn_calc_on.toggled.connect(self._calc_on_changed)
+            top.addWidget(self.btn_calc_on)
+            lay.addLayout(top)
+            self.tabs = QW.QTabWidget()
+            self.tabs.addTab(self._design_tab(), "Design")
+            self.tabs.addTab(self._calc_tab(), "Calculation")
+            self.tabs.addTab(self._fat_tab(), "Fatigue Calculation")
+            try:
+                self.tabs.currentChanged.connect(self._tab_changed)
+            except Exception:
+                pass
+            split = QW.QHBoxLayout()
+            split.addWidget(self.tabs, 1)
+            self.results = self._results_pane()
+            split.addWidget(self.results)
+            lay.addLayout(split)
+            self.messages = self._messages_pane()
+            lay.addWidget(self.messages)
+
+            row = QW.QHBoxLayout()
+            self.btn_chev = QW.QPushButton(">>")
+            self.btn_chev.setToolTip("Show or hide the Results pane")
+            self.btn_chev.setMaximumWidth(34)
+            self.btn_chev.clicked.connect(self._toggle_results)
+            row.addWidget(self.btn_chev)
+            self.btn_msg = QW.QPushButton("v")
+            self.btn_msg.setToolTip("Show or hide the Summary of Messages")
+            self.btn_msg.setMaximumWidth(34)
+            self.btn_msg.clicked.connect(self._toggle_messages)
+            row.addWidget(self.btn_msg)
+            row.addWidget(_btn(
+                "Calculate", "Run the type of strength calculation chosen "
+                "on the Calculation tab - a design type designs - and fill "
+                "the Results pane.", self.calculate_button))
+            row.addStretch(1)
+            row.addWidget(_btn("OK", "Insert the bolted connection and "
+                               "close the generator.", self._ok))
+            row.addWidget(_btn("Cancel", "Close without inserting.",
+                               self._cancel))
+            row.addWidget(_btn("Apply", "Insert the bolted connection and "
+                               "keep the generator open for the next one.",
+                               self._apply))
+            lay.addLayout(row)
+            self.results.setVisible(False)
+            self.messages.setVisible(False)
+            return root
+
+        # ---- Design tab ---------------------------------------------
+        def _design_tab(self):
+            page = QW.QWidget()
+            lay = QW.QHBoxLayout(page)
+            m = self.model
+            left = QW.QVBoxLayout()
+
+            tb = QW.QGroupBox("Type")
+            tl = QW.QHBoxLayout(tb)
+            self.btn_conn = {}
+            for name, tip in (
+                    (B.CONN_THROUGH,
+                     "A through connection: holes through every plate, "
+                     "the bolt clamped by a nut."),
+                    (B.CONN_BLIND,
+                     "A blind connection: the last part is threaded and "
+                     "the bolt screws into it. Termination becomes the "
+                     "Blind Start Plane, where the threaded hole starts.")):
+                b = QW.QPushButton(name)
+                b.setCheckable(True)
+                b.setToolTip(tip)
+                b.toggled.connect(lambda on, n=name: self._conn_changed(n, on))
+                tl.addWidget(b)
+                self.btn_conn[name] = b
+            left.addWidget(tb)
+
+            pb = QW.QGroupBox("Placement")
+            pf = QW.QFormLayout(pb)
+            self.cb_place = QW.QComboBox()
+            self.cb_place.addItems(list(B.PLACEMENTS))
+            self.cb_place.setToolTip(
+                "Linear: two linear edges. Concentric: a circular edge. On "
+                "Point: a work point or vertex. By Hole: an existing hole, "
+                "which locks the position, the direction and the largest "
+                "diameter.")
+            self.cb_place.currentIndexChanged.connect(self._place_changed)
+            pf.addRow("", self.cb_place)
+            self.btn_start = _btn(
+                "Start Plane", "Select the face the connection starts on "
+                "(or a work plane). It also sets the direction.",
+                self._pick_start)
+            self.lbl_start = QW.QLabel("-")
+            pf.addRow(self.btn_start, self.lbl_start)
+            self.ref_w = []
+            for i in range(2):
+                b = _btn("Reference %d" % (i + 1), "", lambda i=i:
+                         self._pick_ref(i))
+                lb = QW.QLabel("-")
+                sp = _dsp(0.0, 10000.0, 0.0, 3, 1.0)
+                sp.setToolTip(
+                    "Distance of the hole centre from this edge - what "
+                    "the generator's 3D grip edits.")
+                sp.valueChanged.connect(lambda *_a, i=i:
+                                        self._dist_edited(i))
+                row = QW.QHBoxLayout()
+                row.addWidget(lb, 1)
+                row.addWidget(sp)
+                pf.addRow(b, row)
+                self.ref_w.append({"btn": b, "lbl": lb, "sp": sp})
+            self.ck_follow = QW.QCheckBox("Follow Pattern")
+            self.ck_follow.setToolTip(
+                "Insert a connection into every hole of the pattern the "
+                "picked hole belongs to, or at every point picked.")
+            self.ck_follow.toggled.connect(self._follow_changed)
+            pf.addRow("", self.ck_follow)
+            self.btn_end = _btn("Termination", "", self._pick_end)
+            self.lbl_end = QW.QLabel("-")
+            pf.addRow(self.btn_end, self.lbl_end)
+            left.addWidget(pb)
+
+            thb = QW.QGroupBox("Thread")
+            thf = QW.QFormLayout(thb)
+            self.cb_ttype = QW.QComboBox()
+            self.cb_ttype.addItems(list(B.THREAD_TYPES))
+            self.cb_ttype.currentIndexChanged.connect(self._ttype_changed)
+            thf.addRow("Thread", self.cb_ttype)
+            self.cb_dia = QW.QComboBox()
+            self.cb_dia.currentIndexChanged.connect(
+                lambda *_a: self._dia_changed(self.cb_dia))
+            thf.addRow("Diameter", self.cb_dia)
+            left.addWidget(thb)
+            left.addStretch(1)
+            lay.addLayout(left, 1)
+
+            right = QW.QVBoxLayout()
+            self.stack_tree = QW.QTreeWidget()
+            self.stack_tree.setColumnCount(1)
+            self.stack_tree.setHeaderLabels(["Bolted connection"])
+            self.stack_tree.setToolTip(
+                "The fasteners top to bottom, with the holes between. "
+                "Click \"Click to add a fastener\" to add one; select a row "
+                "and use the buttons below to change it.")
+            try:
+                self.stack_tree.currentItemChanged.connect(self._row_changed)
+                self.stack_tree.itemDoubleClicked.connect(self._row_double)
+            except Exception:
+                pass
+            right.addWidget(self.stack_tree, 1)
+            brow = QW.QHBoxLayout()
+            self.btn_more = _btn(
+                "...", "Fastener: the Table dialog, to choose another size "
+                "of it. Hold Alt on a bolt for Modify Length/Hole. Hole: "
+                "Modify Length/Hole.", self._row_more, 40)
+            brow.addWidget(self.btn_more)
+            self.btn_change = _btn(
+                "v", "Choose another fastener of the same kind from the "
+                "filtered library.", self._row_change, 40)
+            brow.addWidget(self.btn_change)
+            self.btn_delete = _btn(
+                "X", "Delete the component. Deleting the bolt deletes "
+                "every fastener with it.", self._row_delete, 40)
+            brow.addWidget(self.btn_delete)
+            brow.addStretch(1)
+            right.addLayout(brow)
+            right.addWidget(_BCanvas(self, "stack", 220))
+
+            mrow = QW.QHBoxLayout()
+            mrow.addStretch(1)
+            self.btn_dmore = QW.QPushButton("More >>")
+            self.btn_dmore.setToolTip("Show the Templates Library")
+            self.btn_dmore.clicked.connect(self._toggle_design_more)
+            mrow.addWidget(self.btn_dmore)
+            right.addLayout(mrow)
+            self.tpl_box = QW.QGroupBox("Templates Library")
+            tv = QW.QVBoxLayout(self.tpl_box)
+            self.tpl_list = QW.QListWidget()
+            try:
+                self.tpl_list.itemDoubleClicked.connect(
+                    lambda *_a: self._template_rename_dlg())
+            except Exception:
+                pass
+            tv.addWidget(self.tpl_list)
+            trow = QW.QHBoxLayout()
+            self.btn_tset = _btn("Set", "Apply the selected template to "
+                                 "the connection being designed.",
+                                 self.template_set)
+            self.btn_tadd = _btn("Add", "Add this connection to the "
+                                 "library - available once the placement "
+                                 "is complete.", self._template_add_dlg)
+            self.btn_tdel = _btn("Delete", "Delete the selected template.",
+                                 self.template_delete)
+            for b in (self.btn_tset, self.btn_tadd, self.btn_tdel):
+                trow.addWidget(b)
+            tv.addLayout(trow)
+            self.tpl_box.setVisible(False)
+            right.addWidget(self.tpl_box)
+            lay.addLayout(right, 1)
+            return page
+
+        # ---- Calculation tab ----------------------------------------
+        def _calc_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+            top = QW.QHBoxLayout()
+            self.cb_calc = QW.QComboBox()
+            self.cb_calc.addItems(list(B.CALC_TYPES))
+            self.cb_calc.setToolTip(
+                "Bolt Diameter Design, Bolt Number Design and Bolt Material "
+                "Design find the smallest diameter, the fewest bolts or "
+                "the weakest class that passes, when you press Calculate. "
+                "Check Calculation checks what you have.")
+            self.cb_calc.currentIndexChanged.connect(self._calc_type_changed)
+            top.addWidget(QW.QLabel("Type of Strength Calculation"))
+            top.addWidget(self.cb_calc, 1)
+            self.btn_fat_on = QW.QPushButton("Fatigue")
+            self.btn_fat_on.setCheckable(True)
+            self.btn_fat_on.setToolTip("Enables/disables fatigue calculation")
+            self.btn_fat_on.toggled.connect(self._fat_on_changed)
+            top.addWidget(self.btn_fat_on)
+            lay.addLayout(top)
+
+            cols = QW.QHBoxLayout()
+            left = QW.QVBoxLayout()
+            lb = QW.QGroupBox("Loads")
+            lf = QW.QFormLayout(lb)
+            self.sp_Fa = _dsp(0.0, 1e9, float(m["Fa"]), 2, 100.0)
+            self.sp_Fa.setToolTip("Maximum operating axial force on the "
+                                  "joint - on all the bolts together.")
+            self.sp_Fa.valueChanged.connect(lambda *_a: self._edited("Fa"))
+            lf.addRow("Max. Axial Force F_a [N]", self.sp_Fa)
+            self.sp_Ft = _dsp(0.0, 1e9, float(m["Ft"]), 2, 100.0)
+            self.sp_Ft.setToolTip("Maximum operating tangent force, carried "
+                                  "by friction between the plates.")
+            self.sp_Ft.valueChanged.connect(lambda *_a: self._edited("Ft"))
+            lf.addRow("Max. Tangent Force F_t [N]", self.sp_Ft)
+            krow = QW.QHBoxLayout()
+            self.sp_k = _dsp(0.1, 10.0, float(m["k"]), 3, 0.1)
+            self.sp_k.setToolTip(B.TIGHTNESS_NOTE)
+            self.sp_k.valueChanged.connect(lambda *_a: self._edited("k"))
+            krow.addWidget(self.sp_k, 1)
+            krow.addWidget(_btn("?", "Factors Reference",
+                                self._factors_dlg, 30))
+            lf.addRow("Tightness Factor k", krow)
+            nrow = QW.QHBoxLayout()
+            self.sp_n = _dsp(0.01, 1.0, float(m["n"]), 3, 0.05)
+            self.sp_n.valueChanged.connect(lambda *_a: self._edited("n"))
+            nrow.addWidget(self.sp_n, 1)
+            nrow.addWidget(_btn("...", "The four force input factors, with "
+                                "pictures.", self._force_dlg, 34))
+            lf.addRow("Force Input Factor n", nrow)
+            frow = QW.QHBoxLayout()
+            self.sp_f = _dsp(0.0, 2.0, float(m["f"]), 3, 0.01)
+            self.sp_f.valueChanged.connect(lambda *_a: self._edited("f"))
+            frow.addWidget(self.sp_f, 1)
+            frow.addWidget(_btn("...", "Friction factors of material "
+                                "pairs.", self._joint_fric_dlg, 34))
+            lf.addRow("Joint Friction Factor f", frow)
+            self.sp_ks = _dsp(0.1, 20.0, float(m["ks"]), 3, 0.1)
+            self.sp_ks.valueChanged.connect(lambda *_a: self._edited("ks"))
+            lf.addRow("Required Safety Factor k_s", self.sp_ks)
+            left.addWidget(lb)
+
+            pmb = QW.QGroupBox("Plates Material")
+            pmf = QW.QFormLayout(pmb)
+            self.cb_plate = QW.QComboBox()
+            self.cb_plate.addItems([r_["name"] for r_ in B.PLATE_MATERIALS])
+            self.cb_plate.currentIndexChanged.connect(self._plate_changed)
+            pmf.addRow("Material", self.cb_plate)
+            self.ck_plate = QW.QCheckBox("From database")
+            self.ck_plate.setChecked(True)
+            self.ck_plate.setToolTip(
+                "Ticked, the figures come from the database and their "
+                "fields are locked. Clear it to type your own.")
+            self.ck_plate.toggled.connect(self._plate_db)
+            pmf.addRow("", self.ck_plate)
+            self.sp_E2 = _dsp(1000.0, 1e6, float(m["E2"]), 1, 1000.0)
+            self.sp_E2.valueChanged.connect(lambda *_a: self._edited("E2"))
+            pmf.addRow("Modulus of Elasticity E_2 [MPa]", self.sp_E2)
+            left.addWidget(pmb)
+
+            jb = QW.QGroupBox("Joint Properties")
+            jf = QW.QFormLayout(jb)
+            lrow = QW.QHBoxLayout()
+            self.sp_L = _dsp(0.01, 10000.0, float(m["L"]), 3, 1.0)
+            self.sp_L.setToolTip("Functional width: the thickness of the "
+                                 "connected materials.")
+            self.sp_L.valueChanged.connect(lambda *_a: self._edited("L"))
+            lrow.addWidget(self.sp_L, 1)
+            self.ck_L = QW.QCheckBox("From placement")
+            self.ck_L.setToolTip(
+                "Ticked, the functional width is the distance between the "
+                "start plane and the termination. Clear it to type it.")
+            self.ck_L.toggled.connect(self._L_auto_changed)
+            lrow.addWidget(self.ck_L)
+            jf.addRow("Functional Width L [mm]", lrow)
+            left.addWidget(jb)
+            left.addStretch(1)
+            cols.addLayout(left, 1)
+
+            right = QW.QVBoxLayout()
+            right.addWidget(_BCanvas(self, "joint", 130))
+            right.addWidget(_BCanvas(self, "diagram", 150))
+            bb = QW.QGroupBox("Bolt")
+            bf = QW.QFormLayout(bb)
+            self.sp_z = _isp(1, B.Z_MAX, int(m["z"]))
+            self.sp_z.valueChanged.connect(lambda *_a: self._edited("z"))
+            bf.addRow("Bolt Number z", self.sp_z)
+            self.cb_dia2 = QW.QComboBox()
+            self.cb_dia2.setToolTip("The same thread as on the Design tab - "
+                                    "one thread, shown twice.")
+            self.cb_dia2.currentIndexChanged.connect(
+                lambda *_a: self._dia_changed(self.cb_dia2))
+            bf.addRow("Thread Diameter d", self.cb_dia2)
+            self.ed_p = _ro_field()
+            bf.addRow("Thread Pitch p [mm]", self.ed_p)
+            right.addWidget(bb)
+
+            bmb = QW.QGroupBox("Bolt Material")
+            bmf = QW.QFormLayout(bmb)
+            self.cb_bolt = QW.QComboBox()
+            self.cb_bolt.addItems([r_["name"] for r_ in B.BOLT_MATERIALS])
+            self.cb_bolt.currentIndexChanged.connect(self._bolt_mat_changed)
+            bmf.addRow("Material", self.cb_bolt)
+            self.ck_bolt = QW.QCheckBox("From database")
+            self.ck_bolt.setChecked(True)
+            self.ck_bolt.setToolTip(
+                "Ticked, the strengths, the modulus and the allowable "
+                "thread pressure come from the database for the class and "
+                "the nut material, and their fields are locked.")
+            self.ck_bolt.toggled.connect(self._bolt_db)
+            bmf.addRow("", self.ck_bolt)
+            self.sp_Sy = _dsp(1.0, 5000.0, float(m["Sy"]), 1, 10.0)
+            self.sp_Sy.valueChanged.connect(lambda *_a: self._edited("Sy"))
+            bmf.addRow("Yield Strength S_y [MPa]", self.sp_Sy)
+            self.sp_E1 = _dsp(1000.0, 1e6, float(m["E1"]), 1, 1000.0)
+            self.sp_E1.valueChanged.connect(lambda *_a: self._edited("E1"))
+            bmf.addRow("Modulus of Elasticity E_1 [MPa]", self.sp_E1)
+            self.sp_pA = _dsp(0.0, 5000.0, float(m["pA"]), 1, 5.0)
+            self.sp_pA.setToolTip(
+                "Compared with the thread pressure p_c = 4 F_max / (pi "
+                "(d^2 - D_1^2) 0.8 d/p). From the database it is the "
+                "class's figure for the nut material: a steel nut on a "
+                "through connection, the threaded plate on a blind one.")
+            self.sp_pA.valueChanged.connect(lambda *_a: self._edited("pA"))
+            bmf.addRow("Allowable Thread Pressure p_A [MPa]", self.sp_pA)
+            f1row = QW.QHBoxLayout()
+            self.sp_f1 = _dsp(0.0, 1.0, float(m["f1"]), 3, 0.01)
+            self.sp_f1.valueChanged.connect(lambda *_a: self._edited("f1"))
+            f1row.addWidget(self.sp_f1, 1)
+            f1row.addWidget(_btn("...", "Friction factors in the thread.",
+                                 lambda: self._thread_fric_dlg("f1"), 34))
+            bmf.addRow("Thread Friction Factor f_1", f1row)
+            f2row = QW.QHBoxLayout()
+            self.sp_f2 = _dsp(0.0, 1.0, float(m["f2"]), 3, 0.01)
+            self.sp_f2.valueChanged.connect(lambda *_a: self._edited("f2"))
+            f2row.addWidget(self.sp_f2, 1)
+            f2row.addWidget(_btn("...", "Friction factors under the head "
+                                 "or the nut.",
+                                 lambda: self._thread_fric_dlg("f2"), 34))
+            bmf.addRow("Head Friction Factor f_2", f2row)
+            right.addWidget(bmb)
+            cols.addLayout(right, 1)
+            lay.addLayout(cols)
+
+            mrow = QW.QHBoxLayout()
+            mrow.addStretch(1)
+            self.btn_cmore = QW.QPushButton("More >>")
+            self.btn_cmore.setToolTip("Show More Options: the mean and the "
+                                      "minimum bolt diameters")
+            self.btn_cmore.clicked.connect(self._toggle_calc_more)
+            mrow.addWidget(self.btn_cmore)
+            lay.addLayout(mrow)
+            self.more_box = QW.QGroupBox("More Options")
+            mf = QW.QFormLayout(self.more_box)
+            r1 = QW.QHBoxLayout()
+            self.sp_ds = _dsp(0.0, 1000.0, 0.0, 4, 0.1)
+            self.sp_ds.valueChanged.connect(lambda *_a: self._edited("ds"))
+            r1.addWidget(self.sp_ds, 1)
+            self.ck_ds = QW.QCheckBox("Auto")
+            self.ck_ds.setChecked(True)
+            self.ck_ds.setToolTip("Ticked, the mean diameter is the "
+                                  "thread's stress-area diameter.")
+            self.ck_ds.toggled.connect(lambda *_a: self._diam_auto("ds"))
+            r1.addWidget(self.ck_ds)
+            mf.addRow("Mean Bolt Diameter d_s [mm]", r1)
+            r2 = QW.QHBoxLayout()
+            self.sp_dmin = _dsp(0.0, 1000.0, 0.0, 4, 0.1)
+            self.sp_dmin.valueChanged.connect(
+                lambda *_a: self._edited("dmin"))
+            r2.addWidget(self.sp_dmin, 1)
+            self.ck_dmin = QW.QCheckBox("Auto")
+            self.ck_dmin.setChecked(True)
+            self.ck_dmin.setToolTip("Ticked, the minimum diameter is the "
+                                    "thread's root diameter d_3.")
+            self.ck_dmin.toggled.connect(lambda *_a: self._diam_auto("dmin"))
+            r2.addWidget(self.ck_dmin)
+            mf.addRow("Min. Bolt Diameter d_min [mm]", r2)
+            self.more_box.setVisible(False)
+            lay.addWidget(self.more_box)
+            lay.addStretch(1)
+            return page
+
+        # ---- Fatigue Calculation tab --------------------------------
+        def _fat_tab(self):
+            page = QW.QWidget()
+            lay = QW.QHBoxLayout(page)
+            m = self.model
+            left = QW.QVBoxLayout()
+            lb = QW.QGroupBox("Loads")
+            lf = QW.QFormLayout(lb)
+            self.cb_load = QW.QComboBox()
+            self.cb_load.addItems(list(B.LOAD_TYPES))
+            self.cb_load.setToolTip(
+                "Repeated: the axial force goes from zero to its maximum "
+                "and back. Fluctuated: from a lower force to the maximum.")
+            self.cb_load.currentIndexChanged.connect(self._load_changed)
+            lf.addRow("Type of loading", self.cb_load)
+            self.ed_Fh = _ro_field()
+            self.ed_Fh.setToolTip("The Max. Axial Force of the Calculation "
+                                  "tab is the upper cycle load.")
+            lf.addRow("Max. Axial Force F_h [N]", self.ed_Fh)
+            self.sp_Fn = _dsp(0.0, 1e9, float(m["Fa_min"]), 2, 100.0)
+            self.sp_Fn.valueChanged.connect(
+                lambda *_a: self._edited("Fa_min"))
+            lf.addRow("Min. Axial Force F_n [N]", self.sp_Fn)
+            left.addWidget(lb)
+
+            cb = QW.QGroupBox("Calculation Parameters")
+            cf = QW.QFormLayout(cb)
+            self.cp = {}
+            for key, lab, unit in (
+                    ("Fm", "Mean cycle load F_m", "N"),
+                    ("Fa", "Load amplitude F_a", "N"),
+                    ("Fx", "Max. calculated load F_m + eta F_a", "N"),
+                    ("Fbm", "Mean bolt force", "N"),
+                    ("Fbh", "Upper bolt force", "N"),
+                    ("sm", "Mean cycle stress sigma_m", "MPa"),
+                    ("sh", "Upper cycle stress sigma_h", "MPa"),
+                    ("sa", "Stress amplitude sigma_a", "MPa"),
+                    ("ph", "Pressure in the nut thread p_h", "MPa")):
+                e = _ro_field()
+                cf.addRow("%s [%s]" % (lab, unit), e)
+                self.cp[key] = e
+            left.addWidget(cb)
+
+            ff = QW.QFormLayout()
+            erow = QW.QHBoxLayout()
+            self.sp_eta = _dsp(1.0, 5.0, float(m["eta"]), 3, 0.05)
+            self.sp_eta.valueChanged.connect(lambda *_a: self._edited("eta"))
+            erow.addWidget(self.sp_eta, 1)
+            erow.addWidget(_btn("...", "Recommended value of dynamic "
+                                "stroke factor", self._stroke_dlg, 34))
+            ff.addRow("Dynamic Stroke Factor eta", erow)
+            self.cb_life = QW.QComboBox()
+            _pick(self.cb_life, ["%g" % x for x in B.LIFE_PRESETS],
+                  "%g" % float(m["life"]))
+            self.cb_life.currentIndexChanged.connect(self._life_changed)
+            ff.addRow("Life of a Joint in Thousands Deflections", self.cb_life)
+            nrow = QW.QHBoxLayout()
+            self.sp_nf = _dsp(1.0, 10.0, float(m["nf"]), 3, 0.05)
+            self.sp_nf.valueChanged.connect(lambda *_a: self._edited("nf"))
+            nrow.addWidget(self.sp_nf, 1)
+            nrow.addWidget(_btn("...", "Required Safety Degree",
+                                self._safety_dlg, 34))
+            ff.addRow("Required Safety Degree n_f", nrow)
+            left.addLayout(ff)
+            left.addStretch(1)
+            lay.addLayout(left, 1)
+
+            right = QW.QVBoxLayout()
+            sb = QW.QGroupBox("Strength Ratios")
+            sf = QW.QFormLayout(sb)
+            self.sp_Su = _dsp(1.0, 5000.0, float(m["Su"]), 1, 10.0)
+            self.sp_Su.valueChanged.connect(lambda *_a: self._edited("Su"))
+            sf.addRow("Ultimate Tensile Strength S_u [MPa]", self.sp_Su)
+            self.ed_Sy2 = _ro_field()
+            self.ed_Sy2.setToolTip("The yield strength of the Calculation "
+                                   "tab's bolt material.")
+            sf.addRow("Yield Strength S_y [MPa]", self.ed_Sy2)
+            right.addWidget(sb)
+            mb = QW.QGroupBox("Fatigue Strength Calculation method")
+            mv = QW.QVBoxLayout(mb)
+            self.cb_fmeth = QW.QComboBox()
+            self.cb_fmeth.addItems(list(B.FATIGUE_METHODS))
+            self.cb_fmeth.currentIndexChanged.connect(self._fmeth_changed)
+            mv.addWidget(self.cb_fmeth)
+            mv.addWidget(_BCanvas(self, "haigh", 170))
+            pr = QW.QFormLayout()
+            self.sp_psi = _dsp(0.0, 1.0, float(m["psi"]), 3, 0.01)
+            self.sp_psi.setToolTip("Depends on the joint material: 0.15 to "
+                                   "0.3 for traction and bending. Read by "
+                                   "the virtual mean stress curve.")
+            self.sp_psi.valueChanged.connect(lambda *_a: self._edited("psi"))
+            pr.addRow("Factor of Haigh diagram Narrowing psi", self.sp_psi)
+            mv.addLayout(pr)
+            right.addWidget(mb)
+            eb = QW.QGroupBox("Endurance Limit Calculation Parameters")
+            ef = QW.QFormLayout(eb)
+            serow = QW.QHBoxLayout()
+            self.sp_se = _dsp(0.0, 5000.0, 0.0, 2, 5.0)
+            self.sp_se.valueChanged.connect(
+                lambda *_a: self._edited("se_basic"))
+            serow.addWidget(self.sp_se, 1)
+            self.ck_se = QW.QCheckBox("Auto")
+            self.ck_se.setChecked(True)
+            self.ck_se.setToolTip("Ticked, 0.4 S_u: the basic endurance "
+                                  "limit of a test bar. Clear it to type "
+                                  "your own.")
+            self.ck_se.toggled.connect(self._se_auto)
+            serow.addWidget(self.ck_se)
+            ef.addRow("Basic Endurance Limit Material sigma'_e [MPa]", serow)
+            kerow = QW.QHBoxLayout()
+            self.sp_ke = _dsp(0.05, 1.0, float(m["ke"]), 4, 0.01)
+            self.sp_ke.setToolTip("k_e = 1/K, K the fatigue-strength "
+                                  "reduction factor of the thread.")
+            self.sp_ke.valueChanged.connect(lambda *_a: self._edited("ke"))
+            kerow.addWidget(self.sp_ke, 1)
+            kerow.addWidget(_btn("...", "Fatigue-strength reduction "
+                                 "factors K of threaded parts.",
+                                 self._ke_dlg, 34))
+            ef.addRow("Modifying Factor of Stress Concentration k_e", kerow)
+            self.sp_kf = _dsp(0.05, 2.0, float(m["kf"]), 3, 0.05)
+            self.sp_kf.valueChanged.connect(lambda *_a: self._edited("kf"))
+            ef.addRow("Miscellaneous-effects Factor k_f", self.sp_kf)
+            right.addWidget(eb)
+            lay.addLayout(right, 1)
+            return page
+
+        # ---- panes ---------------------------------------------------
+        def _results_pane(self):
+            box = QW.QGroupBox("Results")
+            v = QW.QVBoxLayout(box)
+            self.res_tree = QW.QTreeWidget()
+            self.res_tree.setColumnCount(3)
+            self.res_tree.setHeaderLabels(["Quantity", "Value", "Unit"])
+            for i, wd in enumerate((300, 100, 54)):
+                try:
+                    self.res_tree.setColumnWidth(i, wd)
+                except Exception:
+                    pass
+            v.addWidget(self.res_tree)
+            self.res_verdict = QW.QLabel("")
+            self.res_verdict.setWordWrap(True)
+            v.addWidget(self.res_verdict)
+            try:
+                box.setMinimumWidth(470)
+            except Exception:
+                pass
+            return box
+
+        def _messages_pane(self):
+            box = QW.QGroupBox("Summary of Messages")
+            v = QW.QVBoxLayout(box)
+            self.msg_box = QW.QPlainTextEdit()
+            self.msg_box.setReadOnly(True)
+            self.msg_box.setMinimumHeight(110)
+            v.addWidget(self.msg_box)
+            return box
+
+        def _toggle_results(self):
+            self.results.setVisible(not self.results.isVisible())
+            self.btn_chev.setText("<<" if self.results.isVisible() else ">>")
+
+        def _toggle_messages(self):
+            self.messages.setVisible(not self.messages.isVisible())
+            self.btn_msg.setText("^" if self.messages.isVisible() else "v")
+
+        def _toggle_design_more(self):
+            on = not self.tpl_box.isVisible()
+            self.tpl_box.setVisible(on)
+            self.btn_dmore.setText("<< Less" if on else "More >>")
+            if on:
+                self._fill_templates()
+
+        def _toggle_calc_more(self):
+            on = not self.more_box.isVisible()
+            self.more_box.setVisible(on)
+            self.btn_cmore.setText("<< Less" if on else "More >>")
+
+        def note(self, txt):
+            self.msgs = [txt]
+            self._show_messages()
+
+        def say(self, txt):
+            """Put a line at the FRONT of the Summary and keep the rest."""
+            self.msgs = [txt] + list(self.msgs)
+            self._show_messages()
+            if not self.messages.isVisible():
+                self._toggle_messages()
+
+        def _tab_changed(self, *_a):
+            self._show_results()
+
+        # ---- placement -------------------------------------------------
+        def place_state(self):
+            """Where the connection goes, from the references picked:
+            {"ok", "grip", "axis", "centers"} when complete, else
+            {"ok": False, "missing": [...]} or {"ok": False, "why": ...}."""
+            m = self.model
+            P = self.place
+            pl = m.get("placement", B.PLACE_CONCENTRIC)
+            blind = m.get("conn") == B.CONN_BLIND
+            missing = []
+            if "start" not in P:
+                missing.append("Start Plane")
+            refs = B.PLACE_REFS.get(pl, ())
+            keys = {B.PLACE_LINEAR: ("e1", "e2"),
+                    B.PLACE_CONCENTRIC: ("circle",),
+                    B.PLACE_POINT: ("points",),
+                    B.PLACE_HOLE: ("hole",)}.get(pl, ())
+            for nm, key in zip(refs, keys):
+                if key not in P:
+                    missing.append(nm)
+            if "end" not in P:
+                missing.append("Blind Start Plane" if blind
+                               else "Termination")
+            if missing:
+                return {"ok": False, "missing": missing}
+            g = B.grip(P["start"], P["end"])
+            if isinstance(g, str):
+                return {"ok": False, "missing": [], "why": g}
+            L, ax = g
+            st = P["start"]
+            if pl == B.PLACE_LINEAR:
+                o1, o2 = self.offsets()
+                c = B.linear_center(st, P["e1"], P["e2"], o1, o2,
+                                    P.get("inside", st["p"]))
+                if isinstance(c, str):
+                    return {"ok": False, "missing": [], "why": c}
+                centers = [c]
+            elif pl == B.PLACE_CONCENTRIC:
+                centers = [B.concentric_center(st, P["circle"])]
+            elif pl == B.PLACE_POINT:
+                centers = [B.project(P["points"][0], st)]
+            else:
+                pt, axis, r = P["hole"]
+                if abs(B._vdot(B._vunit(axis), st["n"])) < B.PARALLEL_COS:
+                    return {"ok": False, "missing": [],
+                            "why": "The hole picked is not square to the "
+                                   "start plane."}
+                centers = [B.project(pt, st)]
+            if m.get("follow") and pl != B.PLACE_LINEAR:
+                more = self.pattern_candidates()
+                if len(more) > 1:
+                    # the picked one first, the rest of the pattern after
+                    first = centers[0]
+                    centers = [first] + [q for q in more if B._vlen(
+                        B._vsub(q, first)) > 1e-6]
+            return {"ok": True, "grip": L, "axis": ax, "centers": centers}
+
+        def pattern_candidates(self):
+            """The centres Follow Pattern would use: every point picked;
+            every hole of the picked one's radius square to the start
+            plane; every circular edge of the picked one's radius lying in
+            the start plane."""
+            P = self.place
+            pl = self.model.get("placement")
+            st = P.get("start")
+            if st is None:
+                return []
+            if pl == B.PLACE_POINT:
+                return [B.project(q, st) for q in P.get("points", [])]
+            if pl == B.PLACE_HOLE and "hole" in P:
+                return B.pattern_centers(st, P.get("holes", []),
+                                         P["hole"][2])
+            if pl == B.PLACE_CONCENTRIC and "circle" in P:
+                return B.pattern_centers(st, P.get("circles", []),
+                                         P["circle_r"], on_plane=True)
+            return []
+
+        def pattern_count(self):
+            return len(self.pattern_candidates())
+
+        def offsets(self):
+            """The two edge distances of a Linear placement: the typed
+            ones, else one and a half clearance holes from each edge."""
+            m = self.model
+            dh = B.hole_diameter(m, m.get("hole_fit", "Normal")) or 10.0
+            dflt = float(math.ceil(1.5 * dh))
+            return (float(m["o1"]) if m.get("o1") is not None else dflt,
+                    float(m["o2"]) if m.get("o2") is not None else dflt)
+
+        def _pick_start(self):
+            for obj, sub, nm in _selection():
+                pl, inside = _plane_of(obj, sub)
+                if pl is not None:
+                    self.place["start"] = pl
+                    self.place["inside"] = inside
+                    self.place["start_name"] = "%s %s" % (_obj_name(obj), nm)
+                    self.pending.append(
+                        "Start Plane: %s. The connection goes in from it."
+                        % self.place["start_name"].strip())
+                    self._placement_moved()
+                    return
+            self.note("Select a planar face or a work plane in the 3D view "
+                      "and press Start Plane again.")
+
+        def _pick_end(self):
+            blind = self.model.get("conn") == B.CONN_BLIND
+            what = "Blind Start Plane" if blind else "Termination"
+            for obj, sub, nm in _selection():
+                pl, _inside = _plane_of(obj, sub)
+                if pl is not None:
+                    self.place["end"] = pl
+                    self.place["end_name"] = "%s %s" % (_obj_name(obj), nm)
+                    self.pending.append("%s: %s." % (
+                        what, self.place["end_name"].strip()))
+                    self._placement_moved()
+                    return
+            self.note("Select the %s - a planar face or a work plane - in "
+                      "the 3D view and press %s again."
+                      % ("face where the threaded hole starts" if blind
+                         else "face on the far side of the plates", what))
+
+        def _pick_ref(self, i):
+            pl = self.model.get("placement", B.PLACE_CONCENTRIC)
+            sel = _selection()
+            if pl == B.PLACE_LINEAR:
+                for obj, sub, nm in sel:
+                    if sub is not None and _kind(sub, "Curve") in (
+                            "Line", "LineSegment"):
+                        try:
+                            vs = sub.Vertexes
+                            e = (_vec(vs[0].Point), _vec(vs[-1].Point))
+                        except Exception:
+                            continue
+                        self.place["e%d" % (i + 1)] = e
+                        self.place["e%d_name" % (i + 1)] = "%s %s" % (
+                            _obj_name(obj), nm)
+                        self.pending.append("Linear Edge %d: %s." % (
+                            i + 1, self.place["e%d_name" % (i + 1)].strip()))
+                        self._placement_moved()
+                        return
+                self.note("Select a straight edge in the 3D view and press "
+                          "Linear Edge %d again." % (i + 1))
+                return
+            if pl == B.PLACE_CONCENTRIC:
+                for obj, sub, nm in sel:
+                    if sub is not None and _kind(sub, "Curve") == "Circle":
+                        c = sub.Curve
+                        self.place["circle"] = _vec(c.Center)
+                        self.place["circle_r"] = float(c.Radius)
+                        self.place["circle_name"] = "%s %s" % (
+                            _obj_name(obj), nm)
+                        circles = []
+                        try:
+                            for e in obj.Shape.Edges:
+                                if _kind(e, "Curve") == "Circle":
+                                    ec = e.Curve
+                                    circles.append((_vec(ec.Center),
+                                                    _vec(ec.Axis),
+                                                    float(ec.Radius)))
+                        except Exception:
+                            circles = []
+                        self.place["circles"] = circles
+                        # "by default, bolted connections are inserted
+                        # into every patterned hole"
+                        self.model["follow"] = self.pattern_count() > 1
+                        self.pending.append(
+                            "Circular Reference: %s, %.4g mm across."
+                            % (self.place["circle_name"].strip(),
+                               2.0 * float(c.Radius)))
+                        self._placement_moved()
+                        return
+                self.note("Select a circular edge in the 3D view and press "
+                          "Circular Reference again.")
+                return
+            if pl == B.PLACE_POINT:
+                pts = []
+                for obj, sub, nm in sel:
+                    try:
+                        if sub is not None and getattr(
+                                sub, "ShapeType", "") == "Vertex":
+                            pts.append(_vec(sub.Point))
+                        elif sub is None and len(obj.Shape.Vertexes) == 1:
+                            # a work point, Part::Vertex or Draft point
+                            pts.append(_vec(obj.Shape.Vertexes[0].Point))
+                    except Exception:
+                        continue
+                if not pts:
+                    self.note("Select one or more points (vertices or work "
+                              "points) in the 3D view and press Point "
+                              "again.")
+                    return
+                self.place["points"] = pts
+                # "by default, bolted connections are inserted into every
+                # sketched point"
+                self.model["follow"] = len(pts) > 1
+                self.pending.append(
+                    "Point: %d picked%s." % (
+                        len(pts), "" if len(pts) == 1 else
+                        " - Follow Pattern puts a connection on each"))
+                self._placement_moved()
+                return
+            for obj, sub, nm in sel:
+                if sub is not None and _kind(sub, "Surface") == "Cylinder":
+                    s_ = sub.Surface
+                    hole = (_vec(s_.Center), _vec(s_.Axis), float(s_.Radius))
+                    holes = []
+                    try:
+                        for f in obj.Shape.Faces:
+                            if _kind(f, "Surface") == "Cylinder":
+                                fs = f.Surface
+                                holes.append((_vec(fs.Center), _vec(fs.Axis),
+                                              float(fs.Radius)))
+                    except Exception:
+                        holes = [hole]
+                    self.place["hole"] = hole
+                    self.place["holes"] = holes
+                    self.place["hole_name"] = "%s %s" % (_obj_name(obj), nm)
+                    self._hole_limits(2.0 * hole[2])
+                    self._placement_moved()
+                    return
+            self.note("Select the cylindrical face of an existing hole in "
+                      "the 3D view and press Existing Hole again.")
+
+        def _hole_limits(self, dia):
+            """By Hole locks the largest diameter to the hole picked."""
+            m = self.model
+            best = B.max_thread_for_hole(m, dia, m.get("hole_fit", "Normal"))
+            if best is None:
+                self.pending.append(
+                    "Existing Hole: %.4g mm across - too small for any %s "
+                    "thread's %s clearance hole." % (
+                        dia, m.get("ttype"),
+                        m.get("hole_fit", "Normal").lower()))
+                return
+            names = B.thread_names(m.get("ttype", B.THREAD_ISO))
+            cur = m.get("thread")
+            too_big = (cur not in names
+                       or names.index(cur) > names.index(best))
+            if too_big:
+                self.pending.append(
+                    "Existing Hole: %.4g mm across. %s was too big for it; "
+                    "the diameter is now %s, the largest whose %s clearance "
+                    "hole fits." % (dia, m.get("thread"), best,
+                                    m.get("hole_fit", "Normal").lower()))
+                self._set_thread(best)
+            else:
+                self.pending.append(
+                    "Existing Hole: %.4g mm across, which takes up to %s."
+                    % (dia, best))
+
+        def _placement_moved(self):
+            st = self.place_state()
+            if st.get("ok") and not self._L_user_off:
+                self.model["L_auto"] = True
+            self._sync_widgets()
+            self.calculate()
+
+        def _place_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["placement"] = self.cb_place.currentText()
+            for k in ("e1", "e2", "circle", "circles", "points", "hole",
+                      "holes"):
+                self.place.pop(k, None)
+            self._sync_widgets()
+            self.calculate()
+
+        def _dist_edited(self, i):
+            if self._loading:
+                return
+            self.model["o%d" % (i + 1)] = float(self.ref_w[i]["sp"].value())
+            self.calculate()
+
+        def _follow_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["follow"] = bool(self.ck_follow.isChecked())
+            self.calculate()
+
+        def _conn_changed(self, name, on):
+            if self._loading:
+                return
+            m = self.model
+            if not on or m.get("conn") == name:
+                # one of the two is always on: clicking the one that is
+                # on leaves it on
+                self._sync_widgets()
+                return
+            m["conn"] = name
+            if name == B.CONN_BLIND:
+                # nothing goes below a blind connection's holes
+                m["stack"] = [x for x in m.get("stack") or []
+                              if x["slot"] == "top"]
+            # the termination of one is not the blind start plane of the
+            # other: it is picked again
+            self.place.pop("end", None)
+            self._reset_length()
+            self._sync_db()
+            self._sync_widgets()
+            self.calculate()
+
+        # ---- thread ----------------------------------------------------
+        def _ttype_changed(self, *_a):
+            if self._loading:
+                return
+            tt = self.cb_ttype.currentText()
+            names = B.thread_names(tt)
+            m = self.model
+            m["ttype"] = tt
+            # keep the size nearest the old one
+            old = B.thread_lookup(B.THREAD_ISO if tt == B.THREAD_UN
+                                  else B.THREAD_UN, m.get("thread"))
+            want = names[0]
+            if old:
+                want = min(B.thread_series(tt),
+                           key=lambda r_: abs(r_[1] - old[0]))[0]
+            self._set_thread(want)
+            self._sync_widgets()
+            self.calculate()
+
+        def _dia_changed(self, cb):
+            if self._loading:
+                return
+            i = cb.currentIndex()
+            names = self._dia_names()
+            if 0 <= i < len(names):
+                self._set_thread(names[i])
+                self._sync_widgets()
+                self.calculate()
+
+        def _dia_names(self):
+            """The diameters offered: the type's series, up to the largest
+            an existing hole takes when By Hole has one."""
+            m = self.model
+            names = B.thread_names(m.get("ttype", B.THREAD_ISO))
+            if m.get("placement") == B.PLACE_HOLE and "hole" in self.place:
+                best = B.max_thread_for_hole(
+                    m, 2.0 * self.place["hole"][2],
+                    m.get("hole_fit", "Normal"))
+                if best in names:
+                    names = names[:names.index(best) + 1]
+            return names
+
+        def _set_thread(self, name):
+            m = self.model
+            if m.get("thread") == name:
+                return
+            m["thread"] = name
+            m["ds_auto"] = True
+            m["dmin_auto"] = True
+            # "When you change a diameter value, the generator selects a
+            # bolt that meets the new criteria": the length is fitted again
+            self._reset_length()
+            if m.get("conn") == B.CONN_BLIND:
+                m["td_user"] = m["hd_user"] = None
+
+        def _reset_length(self):
+            self.model["length"] = None
+            self.model["len_custom"] = False
+
+        # ---- the fastener stack ----------------------------------------
+        def bolt_length(self):
+            """The bolt's length in force: the one chosen, else the
+            shortest offered one that reaches through the stack."""
+            m = self.model
+            stack = m.get("stack") or []
+            if not any(x["kind"] == "bolt" for x in stack) or \
+                    B.lib_size(m) is None:
+                return None
+            if m.get("length"):
+                return float(m["length"])
+            st = self.place_state()
+            grip_len = st["grip"] if st.get("ok") else float(m.get("L", 0.0))
+            l, _why = B.fit_length(m, stack, grip_len)
+            return float(l) if l else None
+
+        def add_fastener(self, fid, slot):
+            m = self.model
+            stack, why = B.stack_add(m.get("stack") or [], fid, slot)
+            if why:
+                self.pending.append(why)
+            else:
+                m["stack"] = stack
+                if not m.get("len_custom"):
+                    m["length"] = None
+            self._fill_stack()
+            self.calculate()
+
+        def change_fastener(self, i, fid):
+            m = self.model
+            m["stack"] = B.stack_replace(m.get("stack") or [], i, fid)
+            if m["stack"][i]["kind"] == "bolt" and not m.get("len_custom"):
+                m["length"] = None
+            self._fill_stack()
+            self.calculate()
+
+        def delete_fastener(self, i):
+            m = self.model
+            stack = m.get("stack") or []
+            if 0 <= i < len(stack) and stack[i]["kind"] == "bolt":
+                self.pending.append("The bolt was deleted, and every "
+                                    "fastener with it.")
+                self._reset_length()
+            m["stack"] = B.stack_remove(stack, i)
+            if not m.get("len_custom"):
+                m["length"] = None
+            self._fill_stack()
+            self.calculate()
+
+        def set_length(self, l, custom=False):
+            self.model["length"] = float(l)
+            self.model["len_custom"] = bool(custom)
+            self.pending.append("Bolt length: %g mm%s." % (
+                l, " (a custom length - shown green)" if custom else ""))
+            self._fill_stack()
+            self.calculate()
+
+        def set_hole_fit(self, fit):
+            self.model["hole_fit"] = fit
+            self.pending.append("Clearance hole: ISO 273 %s, %.4g mm." % (
+                fit.lower(), B.hole_diameter(self.model, fit)))
+            self._fill_stack()
+            self.calculate()
+
+        def set_hole_depths(self, td, hd):
+            if hd < td:
+                self.pending.append(
+                    "A hole shallower than its thread cannot be tapped: the "
+                    "hole depth is raised to the %.4g mm thread." % td)
+                hd = td
+            self.model["td_user"] = float(td)
+            self.model["hd_user"] = float(hd)
+            self._fill_stack()
+            self.calculate()
+
+        def _rows(self):
+            """[(text, tag)] of the stack list, top to bottom."""
+            m = self.model
+            st = self.place_state()
+            if not st.get("ok"):
+                return [("Specify the placement first: %s" % (
+                    st.get("why") or ", ".join(st.get("missing", []))),
+                    ("none",))]
+            stack = list(m.get("stack") or [])
+            size = B.lib_size(m)
+            length = self.bolt_length()
+            rows = []
+            for i, x in enumerate(stack):
+                if x["slot"] != "top":
+                    continue
+                rows.append((self._item_text(x, size, length), ("item", i)))
+            if size is not None and B.offered("top", stack, m):
+                rows.append(("Click to add a fastener", ("add", "top")))
+            for tag, txt in self._hole_texts(st):
+                rows.append((txt, ("hole", tag)))
+            for i, x in enumerate(stack):
+                if x["slot"] != "bottom":
+                    continue
+                rows.append((self._item_text(x, size, length), ("item", i)))
+            if size is not None and B.offered("bottom", stack, m):
+                rows.append(("Click to add a fastener", ("add", "bottom")))
+            if size is None:
+                rows.append(("The library is ISO metric M3 to M36: %s has "
+                             "no fasteners in it" % m.get("thread"),
+                             ("none",)))
+            return rows
+
+        def _item_text(self, x, size, length):
+            f = B.fastener(x["id"])
+            if size is None:
+                return "%s (none for %s)" % (x["id"], self.model.get("thread"))
+            return "%s - %s" % (B.designation(x, self.model, length)
+                                if x["kind"] != "bolt" or length
+                                else "%s M%d (no length fits)" % (x["id"],
+                                                                  size),
+                                f["title"] if f else "")
+
+        def _hole_texts(self, st):
+            m = self.model
+            out = []
+            fit = m.get("hole_fit", "Normal")
+            if m.get("placement") == B.PLACE_HOLE:
+                out.append(("existing", "Existing hole, %.4g mm - %.4g mm "
+                            "deep" % (2.0 * self.place["hole"][2],
+                                      st["grip"])))
+            else:
+                out.append(("clear", "Clearance hole ISO 273 %s, %.4g mm - "
+                            "through %.4g mm" % (
+                                fit.lower(), B.hole_diameter(m, fit),
+                                st["grip"])))
+            if m.get("conn") == B.CONN_BLIND:
+                g = B.thread_of(m)
+                td, hd = _bc_blind_depths(m, m.get("stack") or [],
+                                          st["grip"], self.bolt_length())
+                out.append(("thread", "Threaded hole %s x %g - thread %.4g "
+                            "mm, drill %.4g mm to %.4g mm" % (
+                                m.get("thread"), g["p"], td,
+                                B.tap_drill(m), hd)))
+            return out
+
+        def _fill_stack(self):
+            was = self._loading
+            self._loading = True
+            try:
+                self.stack_tree.clear()
+                self.row_tags = []
+                for txt, tag in self._rows():
+                    it = QW.QTreeWidgetItem([txt])
+                    it.setData(0, ROLE, repr(tag))
+                    if tag[0] == "item" and self.model.get("len_custom") \
+                            and self.model["stack"][tag[1]]["kind"] == "bolt":
+                        it.setToolTip(0, "A custom length - green, as the "
+                                         "generator shows a user value.")
+                        try:
+                            it.setBackground(0, QtGui.QBrush(
+                                QtGui.QColor(60, 140, 60)))
+                        except Exception:
+                            pass
+                    self.stack_tree.addTopLevelItem(it)
+                    self.row_tags.append((it, tag))
+            finally:
+                self._loading = was
+            self._row_buttons(None)
+
+        def _tag_of(self, it):
+            for it_, tag in getattr(self, "row_tags", []):
+                if it_ is it:
+                    return tag
+            return None
+
+        def _row_changed(self, cur, *_a):
+            if self._loading:
+                return
+            tag = self._tag_of(cur)
+            self._row_buttons(tag)
+            if tag and tag[0] == "add":
+                self._later_add(tag[1])
+
+        def _later_add(self, slot):
+            _later(lambda: self._add_dlg(slot))
+
+        def _row_double(self, it, *_a):
+            tag = self._tag_of(it)
+            if tag and tag[0] == "item" and \
+                    self.model["stack"][tag[1]]["kind"] == "bolt":
+                self._len_dlg()
+            elif tag and tag[0] == "hole" and tag[1] != "existing":
+                self._hole_dlg(tag[1])
+
+        def _row_buttons(self, tag):
+            item = bool(tag) and tag[0] == "item"
+            hole = bool(tag) and tag[0] == "hole" and tag[1] != "existing"
+            self.btn_more.setEnabled(item or hole)
+            self.btn_change.setEnabled(item)
+            self.btn_delete.setEnabled(item)
+
+        def _current_tag(self):
+            return self._tag_of(self.stack_tree.currentItem())
+
+        def _row_more(self, alt=None):
+            tag = self._current_tag()
+            if not tag:
+                return
+            if alt is None:
+                alt = _alt_held()
+            if tag[0] == "item":
+                if alt and self.model["stack"][tag[1]]["kind"] == "bolt":
+                    self._len_dlg()
+                else:
+                    self._table_dlg(tag[1])
+            elif tag[0] == "hole" and tag[1] != "existing":
+                self._hole_dlg(tag[1])
+
+        def _row_change(self):
+            tag = self._current_tag()
+            if tag and tag[0] == "item":
+                self._add_dlg(None, replace=tag[1])
+
+        def _row_delete(self):
+            tag = self._current_tag()
+            if tag and tag[0] == "item":
+                self.delete_fastener(tag[1])
+
+        def _add_dlg(self, slot, replace=None):
+            try:
+                self.add_dlg_make(slot, replace).exec_()
+            except Exception as e:
+                self.note("The fastener list could not be opened: %s" % e)
+            try:
+                self.stack_tree.setCurrentItem(None)
+            except Exception:
+                pass
+
+        def add_dlg_make(self, slot, replace=None):
+            return _BFastDlg(self, slot, replace)
+
+        def _table_dlg(self, i):
+            try:
+                self.table_dlg_make(i).exec_()
+            except Exception as e:
+                self.note("The Table dialog could not be opened: %s" % e)
+
+        def table_dlg_make(self, i):
+            return _BTableDlg(self, i)
+
+        def _len_dlg(self):
+            try:
+                self.len_dlg_make().exec_()
+            except Exception as e:
+                self.note("Modify Length/Hole could not be opened: %s" % e)
+
+        def len_dlg_make(self):
+            return _BLenDlg(self)
+
+        def _hole_dlg(self, which):
+            try:
+                self.hole_dlg_make(which).exec_()
+            except Exception as e:
+                self.note("Modify Length/Hole could not be opened: %s" % e)
+
+        def hole_dlg_make(self, which):
+            return _BHoleDlg(self, which)
+
+        # ---- Templates Library --------------------------------------
+        def _tpl_param(self):
+            try:
+                return FreeCAD.ParamGet(TPL_PATH)
+            except Exception:
+                return None
+
+        def templates(self):
+            p = self._tpl_param()
+            if p is None:
+                return []
+            try:
+                return sorted(k[len(TPL_PREFIX):] for k in p.GetStrings()
+                              if k.startswith(TPL_PREFIX))
+            except Exception:
+                return []
+
+        def _fill_templates(self):
+            names = self.templates()
+            self.tpl_list.clear()
+            for n in names:
+                self.tpl_list.addItem(n)
+            last = ""
+            p = self._tpl_param()
+            if p is not None:
+                try:
+                    last = p.GetString("last", "")
+                except Exception:
+                    last = ""
+            # "the templates library remembers the recently used template"
+            if last in names:
+                self.tpl_list.setCurrentRow(names.index(last))
+            self.btn_tadd.setEnabled(bool(self.place_state().get("ok")))
+
+        def _tpl_current(self):
+            it = self.tpl_list.currentItem()
+            return it.text() if it is not None else None
+
+        def template_default_name(self):
+            m = self.model
+            ids = [x["id"] for x in m.get("stack") or []]
+            return "%s %s %s" % (m.get("conn"), m.get("thread"),
+                                 " + ".join(ids) if ids else "(no fasteners)")
+
+        def _template_add_dlg(self):
+            if not self.place_state().get("ok"):
+                self.note("Add is available once the geometry is complete: "
+                          "start plane, reference and termination.")
+                return
+            try:
+                self.tpl_dlg_make().exec_()
+            except Exception as e:
+                self.note("Template Description could not be opened: %s" % e)
+
+        def _template_rename_dlg(self):
+            old = self._tpl_current()
+            if old is None:
+                return
+            try:
+                self.tpl_dlg_make(old).exec_()
+            except Exception as e:
+                self.note("Template Description could not be opened: %s" % e)
+
+        def tpl_dlg_make(self, old=None):
+            return _BTplDescDlg(self, old)
+
+        def template_add(self, name):
+            p = self._tpl_param()
+            if p is None:
+                self.note("The Templates Library could not be opened.")
+                return
+            p.SetString(TPL_PREFIX + name, B.template_pack(self.model))
+            self.pending.append("Template \"%s\" added to the library."
+                                % name)
+            self._fill_templates()
+            self.calculate()
+
+        def template_rename(self, old, new):
+            p = self._tpl_param()
+            if p is None or old == new:
+                return
+            txt = p.GetString(TPL_PREFIX + old, "")
+            p.RemString(TPL_PREFIX + old)
+            p.SetString(TPL_PREFIX + new, txt)
+            self._fill_templates()
+
+        def template_set(self):
+            name = self._tpl_current()
+            p = self._tpl_param()
+            if name is None or p is None:
+                self.note("Select a template in the library, then Set.")
+                return
+            d = B.template_unpack(p.GetString(TPL_PREFIX + name, ""))
+            if d is None:
+                self.note("Template \"%s\" could not be read." % name)
+                return
+            m = self.model
+            if d.get("placement") and d["placement"] != m.get("placement"):
+                for k in ("e1", "e2", "circle", "circles", "points", "hole",
+                      "holes"):
+                    self.place.pop(k, None)
+            if d.get("conn") and d["conn"] != m.get("conn"):
+                self.place.pop("end", None)
+            thread = d.pop("thread", None)
+            m.update(d)
+            if thread:
+                self._set_thread(thread)
+            self._reset_length()
+            try:
+                p.SetString("last", name)
+            except Exception:
+                pass
+            self.pending.append("Template \"%s\" set." % name)
+            self._sync_db()
+            self._sync_widgets()
+            self.calculate()
+
+        def template_delete(self):
+            name = self._tpl_current()
+            p = self._tpl_param()
+            if name is None or p is None:
+                return
+            p.RemString(TPL_PREFIX + name)
+            self._fill_templates()
+
+        # ---- Calculation tab handlers -------------------------------
+        def _calc_on_changed(self, on=True, *_a):
+            if self._loading:
+                return
+            self.model["calc_on"] = bool(self.btn_calc_on.isChecked())
+            self._sync_widgets()
+            self.calculate()
+
+        def _fat_on_changed(self, on=True, *_a):
+            if self._loading:
+                return
+            self.model["fat_on"] = bool(self.btn_fat_on.isChecked())
+            self._sync_widgets()
+            self.calculate()
+
+        def _calc_type_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["calc"] = self.cb_calc.currentText()
+            if self.model["calc"] != B.CALC_CHECK:
+                self.pending.append(
+                    "%s runs when you press Calculate." % self.model["calc"])
+            self.calculate()
+
+        _SPIN = {"Fa": "sp_Fa", "Ft": "sp_Ft", "k": "sp_k", "n": "sp_n",
+                 "f": "sp_f", "ks": "sp_ks", "E2": "sp_E2", "L": "sp_L",
+                 "z": "sp_z", "Sy": "sp_Sy", "E1": "sp_E1", "pA": "sp_pA",
+                 "f1": "sp_f1", "f2": "sp_f2", "ds": "sp_ds",
+                 "dmin": "sp_dmin", "Fa_min": "sp_Fn", "eta": "sp_eta",
+                 "nf": "sp_nf", "Su": "sp_Su", "psi": "sp_psi",
+                 "se_basic": "sp_se", "ke": "sp_ke", "kf": "sp_kf"}
+
+        def _edited(self, key):
+            if self._loading:
+                return
+            w = getattr(self, self._SPIN[key])
+            v = w.value()
+            self.model[key] = int(v) if key == "z" else float(v)
+            if key == "L":
+                self.model["L_auto"] = False
+            self.calculate()
+
+        def set_value(self, key, v):
+            """A value a dialog picked: into the model and its field."""
+            self.model[key] = float(v)
+            was = self._loading
+            self._loading = True
+            try:
+                getattr(self, self._SPIN[key]).setValue(float(v))
+            finally:
+                self._loading = was
+            self.pending.append("%s = %.4g, from the table." % (key, v))
+            self.calculate()
+
+        def _L_auto_changed(self, *_a):
+            if self._loading:
+                return
+            on = bool(self.ck_L.isChecked())
+            self._L_user_off = not on
+            self.model["L_auto"] = on
+            self._sync_widgets()
+            self.calculate()
+
+        def _plate_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["plate"] = self.cb_plate.currentText()
+            self._sync_db()
+            self._sync_widgets()
+            self.calculate()
+
+        def _plate_db(self, *_a):
+            if self._loading:
+                return
+            self.model["plate_db"] = bool(self.ck_plate.isChecked())
+            self._sync_db()
+            self._sync_widgets()
+            self.calculate()
+
+        def _bolt_mat_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["bolt"] = self.cb_bolt.currentText()
+            self._sync_db()
+            self._sync_widgets()
+            self.calculate()
+
+        def _bolt_db(self, *_a):
+            if self._loading:
+                return
+            self.model["bolt_db"] = bool(self.ck_bolt.isChecked())
+            self._sync_db()
+            self._sync_widgets()
+            self.calculate()
+
+        def _diam_auto(self, key):
+            if self._loading:
+                return
+            ck = self.ck_ds if key == "ds" else self.ck_dmin
+            self.model[key + "_auto"] = bool(ck.isChecked())
+            if not ck.isChecked():
+                g = B.thread_of(self.model)
+                if not isinstance(g, str):
+                    # handed back at the thread's own figure, to edit
+                    self.model[key] = g["ds"] if key == "ds" else g["d3"]
+            self._sync_widgets()
+            self.calculate()
+
+        def _sync_db(self):
+            """Database figures into the model: the plates' modulus, the
+            bolt class's strengths and modulus, and the allowable thread
+            pressure of that class for the nut material in force."""
+            m = self.model
+            if m.get("plate_db"):
+                pm = B.plate_material(m.get("plate"))
+                if pm:
+                    m["E2"] = pm["E"]
+            if m.get("bolt_db"):
+                bm = B.bolt_material(m.get("bolt"))
+                if bm:
+                    m["Sy"], m["Su"], m["E1"] = bm["Sy"], bm["Su"], bm["E"]
+                    m["pA"] = B.allowable_thread_pressure(
+                        bm["cls"], B.nut_material(m))
+
+        # ---- Fatigue tab handlers -----------------------------------
+        def _load_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["load_type"] = self.cb_load.currentText()
+            self._sync_widgets()
+            self.calculate()
+
+        def _life_changed(self, *_a):
+            if self._loading:
+                return
+            try:
+                self.model["life"] = float(self.cb_life.currentText())
+            except ValueError:
+                return
+            self.calculate()
+
+        def _fmeth_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["fmethod"] = self.cb_fmeth.currentText()
+            self._sync_widgets()
+            self.calculate()
+
+        def _se_auto(self, *_a):
+            if self._loading:
+                return
+            on = bool(self.ck_se.isChecked())
+            self.model["se_auto"] = on
+            if not on:
+                self.model["se_basic"] = 0.4 * float(self.model.get("Su", 0))
+            self._sync_widgets()
+            self.calculate()
+
+        # ---- the factor dialogs -------------------------------------
+        def _exec(self, dlg_make, what):
+            try:
+                dlg_make().exec_()
+            except Exception as e:
+                self.note("%s could not be opened: %s" % (what, e))
+
+        def factors_dlg_make(self):
+            return _BFactorsDlg(self)
+
+        def _factors_dlg(self):
+            self._exec(self.factors_dlg_make, "Factors Reference")
+
+        def force_dlg_make(self):
+            return _BForceDlg(self)
+
+        def _force_dlg(self):
+            self._exec(self.force_dlg_make, "Force Input Factor")
+
+        def joint_fric_dlg_make(self):
+            return _BTableValDlg(
+                self, "Friction Factor", ("Materials", "Non-lubricated",
+                                          "Lubricated"),
+                B.JOINT_FRICTION, "f", "low",
+                "A range is taken at its low end: the joint friction is "
+                "what holds against slip. The page prints steel - brass "
+                "twice with different figures; both rows are kept.")
+
+        def _joint_fric_dlg(self):
+            self._exec(self.joint_fric_dlg_make, "Friction Factor")
+
+        def thread_fric_dlg_make(self, key="f1"):
+            return _BTableValDlg(
+                self, "Friction Factor in Thread" if key == "f1"
+                else "Head Friction Factor",
+                ("Surface", "Non-lubricated", "Lubricated"),
+                B.THREAD_FRICTION, key, "mid",
+                "A range is taken at its middle: its scatter runs both "
+                "ways. The coatings are the same on the bearing face "
+                "under the head or the nut.")
+
+        def _thread_fric_dlg(self, key):
+            self._exec(lambda: self.thread_fric_dlg_make(key),
+                       "Friction Factor")
+
+        def stroke_dlg_make(self):
+            return _BTableValDlg(
+                self, "Recommended value of dynamic stroke factor",
+                ("Dynamic stroke factor", "Operation"),
+                [("%.2f" % v, t) for v, t in B.STROKE_FACTORS], "eta",
+                two_cols=False, value_of=lambda row: float(row[0]),
+                note="The application factors of ISO 6336-1 for a uniform "
+                     "driver: the page gives no values of its own.")
+
+        def _stroke_dlg(self):
+            self._exec(self.stroke_dlg_make, "Dynamic stroke factor")
+
+        def ke_dlg_make(self):
+            return _BTableValDlg(
+                self, "Modifying Factor of Stress Concentration",
+                ("Thread", "K", "k_e = 1/K"),
+                [(t, "%.1f" % K, "%.4f" % (1.0 / K))
+                 for t, K in B.K_THREADS], "ke", two_cols=False,
+                value_of=lambda row: 1.0 / float(row[1]),
+                note="Fatigue-strength reduction factors of threaded parts "
+                     "(Shigley).")
+
+        def _ke_dlg(self):
+            self._exec(self.ke_dlg_make, "Stress concentration")
+
+        def safety_dlg_make(self):
+            return _BSafetyDlg(self)
+
+        def _safety_dlg(self):
+            self._exec(self.safety_dlg_make, "Required Safety Degree")
+
+        # ---- model -> widgets ----------------------------------------
+        def _sync_widgets(self):
+            was = self._loading
+            self._loading = True
+            try:
+                self._sync_widgets_()
+            finally:
+                self._loading = was
+            self._fill_stack()
+
+        def _sync_widgets_(self):
+            m = self.model
+            st = self.place_state()
+            if st.get("ok") and m.get("L_auto"):
+                m["L"] = st["grip"]
+            blind = m.get("conn") == B.CONN_BLIND
+            for name, b in self.btn_conn.items():
+                b.setChecked(name == m.get("conn"))
+            _pick(self.cb_place, B.PLACEMENTS, m.get("placement"))
+            pl = m.get("placement")
+            self.lbl_start.setText(self.place.get("start_name", "-").strip()
+                                   if "start" in self.place else "-")
+            refs = B.PLACE_REFS.get(pl, ())
+            keys = {B.PLACE_LINEAR: ("e1", "e2"),
+                    B.PLACE_CONCENTRIC: ("circle",),
+                    B.PLACE_POINT: ("points",),
+                    B.PLACE_HOLE: ("hole",)}.get(pl, ())
+            offs = self.offsets()
+            for i, w in enumerate(self.ref_w):
+                on = i < len(refs)
+                w["btn"].setVisible(on)
+                w["lbl"].setVisible(on)
+                w["sp"].setVisible(on and pl == B.PLACE_LINEAR)
+                if on:
+                    w["btn"].setText(refs[i])
+                    key = keys[i]
+                    if key in self.place:
+                        nm = self.place.get(key + "_name")
+                        if key == "points":
+                            nm = "%d point(s)" % len(self.place["points"])
+                        w["lbl"].setText((nm or "picked").strip())
+                    else:
+                        w["lbl"].setText("-")
+                    if pl == B.PLACE_LINEAR:
+                        w["sp"].setValue(offs[i])
+            self.ck_follow.setVisible(pl != B.PLACE_LINEAR)
+            self.ck_follow.setEnabled(self.pattern_count() > 1)
+            self.ck_follow.setChecked(bool(m.get("follow")))
+            self.btn_end.setText("Blind Start Plane" if blind
+                                 else "Termination")
+            self.btn_end.setToolTip(
+                "Select the plane where the threaded hole starts - the "
+                "face of the last part under the plates." if blind else
+                "Select the face on the far side of the plates. With the "
+                "start plane it sets the thickness clamped.")
+            self.lbl_end.setText(self.place.get("end_name", "-").strip()
+                                 if "end" in self.place else "-")
+            _pick(self.cb_ttype, B.THREAD_TYPES, m.get("ttype"))
+            names = self._dia_names()
+            if names and m.get("thread") not in names:
+                self._set_thread(names[-1])
+            labels = [_thread_label(m.get("ttype"), n) for n in names]
+            for cb in (self.cb_dia, self.cb_dia2):
+                _pick(cb, labels, _thread_label(m.get("ttype"),
+                                                m.get("thread")))
+            g = B.thread_of(m)
+            self.ed_p.setText("%.4g" % g["p"] if not isinstance(g, str)
+                              else "")
+            # Calculation tab
+            self.btn_calc_on.setChecked(bool(m.get("calc_on", True)))
+            self.btn_fat_on.setChecked(bool(m.get("fat_on")))
+            for i, on in ((1, m.get("calc_on", True)),
+                          (2, m.get("calc_on", True) and m.get("fat_on"))):
+                try:
+                    self.tabs.setTabEnabled(i, bool(on))
+                except Exception:
+                    pass
+            _pick(self.cb_calc, B.CALC_TYPES, m.get("calc"))
+            for key, attr in self._SPIN.items():
+                if key in ("ds", "dmin", "se_basic"):
+                    continue
+                try:
+                    getattr(self, attr).setValue(float(m.get(key, 0.0)))
+                except Exception:
+                    pass
+            self.ck_plate.setChecked(bool(m.get("plate_db")))
+            _pick(self.cb_plate, [r_["name"] for r_ in B.PLATE_MATERIALS],
+                  m.get("plate"))
+            self.cb_plate.setEnabled(bool(m.get("plate_db")))
+            _grey(self.sp_E2, m.get("plate_db"))
+            self.ck_bolt.setChecked(bool(m.get("bolt_db")))
+            _pick(self.cb_bolt, [r_["name"] for r_ in B.BOLT_MATERIALS],
+                  m.get("bolt"))
+            self.cb_bolt.setEnabled(bool(m.get("bolt_db")))
+            for w in (self.sp_Sy, self.sp_E1, self.sp_pA, self.sp_Su):
+                _grey(w, m.get("bolt_db"))
+            self.ck_L.setEnabled(bool(st.get("ok")))
+            self.ck_L.setChecked(bool(st.get("ok") and m.get("L_auto")))
+            _grey(self.sp_L, bool(st.get("ok") and m.get("L_auto")))
+            ds, dmin = (B.diameters(m, g) if not isinstance(g, str)
+                        else (0.0, 0.0))
+            self.ck_ds.setChecked(bool(m.get("ds_auto", True)))
+            self.ck_dmin.setChecked(bool(m.get("dmin_auto", True)))
+            self.sp_ds.setValue(ds)
+            self.sp_dmin.setValue(dmin)
+            _grey(self.sp_ds, m.get("ds_auto", True))
+            _grey(self.sp_dmin, m.get("dmin_auto", True))
+            # Fatigue tab
+            _pick(self.cb_load, B.LOAD_TYPES, m.get("load_type"))
+            self.sp_Fn.setEnabled(m.get("load_type") == B.LOAD_FLUCTUATED)
+            self.ed_Fh.setText("%.6g" % float(m.get("Fa", 0.0)))
+            _pick(self.cb_life, ["%g" % x for x in B.LIFE_PRESETS],
+                  "%g" % float(m.get("life", 1000)))
+            _pick(self.cb_fmeth, B.FATIGUE_METHODS, m.get("fmethod"))
+            self.sp_psi.setEnabled(m.get("fmethod") == B.FM_VIRTUAL)
+            self.ed_Sy2.setText("%.6g" % float(m.get("Sy", 0.0)))
+            self.ck_se.setChecked(bool(m.get("se_auto", True)))
+            self.sp_se.setValue(0.4 * float(m.get("Su", 0.0))
+                                if m.get("se_auto", True)
+                                else float(m.get("se_basic", 0.0)))
+            _grey(self.sp_se, m.get("se_auto", True))
+
+        # ---- the calculation -----------------------------------------
+        def calculate_button(self):
+            self.calculate(design=True)
+
+        def calculate(self, *_a, **kw):
+            if self._loading:
+                return
+            try:
+                self._calculate(bool(kw.get("design")))
+            except Exception as e:
+                self.msgs = ["The calculation stopped: %s" % e]
+                self.res = None
+                self.fres = None
+                self._show_results()
+                self._show_messages()
+
+        def _calculate(self, design=False):
+            m = self.model
+            st = self.place_state()
+            if st.get("ok") and m.get("L_auto"):
+                m["L"] = st["grip"]
+            msgs = list(self.pending)
+            self.pending = []
+            self.res = None
+            self.fres = None
+            if m.get("calc_on", True):
+                if design and m.get("calc") != B.CALC_CHECK:
+                    r, changes = B.calculate(m)
+                    if changes:
+                        thread = changes.pop("thread", None)
+                        m.update(changes)
+                        if thread:
+                            self._set_thread(thread)
+                        self._sync_widgets()
+                else:
+                    r = B.check(m)
+                    if m.get("calc") != B.CALC_CHECK and not design:
+                        msgs.append("%s runs when you press Calculate; the "
+                                    "results show the check of what is "
+                                    "there now." % m.get("calc"))
+                self.res = r
+                msgs += list(r.get("msgs", []))
+                if m.get("fat_on") and not r.get("fatal"):
+                    self.fres = B.fatigue(m, r)
+                    msgs += ["Fatigue: " + x if not x.startswith("Fatigue")
+                             else x for x in self.fres.get("msgs", [])]
+            else:
+                msgs.append("Calculation is switched off: the connection "
+                            "is placed without a strength check.")
+            msgs += self._design_msgs(st)
+            self.msgs = msgs
+            self._fill_stack()
+            self._sync_fatigue_fields()
+            self._mark_red()
+            self._show_results()
+            self._show_messages()
+            self._redraw()
+
+        def _design_msgs(self, st):
+            m = self.model
+            out = []
+            if not st.get("ok"):
+                out.append("Placement: %s" % (
+                    st.get("why") or "pick %s. The fasteners on the right "
+                    "are enabled once the placement is complete."
+                    % ", ".join(st.get("missing", []))))
+                return out
+            if len(st["centers"]) > 1 and len(st["centers"]) != int(
+                    m.get("z", 1)):
+                out.append("The placement puts %d bolts in; the strength "
+                           "calculation is for z = %d."
+                           % (len(st["centers"]), int(m.get("z", 1))))
+            if abs(float(m.get("L", 0.0)) - st["grip"]) > 1e-6:
+                out.append("The functional width %.4g mm is typed; the "
+                           "plates picked are %.4g mm thick."
+                           % (float(m.get("L", 0.0)), st["grip"]))
+            stack = m.get("stack") or []
+            size = B.lib_size(m)
+            if size is None:
+                out.append("The fastener library is ISO metric, M3 to M36, "
+                           "so %s has no bolt, washer or nut in it: the "
+                           "holes and the calculation still work."
+                           % m.get("thread"))
+                return out
+            if not any(x["kind"] == "bolt" for x in stack):
+                out.append("No bolt yet: click \"Click to add a fastener\" "
+                           "at the top of the list.")
+                return out
+            fid = [x for x in stack if x["kind"] == "bolt"][0]["id"]
+            need = B.stack_lengths(m, stack, st["grip"])
+            if m.get("length"):
+                l = float(m["length"])
+                if l + 1e-9 < need["need"]:
+                    out.append("The %g mm bolt is short: the stack needs "
+                               "%.4g mm." % (l, need["need"]))
+                b = B.thread_length(fid, size, l)
+                if l - b > need["shank_room"] + 1e-9:
+                    out.append("The %g mm bolt's plain shank (%.4g mm) "
+                               "runs past the %.4g mm the clamp gives it: "
+                               "the nut would bottom on the shank."
+                               % (l, l - b, need["shank_room"]))
+            else:
+                l, why = B.fit_length(m, stack, st["grip"])
+                if l is None:
+                    out.append(why)
+            if m.get("conn") != B.CONN_BLIND and not any(
+                    x["kind"] == "nut" for x in stack):
+                out.append("A through connection with no nut: add one at "
+                           "the bottom of the list.")
+            return out
+
+        def _sync_fatigue_fields(self):
+            fr = self.fres
+            for key, e in self.cp.items():
+                if fr and not fr.get("fatal") and key in fr["rows"]:
+                    e.setText("%.5g" % fr["rows"][key])
+                else:
+                    e.setText("")
+
+        def _mark_red(self):
+            """The inputs that fail the calculation, red."""
+            m = self.model
+            for key, attr in self._SPIN.items():
+                w = getattr(self, attr)
+                if key in ("E2",):
+                    _grey(w, m.get("plate_db"))
+                elif key in ("Sy", "E1", "pA", "Su"):
+                    _grey(w, m.get("bolt_db"))
+                elif key == "L":
+                    st = self.place_state()
+                    _grey(w, bool(st.get("ok") and m.get("L_auto")))
+                elif key in ("ds", "dmin"):
+                    _grey(w, m.get(key + "_auto", True))
+                elif key == "se_basic":
+                    _grey(w, m.get("se_auto", True))
+                else:
+                    _grey(w, False)
+            r = self.res
+            if r and not r.get("fatal"):
+                fails = r.get("fails", [])
+                if "open" in fails or "slip" in fails:
+                    _red(self.sp_k, True)
+                if "sig_red" in fails or "sig_max" in fails:
+                    _red(self.sp_Sy, True)
+                if "pc" in fails or "pA" in fails:
+                    _red(self.sp_pA, True)
+            fr = self.fres
+            if fr and not fr.get("fatal") and not fr.get("ok"):
+                _red(self.sp_nf, True)
+
+        def _redraw(self):
+            for c in self.canvases:
+                try:
+                    c.update()
+                except Exception:
+                    pass
+
+        def _row(self, parent, lab, sym, val, unit, bad=False):
+            it = QW.QTreeWidgetItem(["%s (%s)" % (lab, sym) if sym else lab,
+                                     val, unit])
+            if bad:
+                it.setToolTip(0, "fails")
+                try:
+                    it.setForeground(1, QtGui.QBrush(
+                        QtGui.QColor(*PEN_WARN)))
+                except Exception:
+                    pass
+            parent.addChild(it)
+            return it
+
+        def _show_results(self):
+            self.res_tree.clear()
+            tab = self.tabs.currentIndex()
+            if tab == 0:
+                self._design_results()
+                return
+            if tab == 2:
+                self._fatigue_results()
+                return
+            r = self.res
+            if not self.model.get("calc_on", True):
+                self.res_verdict.setText("Calculation is switched off.")
+                return
+            if not r or r.get("fatal"):
+                self.res_verdict.setText(
+                    "Nothing is calculated: see the Summary of Messages.")
+                return
+            rows = r["rows"]
+            fails = r.get("fails", [])
+            bad = {"sig_red": "sig_red" in fails,
+                   "sig_max": "sig_max" in fails,
+                   "pc": "pc" in fails}
+            top = QW.QTreeWidgetItem(["Results - %s" % self.model.get(
+                "calc", B.CALC_CHECK), "", ""])
+            self.res_tree.addTopLevelItem(top)
+            for key, lab, sym, unit in B.RESULT_ROWS:
+                if key in rows:
+                    self._row(top, lab, sym, "%.5g" % rows[key], unit,
+                              bad.get(key, False))
+            extra = QW.QTreeWidgetItem(["Intermediate values", "", ""])
+            self.res_tree.addTopLevelItem(extra)
+            for key, lab, sym, unit in B.EXTRA_ROWS:
+                if key in rows:
+                    self._row(extra, lab, sym, "%.5g" % rows[key], unit,
+                              (key == "FK" and "open" in fails)
+                              or (key == "slip" and "slip" in fails))
+            try:
+                self.res_tree.expandAll()
+            except Exception:
+                pass
+            if r.get("ok"):
+                self.res_verdict.setText(
+                    "The connection passes: reduced stress %.4g and working "
+                    "stress %.4g MPa against %.4g allowed, thread pressure "
+                    "%.4g against %.4g MPa." % (
+                        rows["sig_red"], rows["sig_max"], rows["allow"],
+                        rows["pc"], float(self.model.get("pA", 0.0))))
+            else:
+                self.res_verdict.setText(
+                    "The connection does NOT pass - the failing values are "
+                    "red, and the Summary says what failed.")
+
+        def _design_results(self):
+            m = self.model
+            st = self.place_state()
+            top = QW.QTreeWidgetItem(["Bolted connection", "", ""])
+            self.res_tree.addTopLevelItem(top)
+            g = B.thread_of(m)
+            self._row(top, "Connection", "", m.get("conn"), "")
+            self._row(top, "Thread", "", "%s x %g" % (m.get("thread"), g["p"])
+                      if not isinstance(g, str) else "-", "")
+            if st.get("ok"):
+                self._row(top, "Grip (plates clamped)", "L",
+                          "%.5g" % st["grip"], "mm")
+                self._row(top, "Connections placed", "",
+                          "%d" % len(st["centers"]), "")
+            dh = B.hole_diameter(m, m.get("hole_fit", "Normal"))
+            if dh and m.get("placement") != B.PLACE_HOLE:
+                self._row(top, "Clearance hole, %s" % m.get(
+                    "hole_fit", "Normal").lower(), "d_h", "%.5g" % dh, "mm")
+            if m.get("conn") == B.CONN_BLIND and not isinstance(g, str):
+                grip_len = st["grip"] if st.get("ok") else float(m.get("L"))
+                td, hd = _bc_blind_depths(m, m.get("stack") or [], grip_len,
+                                          self.bolt_length())
+                self._row(top, "Tap drill", "", "%.5g" % B.tap_drill(m),
+                          "mm")
+                self._row(top, "Thread depth", "", "%.5g" % td, "mm")
+                self._row(top, "Hole depth", "", "%.5g" % hd, "mm")
+            size = B.lib_size(m)
+            length = self.bolt_length()
+            if size:
+                for x in m.get("stack") or []:
+                    self._row(top, x["kind"].capitalize(), "",
+                              B.designation(x, m, length)
+                              if x["kind"] != "bolt" or length else
+                              "no length fits", "")
+                if length:
+                    grip_len = st["grip"] if st.get("ok") else float(
+                        m.get("L"))
+                    need = B.stack_lengths(m, m.get("stack") or [], grip_len)
+                    fid = [x for x in m["stack"] if x["kind"] == "bolt"][0]
+                    self._row(top, "Bolt length", "l", "%.5g" % length, "mm")
+                    self._row(top, "Length the stack needs", "",
+                              "%.5g" % need["need"], "mm",
+                              length + 1e-9 < need["need"])
+                    self._row(top, "Thread length", "b", "%.5g" %
+                              B.thread_length(fid["id"], size, length), "mm")
+            try:
+                self.res_tree.expandAll()
+            except Exception:
+                pass
+            self.res_verdict.setText(
+                "Placed: %d connection(s)." % len(st["centers"])
+                if st.get("ok") else
+                "Not placed yet: %s." % (st.get("why") or ", ".join(
+                    st.get("missing", []))))
+
+        def _fatigue_results(self):
+            fr = self.fres
+            m = self.model
+            if not (m.get("calc_on", True) and m.get("fat_on")):
+                self.res_verdict.setText("Fatigue calculation is switched "
+                                         "off.")
+                return
+            if not fr or fr.get("fatal"):
+                self.res_verdict.setText(
+                    "No fatigue result: see the Summary of Messages.")
+                return
+            rows = fr["rows"]
+            top = QW.QTreeWidgetItem(["Results - %s" % fr.get("method"),
+                                      "", ""])
+            self.res_tree.addTopLevelItem(top)
+            for key, lab, sym, unit in B.FATIGUE_ROWS:
+                if key in rows:
+                    self._row(top, lab, sym, "%.5g" % rows[key], unit,
+                              key == "nc" and not fr.get("ok"))
+            extra = QW.QTreeWidgetItem(["Intermediate values", "", ""])
+            self.res_tree.addTopLevelItem(extra)
+            for key, lab, sym, unit in B.FATIGUE_EXTRA:
+                if key in rows and key != "sy_cut":
+                    self._row(extra, lab, sym, "%.5g" % rows[key], unit)
+            if rows.get("sy_cut"):
+                self._row(extra, "Yield line reached first", "", "yes", "")
+            try:
+                self.res_tree.expandAll()
+            except Exception:
+                pass
+            nc = rows.get("nc")
+            self.res_verdict.setText(
+                ("The joint passes in fatigue: safety %.4g against %.4g "
+                 "required." % (nc, float(m.get("nf", 0))))
+                if fr.get("ok") and nc is not None else
+                "The joint passes: its stress does not vary."
+                if fr.get("ok") else
+                "The joint does NOT pass in fatigue: see the Summary.")
+
+        def _show_messages(self):
+            self.msg_box.setPlainText("\n".join(
+                "- " + x for x in self.msgs if x))
+
+        # ---- OK / Apply / Cancel -------------------------------------
+        def _insert(self):
+            """Build into the active document. Returns (made, notes); the
+            caller shows the notes, because Apply recalculates after."""
+            doc = FreeCAD.ActiveDocument
+            self.calculate()
+            st = self.place_state()
+            r = self.res if self.model.get("calc_on", True) else None
+            made, notes = _bc_build(doc, self.model, st, r, self.fres)
+            self.made = made
+            if doc is not None and made:
+                try:
+                    self._sheet(doc, st)
+                except Exception as e:
+                    notes.append("The results sheet could not be written: "
+                                 "%s" % e)
+                try:
+                    doc.recompute()
+                except Exception:
+                    pass
+            return made, notes
+
+        def _sheet(self, doc, st):
+            m = self.model
+            rows = []
+            length = self.bolt_length()
+            if B.lib_size(m):
+                for x in m.get("stack") or []:
+                    rows.append((x["kind"].capitalize(),
+                                 B.designation(x, m, length), ""))
+            rows.append(("Grip", st["grip"], "mm"))
+            r = self.res
+            if r and not r.get("fatal"):
+                for key, lab, sym, unit in B.RESULT_ROWS + B.EXTRA_ROWS:
+                    if key in r["rows"]:
+                        rows.append((lab, r["rows"][key], unit))
+            fr = self.fres
+            if fr and not fr.get("fatal"):
+                for key, lab, sym, unit in B.FATIGUE_ROWS:
+                    if key in fr["rows"]:
+                        rows.append((lab, fr["rows"][key], unit))
+            _sheet_out(doc, "BoltedConnection",
+                       "BOLTED CONNECTION %s, %s, %s" % (
+                           m.get("thread"), m.get("conn"),
+                           "passes" if r and r.get("ok") else
+                           "not checked" if not r else "does NOT pass"),
+                       ["Quantity", "Value", "Unit"], rows)
+
+        def _ok(self):
+            """Insert and close - unless nothing could be built, when the
+            panel stays open with the reasons, as a closed panel cannot
+            show them."""
+            if not self.place_state().get("ok"):
+                self.say("Nothing was inserted: the placement is not "
+                         "complete.")
+                return
+            made, notes = self._insert()
+            self.msgs.extend(notes)
+            self._show_messages()
+            if not made:
+                return
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+        def _apply(self):
+            """Insert, and stay open for the next connection: the
+            references are picked again, everything else is kept."""
+            if not self.place_state().get("ok"):
+                self.say("Nothing was inserted: the placement is not "
+                         "complete.")
+                return
+            made, notes = self._insert()
+            if not made:
+                self.msgs.extend(notes)
+                self._show_messages()
+                return
+            for k in ("e1", "e2", "circle", "circles", "points", "hole",
+                      "holes"):
+                self.place.pop(k, None)
+            # the build's notes go through pending, or the recalculation
+            # below would wipe them before they were read
+            self.pending.extend(notes)
+            self.pending.append("Applied. Pick the references for the next "
+                                "connection; the start plane and the "
+                                "termination are kept.")
+            self._sync_widgets()
+            self.calculate()
+
+        def _cancel(self):
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+    class _BTask(object):
+        """Docked Task-panel host, beside the 3D view where it belongs."""
+
+        def __init__(self):
+            self.ui = _BUi(self._done)
+            self.form = self.ui.root
+
+        def _done(self):
+            _close_task_dialog()
+
+        def getStandardButtons(self):
+            return 0                  # the panel carries its own buttons
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def accept(self):
+            _close_task_dialog(); return True
+
+        def reject(self):
+            _close_task_dialog(); return True
+
+    class _BDialog(QW.QDialog):
+        """Floating fallback for when the Task panel is unavailable."""
+
+        def __init__(self):
+            super(_BDialog, self).__init__(_mw())
+            self.setWindowTitle("Bolted Connection Component Generator")
+            self.ui = _BUi(self.close)
+            v = QW.QVBoxLayout(self)
+            v.addWidget(self.ui.root)
+            try:
+                self.resize(1240, 940)
+            except Exception:
+                pass
+
+    return _BUi, _BTask, _BDialog
+
+
+class BoltedConnection:
+    """The Bolted Connection Component Generator: a through or blind
+    connection placed Linear, Concentric, On Point or By Hole, its ISO
+    fastener stack - bolt, washers, nut - with the holes, the Templates
+    Library, and the four strength calculations of the generator (Bolt
+    Diameter, Bolt Number and Bolt Material Design, and the Check) with
+    the fatigue calculation on its Haigh diagram."""
 
     def GetResources(self):
-        return {"Pixmap": _icon("preload"),
-                "MenuText": "Bolted Connection (preload, VDI 2230)",
-                "ToolTip": "Preload, tightening torque, load factor and "
-                           "the share of an external load that reaches the "
-                           "bolt.", "Accel": "F, B"}
+        return {"Pixmap": _icon("boltconn"),
+                "MenuText": "Bolted Connection",
+                "ToolTip": "Bolted Connection Component Generator - a "
+                           "through or blind connection placed Linear, "
+                           "Concentric, On Point or By Hole, its ISO bolt, "
+                           "washers, nut and holes, the Templates Library, "
+                           "the diameter, number and material design and "
+                           "the check calculation, and the fatigue "
+                           "calculation on the Haigh diagram.",
+                "Accel": "F, B"}
 
     def IsActive(self):
         return True
 
     def Activated(self):
-        import math
-        doc = FreeCAD.ActiveDocument
-        vals = form_dialog("Bolted Connection - preload (VDI 2230)", [
-            {"key": "_i", "kind": "info", "default":
-             "A preloaded bolt does not carry the external load; it carries "
-             "a SHARE of it, and the share is the point. The bolt and the "
-             "clamped members are springs in parallel, so\n"
-             "   Phi = deltaP/(deltaS + deltaP)\n"
-             "and only Phi of the external load reaches the bolt. For a "
-             "steel joint Phi is usually 0.1 to 0.2 - which is why a "
-             "properly preloaded bolt barely feels a fluctuating load, and "
-             "why losing the preload is what kills it.\n\nThe member "
-             "compliance is found by integrating the pressure cone rather "
-             "than by a closed form, so there is no formula to transcribe "
-             "wrongly. The torque constants are written out as the helix "
-             "and the 60 degree flank they are."},
-            {"key": "th", "label": "Thread", "kind": "combo",
-             "options": list(self._THREADS.keys()), "default": "M12 x 1.75"},
-            {"key": "gr", "label": "Property class", "kind": "combo",
-             "options": list(self._GRADES.keys()), "default": "10.9"},
-            {"key": "lk", "label": "Clamped length lk (mm)", "kind": "float",
-             "default": 40.0},
-            {"key": "dh", "label": "Hole diameter (mm)", "kind": "float",
-             "default": 13.0},
-            {"key": "dw", "label": "Bearing diameter under the head (mm)",
-             "kind": "float", "default": 18.0},
-            {"key": "muG", "label": "Thread friction", "kind": "float",
-             "default": 0.14, "decimals": 3},
-            {"key": "muK", "label": "Head friction", "kind": "float",
-             "default": 0.14, "decimals": 3},
-            {"key": "util", "label": "Preload as a fraction of yield",
-             "kind": "float", "default": 0.70, "decimals": 2},
-            {"key": "FA", "label": "External axial load per bolt (N)",
-             "kind": "float", "default": 8000.0},
-            {"key": "E", "label": "E of bolt and members (N/mm2)",
-             "kind": "float", "default": 206000.0},
-        ])
-        if not vals:
+        if boltmod is None:
+            err("The bolted connection module could not be loaded, so the "
+                "generator cannot open."); return
+        try:
+            _BUi, _BTask, _BDialog = _bc_classes()
+        except Exception as e:
+            err("The bolted connection panel could not be built:\n\n%s" % e)
             return
-        d, P = self._THREADS[vals["th"]]
-        Rp, Rm = self._GRADES[vals["gr"]]
-        d2, d3, As = _thread_geom(d, P)
-        FM = vals["util"] * Rp * As
-        dS = _bolt_compliance(vals["lk"], d, As, vals["E"])
-        dP = _member_compliance(vals["lk"], vals["dh"], vals["dw"], vals["E"])
-        if dP is None:
-            err("The bearing diameter under the head must exceed the hole "
-                "diameter."); return
-        Phi = dP / (dS + dP)
-        MA, MG = _bolt_torque(FM, P, d2, vals["muG"], (vals["dw"] + vals["dh"]) / 2.0,
-                              vals["muK"])
-        Wp = math.pi * d3 ** 3 / 16.0
-        sig = FM / As
-        tau = MG / Wp
-        sred = math.sqrt(sig * sig + 3.0 * (0.5 * tau) ** 2)
-        FA = vals["FA"]
-        FSmax = FM + Phi * FA
-        FKrest = FM - (1.0 - Phi) * FA
-        dFS = Phi * FA
-        msgs = []
-        if FKrest <= 0.0:
-            msgs.append("The joint OPENS: the external load exceeds the "
-                        "preload's hold. Everything above stops applying the "
-                        "moment it does.")
-        elif FKrest < 0.25 * FM:
-            msgs.append("Only %.0f N of clamp is left of %.0f - thin cover "
-                        "against loss of preload." % (FKrest, FM))
-        if sred > Rp:
-            msgs.append("Combined stress at tightening %.0f N/mm2 exceeds "
-                        "the %.0f proof stress." % (sred, Rp))
-        if FSmax / As > Rp:
-            msgs.append("Bolt stress under load %.0f N/mm2 exceeds proof."
-                        % (FSmax / As))
-        if doc is not None:
-            _sheet_out(doc, "BoltPreload",
-                       "BOLT PRELOAD (VDI 2230) %s class %s, lk = %g mm"
-                       % (vals["th"], vals["gr"], vals["lk"]),
-                       ["Quantity", "Value", "Unit"],
-                       [("Pitch diameter d2", d2, "mm"),
-                        ("Minor diameter d3", d3, "mm"),
-                        ("Stress area As", As, "mm2"),
-                        ("Preload FM", FM, "N"),
-                        ("Bolt compliance", dS, "mm/N"),
-                        ("Member compliance", dP, "mm/N"),
-                        ("Load factor Phi", Phi, "-"),
-                        ("Tightening torque", MA / 1000.0, "N.m"),
-                        ("of which thread torque", MG / 1000.0, "N.m"),
-                        ("Tensile stress at preload", sig, "N/mm2"),
-                        ("Torsional stress", tau, "N/mm2"),
-                        ("Combined (k=0.5)", sred, "N/mm2"),
-                        ("Bolt force under FA", FSmax, "N"),
-                        ("Increase in bolt force", dFS, "N"),
-                        ("Residual clamp", FKrest, "N")])
-            doc.recompute()
-        info("Bolted connection - preload (VDI 2230)\n\n"
-             "%s class %s: As = %.2f mm2, preload %.0f N at %.0f %% of "
-             "proof\n"
-             "Tightening torque %.1f N.m (%.1f in the thread, the rest "
-             "under the head)\n"
-             "Combined stress at tightening %.0f N/mm2 of %.0f proof\n\n"
-             "Bolt compliance %.3e, members %.3e -> Phi = %.4f\n"
-             "Of the %.0f N external load, only %.0f N reaches the bolt; "
-             "%.0f N of clamp is left.\n\n"
-             "That is the whole point of preloading: the bolt feels %.0f %% "
-             "of what the joint carries.%s"
-             % (vals["th"], vals["gr"], As, FM, vals["util"] * 100,
-                MA / 1000.0, MG / 1000.0, sred, Rp, dS, dP, Phi,
-                FA, dFS, FKrest, Phi * 100,
-                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+        if _cfd_dock(lambda: _BTask()):
+            return
+        _BDialog().show()
 
 
 class ClevisPin:
@@ -39896,9 +43111,10 @@ class GrpThermal(_CmdGroup):
 
 
 class GrpFasten(_CmdGroup):
-    TEXT = "Fasten"; ICON = "preload"
-    TIP = "Bolt preload and load factor (VDI 2230), bolt group resistance " \
-          "and pin connections (EN 1993-1-8)"
+    TEXT = "Fasten"; ICON = "boltconn"
+    TIP = "Bolted Connection Component Generator (placement, ISO fastener " \
+          "stack, design and check, fatigue) and pin connections " \
+          "(EN 1993-1-8)"
     CMDS = ("DynFrame_BoltPreload", "DynFrame_ClevisPin")
 
 
@@ -39973,7 +43189,7 @@ _add("DynFrame_ORingGroove", ORingGroove)
 _add("DynFrame_ShaftDesign", ShaftDesign)
 _add("DynFrame_SpurGearPair", SpurGearPair)
 _add("DynFrame_DiscCam", DiscCam)
-_add("DynFrame_BoltPreload", BoltPreload)
+_add("DynFrame_BoltPreload", BoltedConnection)
 _add("DynFrame_ClevisPin", ClevisPin)
 _add("DynFrame_InsertEndCap", InsertEndCap)
 _add("DynFrame_CornerJoint", CornerJoint)

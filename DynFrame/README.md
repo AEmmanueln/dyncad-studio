@@ -342,11 +342,61 @@ that float around for springs are a minefield of unit conventions.
     that cannot reach, a roller that folds the profile back through itself,
     and a follower that leaves the cam at speed (−1176 N at 900 rpm) are
     each named in a sentence, and nothing is drawn.
-- **Bolted Connection (preload, VDI 2230)** — a preloaded bolt carries a
-  *share* of the external load, and the share is the point: Φ = δ_P/(δ_S+δ_P).
-  The member compliance is found by **integrating the pressure cone**, not
-  transcribing a closed form; the torque constants are written out as the
-  helix and the 60° flank they are.
+- **Bolted Connection** — the Bolted Connection Component Generator, as
+  Inventor builds it: a **Design** tab, a **Calculation** tab and a
+  **Fatigue Calculation** tab, the switches that turn calculation and
+  fatigue calculation off, a Results pane and a Summary of Messages, and
+  **OK**, **Cancel** and **Apply** (insert and stay open for the next one).
+  - **Through All or Blind Connection, placed four ways in the 3D view.**
+    **Linear** (two edges and the distance from each), **Concentric** (a
+    circular edge), **On Point** (points) and **By Hole** (an existing hole,
+    which caps the thread at the biggest whose clearance hole fits). The
+    start plane and the termination — or, for a blind joint, the blind
+    start plane — give the grip, which fills the joint's width unless
+    *From placement* is cleared. **Follow Pattern** puts a connection in
+    every hole of the pattern, the one you picked first.
+  - **The fastener list keeps the generator's rules.** "Click to add a
+    fastener" offers only what fits the slot and the thread: ISO 4014, 4017
+    and 4762 bolts, ISO 7089 and 7092 washers, ISO 4032 and 4035 nuts, M3
+    to M36. The bolt goes first, washers under it; below the holes go
+    washers and then the nut, and nothing goes under the nut. **…** opens
+    the Table of lengths, **Alt + …** or a double-click opens **Modify
+    Length/Hole**, the change button offers the same kind only, and
+    deleting the bolt deletes everything with it. The length is fitted —
+    the shortest ISO 888 length that reaches through the stack — and a
+    custom one is shown green. A blind joint gets its threaded hole, with
+    a thread depth and a hole depth you can change.
+  - **The Templates Library** under More: Add once the placement is
+    complete, Set, Delete, double-click to rename, and the last one used
+    is selected next time.
+  - **Four strength calculations.** **Check Calculation** runs as you type.
+    **Bolt Diameter Design**, **Bolt Number Design** and **Bolt Material
+    Design** run when you press Calculate, and their answer is taken back
+    into the thread, the bolt count or the class; each is bracketed — what
+    it picks passes and the next smaller fails. The material groups lock
+    their fields to the database and hand them back when cleared, and a
+    field that fails is shown red.
+  - **Two of the published formulas are wrong, and are not used as
+    printed.** The thread torque adds the helix and friction *angles*, not
+    their tangents. The shank is twisted by the thread torque `M_G` alone —
+    the head's friction never passes through it — and the printed form,
+    with the whole tightening moment, would read the default bolt as
+    yielded at tightening (587 MPa against 427 allowed; it is 393). Both
+    are rebuilt from the forces on the flank and a free body of the nut in
+    VALIDATION.md.
+  - **A joint that opens or slips is named.** A tightness factor below 1
+    is not formatted as a result: under an axial load the joint opens,
+    under a tangent one it slips, and the panel says which, with the clamp
+    left.
+  - **The Fatigue Calculation tab**: repeated and fluctuated loads, the
+    dynamic stroke factor, the life, the required safety with the
+    generator's recommended band for the cycle, and the Haigh diagram by
+    Modified Goodman, Gerber or the Virtual Mean Stress method.
+  - **Tool solids, not cuts.** The clearance hole and the tap drill are
+    tools to boolean out of your plates; the bolt, washers and nut are
+    built in a group of their own on the hole's axis, with no modelled
+    thread, and the results go to a `BoltedConnection` sheet. A connection
+    that cannot be built is named, not counted.
 - **Clevis Pin (EN 1993-1-8 3.13)** — shear, bearing and bending with the
   clause's interaction. Bending usually governs, because the clause spreads
   the load over the plate thicknesses: M = F(b + 4c + 2a)/8.

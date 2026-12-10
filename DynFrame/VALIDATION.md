@@ -929,6 +929,112 @@ the length and the cost becomes near-linear:
     as well as the one switched on; a spline whose stresses all passed but
     which failed another check was reported as if its stresses had
     failed; and a refused run-out hid the geometry that showed why.
+- **Bolted connection generator** — the engine behind the Bolted
+  Connection Component Generator. Its strength side follows Autodesk's
+  pages for the Calculation and Fatigue Calculation tabs; two of their
+  formulas are wrong, and each is shown to fail before it is replaced.
+  - **The thread is built from its triangle, not looked up.** The 60°
+    profile's diameters are found by bisection on the fundamental triangle
+    — crest flat P/8 for d, tooth = space for d₂, the internal crest flat
+    for D₁, a root circle tangent to both flanks for d₃ — and the engine's
+    constants match them on **45 threads to 7.1e-15 mm**. The page's
+    1.082531 and 0.649519 are 5√3/8 and 3√3/8; ISO's root radius H/6 is
+    the published 0.144 P and ASME's minimum UNR radius H/8 is 0.108 P.
+    Against tables the engine never saw, the stress areas agree with **22
+    ISO 898-1 values to 0.38 %** (the table rounds to three figures) and
+    **13 ASME B1.1 UNC values to 0.18 %**; an ISO root on a UNC thread
+    would not (0.1438 in² against 0.1419 for ½-13).
+  - **The load share is a spring network, solved.** The bolt, and the
+    plates split at the two planes where the load enters, are built as
+    springs and solved for the change in bolt force. The page's
+    `c2/(c1 + c2)` is that network's answer to **6.7e-16** over nine
+    joints at n = 0.75, 0.5 and 0.25, and at n = 1 it is bolt and plates in
+    parallel (Φ = 0.2102). Under load the bolt carries exactly the working
+    force and the clamp left is `F_max − F_a/z` (11 875 N on the default).
+    With no axial load the slip safety *is* the tightness factor; k = 1 is
+    the point of opening, and below it the joint **opens** under an axial
+    load or **slips** under a tangent one (slip safety 0.820) — named in a
+    sentence either way, never formatted as a result.
+  - **The thread torque is the forces on the flank, resolved.** A nut on a
+    right-hand helicoid flank is put in axial balance and its moments taken
+    about the axis, with no formula from the page in it. Frictionless, it
+    returns F·P/2π, the work balance; with friction `tan(γ + ρ')` agrees
+    to **3.3e-04**, the residual being the flank angle measured in the
+    normal plane rather than at 30°. The **printed** `tan(p/πd₂ + f₁/cos 30°)`
+    adds the two tangents instead of the angles and reads **1.79 % low** at
+    f₁ = 0.21; it is not used.
+  - **The shank carries the thread torque, not the tightening moment.** A
+    free body of the nut: the wrench turns it with `M_u`, its face reacts
+    `M_K` into the plate, and only `M_G` (15.454 of 30.961 N·m on the
+    default) goes through the thread into the bolt, whose head holds it by
+    its own friction (15.51 N·m available). The torsion is therefore
+    `16 M_G/(π d_min³)` = **144.87 MPa**. **As printed**, with the whole
+    `M_u`, the default bolt would read **587 MPa against 427 allowed** —
+    yielded at tightening — where the corrected figure is 393.
+  - **The allowable thread pressures are checked against themselves.**
+    Each steel-nut value is **0.208 to 0.234** of its class's yield across
+    ten classes, which is why 4.8 sits above 5.6 as printed; the "250K"
+    printed for 12.9 is 250 (0.231 of 1080); cast iron takes 0.57 to 0.67
+    of the steel figure and light alloys 0.36 to 0.45. A blind bolt bears
+    on the plate's own thread and takes the plate's row.
+  - **Every design is bracketed.** On four joints — the default, a heavy
+    axial load, a heavy tangent load and a blind joint in cast iron —
+    Diameter Design's thread passes and the next smaller fails, Number
+    Design's count passes and one fewer fails, and Material Design's class
+    passes and the next weaker fails. When no class passes, it says so.
+  - **Fatigue.** The closed-form Haigh strengths for Modified Goodman,
+    Gerber and the Virtual Mean Stress method equal the load line walked to
+    each curve by bisection (**1.2e-13 MPa**, three methods by five load
+    lines); Goodman runs from σ_e to S_u; the virtual-mean line reaches zero
+    at σ_F = σ_e/ψ; Gerber lies above Goodman throughout. The life line runs
+    from 0.9 S_u at 10³ cycles to σ_e at 10⁶ and falls all the way. The
+    bolt's stress amplitude is the spring network's share of `η F_a/z` on
+    d_min (9.422 MPa), with the prestress held — redesigning it per load
+    would be k/Φ = 7.1 times more.
+  - **The fastener tables are checked against each other.** ISO 7089 and
+    7092 bores are the ISO 273 close holes at every size; close < normal <
+    loose; every washer covers the hexagon above it; ISO 4762 heads are as
+    high as the thread is wide; ISO 4035 nuts are 0.5 d from M8 and ISO 4032
+    nuts 0.8 d to 0.95 d. The fitted length reaches through the stack and
+    the next shorter does not (M12 × 50 for 49.30 mm); a blind bolt in
+    aluminium is engaged 2 d, with the thread and then the drill running
+    past its end (M10 × 40, 23.00 and 27.50 mm).
+  - **The placement is solved a second way.** A Linear placement in a
+    plane tilted every way, on two edges meeting at 60° — one lifted off the
+    plane — matches 2-D trigonometry in the plane's own frame to
+    **8.4e-15 mm**, on both sides of an edge; parallel edges are refused.
+    The grip carried along its axis lands on the termination, from either
+    side and whichever way its face points; a termination 0.3° off square
+    is taken and 1° is refused. A pattern read from holes keeps each hole of
+    the size once — a split half-cylinder and the far face's edge are the
+    same hole — and one read from edges keeps only the circles in the start
+    plane. The build frame is orthonormal and right-handed on 68 axes
+    (**4.4e-16**). The list's rules — the bolt first, washers under it,
+    washers then the nut below, nothing under the nut, a change only for one
+    of its kind, deleting the bolt deleting all — are checked case by case,
+    and a template keeps the Design tab and nothing of the calculation.
+  - **The panel is checked separately** (`tests/test_bolt_panel.py`, 15
+    sections): the three tabs and the two switches that turn them off, the
+    four placements and the references each asks for, picking in a fake 3D
+    selection, the fastener list and its Table, Modify Length/Hole and
+    Modify Hole dialogs, Linear distances, points and holes with Follow
+    Pattern, the Templates Library, the four calculation types taken back
+    into the fields, the material groups that lock their fields, the factor
+    tables, More Options, the fatigue tab and its dialogs, and the solids.
+    The build is checked in place: an M10 × 50 shank on the hole's axis
+    starting under the washer, the 11 mm clearance tool 1 mm proud of both
+    faces, a blind joint's tap drill d − p from the blind start plane with
+    its 118° point. Three defects were caught while it was written: a
+    connection that failed to build was still reported as "Built 1
+    connection", and OK closed the panel over the reasons — it now counts
+    what was built, names what was not, leaves no empty group and stays
+    open when nothing was made; Apply's recalculation wiped the build's own
+    notes before they could be read; and the solids came out in their order
+    along the axis, a washer before its bolt, not in the list's order. The
+    test harness gained style sheets, tab switching and an iterable vector,
+    as Qt and FreeCAD have them: without the first, the check that a failing
+    field turns red had been reading back a default the test supplied
+    itself, and passed whatever the panel did.
 - **Key connection generator** — the engine behind the component
   generator. The strength side is transcription from a published page, so
   the question is whether it was transcribed correctly; the geometry side
@@ -1111,11 +1217,6 @@ the length and the cost becomes near-linear:
   the *radius* instead — which looks plausible and passes every dwell check
   above — lets the roller cut **2.35 mm** into the cam. That is how the error
   was found: it survived the dwell tests and died on the envelope test.
-- **Bolt preload** — M12×1.75 gives d₂ = 10.8634, d₃ = 9.8529, A_s = 84.27
-  against the standard 10.863 / 9.853 / 84.3, from 3√3/8 and 17√3/24 written
-  out; Φ = 0.1506 from the integrated pressure cone, and a wider bearing face
-  lowers it; the 91.1 N·m for 40 kN splits into 11.1 helix + 35.1 flank +
-  44.8 head, each term asserted separately.
 - **Pins** — area, 2×0.6A·f_up/γ_M2, M_Rd = 1.5W_el·f_yp and
   M_Ed = F(b+4c+2a)/8 to 1e-6, and closing a 1 mm gap drops the bending
   utilisation 0.387 → 0.364.
@@ -1587,6 +1688,46 @@ Said here rather than left to be discovered:
   did. Neither is an assembly constraint: FreeCAD has no assembly feature
   this could attach to, and selecting a cylindrical face or a start plane
   records the intent and places the cam, rather than binding it.
+
+### What the bolted connection generator does *not* do
+
+- **There is no Content Center.** The library is this workbench's own:
+  ISO 4014, 4017 and 4762 bolts, ISO 7089 and 7092 washers and ISO 4032
+  and 4035 nuts, M3 to M36. The dimensions were not read off licensed
+  copies of the standards; they are checked against each other above,
+  which catches a mistyped row but not a table wrong in every row at once.
+  An ANSI thread is calculated but has no fasteners to add, and its
+  clearance hole is about 1.1 d rather than a table value; the list says so.
+- **No countersunk or counterbored holes, no flanged, round or square
+  heads, no sheet-metal nuts, no locking elements.** The hole list has one
+  clearance row through the whole grip and, for a blind joint, the
+  threaded hole. Per-plate holes and threaded through holes are not
+  modelled.
+- **No 3D grips and no drag-and-drop.** The Linear distances are spin
+  boxes and the length is changed in its dialogs; templates are reordered
+  by deleting and adding, not by dragging.
+- **Some figures are this workbench's choices, not the pages'.** The
+  lengths offered run from 2 d to 10 d (at most 300 mm) in ISO 888 steps;
+  the thread engages 1 d in steel, 1.25 d in cast iron and 2 d in light
+  alloys; the socket is cut 0.5 d deep; the finite-life line is Basquin's,
+  straight on log-log axes from 0.9 S_u at 10³ cycles (the page says only
+  that a finite life is calculated); the stroke factors are ISO 6336-1's
+  application factors and the thread notch factors Shigley's (the page
+  gives neither table's values). The plates' compliance is the page's cone
+  model and the head's friction radius the page's 0.7 d, both as printed —
+  the spring network above checks how the compliances are used, not the
+  cone itself.
+- **Fatigue is normal stress only**, by three methods, for one plate
+  material. Torsion and bending in the bolt under the working load are not
+  in it.
+- **Threads are not modelled on the solids.** The bolt is its plain
+  shank and the nut its plain bore, as a cosmetic thread would show them.
+- **The holes are tool solids, not cuts.** The plates are the user's; a
+  generator that cut them would be editing parts it was not given. By Hole
+  uses the hole that is there and makes no clearance tool.
+- **Placement is recorded, not constrained.** The fasteners are placed at
+  the references picked; FreeCAD has no assembly constraint for them to
+  hold, so moving the plates afterwards does not move the bolts.
 
 On the generated gear and cam solids: the **profiles** are validated above
 without FreeCAD, which is where the geometry actually lives. The few lines

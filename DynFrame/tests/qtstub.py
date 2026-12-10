@@ -91,6 +91,14 @@ class W(object):
     def setReadOnly(s, b): s._ro = bool(b)
     def isReadOnly(s): return s._ro
 
+    # setStyleSheet/styleSheet are on every QWidget, and a generator uses
+    # the background to say "this input fails" (red) or "this came from
+    # the database" (grey). Left to __getattr__ the sheet was thrown away,
+    # so a test of "is the failing field red" could only read back a
+    # default it supplied itself - and passed whatever the panel did.
+    def setStyleSheet(s, t): object.__setattr__(s, "_ss", str(t))
+    def styleSheet(s): return s.__dict__.get("_ss", "")
+
     def __call__(s, *a, **k): return W()
     # layout
     def addWidget(s, w, *a):
@@ -542,6 +550,12 @@ class Vec(object):
     __rmul__ = __mul__
 
     def __neg__(s): return Vec(-s.x, -s.y, -s.z)
+    # FreeCAD.Vector is a sequence of three: tuple(v), v[0] and x, y, z = v
+    # all work on the real one, and geometry code that hands a point on as
+    # a tuple relies on it.
+    def __iter__(s): return iter((s.x, s.y, s.z))
+    def __len__(s): return 3
+    def __getitem__(s, i): return (s.x, s.y, s.z)[i]
     def __eq__(s, o):
         return (hasattr(o, "x") and s.x == o.x and s.y == o.y
                 and s.z == o.z)
@@ -739,6 +753,7 @@ class Tabs(W):
         s.pages = []
         s.idx = -1
         s.currentChanged = Sig()
+        s._off = set()      # the tabs switched off, by index
     def addTab(s, page, title):
         # pages only, NOT children: a walker that followed both would see
         # every control on every tab twice
@@ -752,6 +767,20 @@ class Tabs(W):
     def currentIndex(s): return s.idx
     def setCurrentIndex(s, i):
         s.idx = int(i); s.currentChanged.emit(int(i))
+    # A generator switches whole tabs off - the bolted connection's
+    # Calculation tab with "Enables/disables calculation". Left to
+    # __getattr__, setTabEnabled did nothing and isTabEnabled came back
+    # as an invented, always-truthy widget, so "is the tab off?" could
+    # not be asked at all.
+    # The set is made in __init__, not read with a getattr default: W's
+    # __getattr__ would hand back an invented widget for a missing _off.
+    def setTabEnabled(s, i, on):
+        if on:
+            s._off.discard(int(i))
+        else:
+            s._off.add(int(i))
+    def isTabEnabled(s, i):
+        return int(i) not in s._off
 
 
 class Vis(W):

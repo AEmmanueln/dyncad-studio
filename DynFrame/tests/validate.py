@@ -6908,34 +6908,7 @@ print("  the peak pressure angle falls from %.1f to %.1f deg as the base "
                                      0.0)[2]), _mtb.degrees(_prev)))
 assert C._cam_profile("Cycloidal", 25.0, _beta, 5.0, 2.0, 20.0) is None
 
-print("\n== Bolt preload and pins ==")
-_d2, _d3, _As = C._thread_geom(12.0, 1.75)
-for (_g, _w2, _std) in ((_d2, 10.863, "d2"), (_d3, 9.853, "d3"),
-                        (_As, 84.3, "As")):
-    assert abs(_g - _w2) < 0.05, (_std, _g, _w2)
-print("  M12x1.75 gives d2 = %.4f, d3 = %.4f and As = %.2f against the "
-      "standard 10.863, 9.853 and 84.3 - the 0.6495 and 1.2269 are "
-      "3sqrt(3)/8 and 17sqrt(3)/24 written out, not recalled"
-      % (_d2, _d3, _As))
-_dS = C._bolt_compliance(40.0, 12.0, _As, 206000.0)
-_dP = C._member_compliance(40.0, 13.0, 18.0, 206000.0)
-_Phi = _dP / (_dS + _dP)
-assert 0.05 < _Phi < 0.30, _Phi
-assert C._member_compliance(40.0, 18.0, 13.0, 206000.0) is None
-# a stiffer stack of members, or a longer bolt, must lower Phi
-assert C._member_compliance(40.0, 13.0, 30.0, 206000.0) < _dP
-print("  the pressure cone is integrated, not transcribed: Phi = %.4f for "
-      "an M12 through 40 mm of steel, in the 0.1 to 0.2 a steel joint "
-      "gives, and a wider bearing face lowers it" % _Phi)
-_MA, _MG = C._bolt_torque(40000.0, 1.75, _d2, 0.14, 16.0, 0.14)
-_helix = 40000.0 * 1.75 / (2 * _mtb.pi)
-_flank = 40000.0 * 0.5 * _d2 * 0.14 / _mtb.cos(_mtb.radians(30.0))
-_head = 40000.0 * 0.14 * 8.0
-assert abs(_MG - (_helix + _flank)) < 1e-6
-assert abs(_MA - (_helix + _flank + _head)) < 1e-6
-print("  40 kN preload needs %.1f N.m: %.1f of helix, %.1f of thread flank "
-      "and %.1f under the head, each term derived rather than rolled into "
-      "a constant" % (_MA / 1e3, _helix / 1e3, _flank / 1e3, _head / 1e3))
+print("\n== Pins ==")
 _pin = C._pin_check(150e3, 40.0, 25.0, 15.0, 490.0, 355.0, 355.0,
                     25.0, 15.0, 1.0, 1.0, 1.25)
 _Apin = _mtb.pi * 400.0
@@ -6953,7 +6926,7 @@ print("  pin: area, shear 2 x 0.6 A fup/gM2, MRd = 1.5 Wel fyp and "
        "MEd = F(b + 4c + 2a)/8 all to 1e-6, and closing a 1 mm gap takes "
        "the bending utilisation from %.3f to %.3f"
       % (_pin["u_bending"], _tight["u_bending"]))
-print("shaft, gears, cams, bolts and pins OK")
+print("shaft, gears, cams and pins OK")
 
 # ── generated geometry: the profile against the formula ──────────────
 # A drawn tooth is worth nothing if it is not the tooth that was
@@ -10710,5 +10683,628 @@ _invck("Metric method only on 30-degree metric types",
 if _inv_fail:
     raise SystemExit("involute spline checks failed: %r" % (_inv_fail,))
 
+
+# --------------------------------------------------------------------------
+# BOLTED CONNECTIONS
+#
+# The generator follows Autodesk's Bolted Connection Component Generator:
+# its Calculation and Fatigue Calculation tabs, the Factors Reference
+# dialog and the "Bolted Connection Joints Calculation Formulas" pages.
+#
+# The thread, the load share, the tightening torque, the torsion in the
+# shank and the fatigue strengths are each built a second way here and
+# compared. Two printed formulas do not survive that - the torsion and the
+# thread torque - and the corrected forms are what the engine uses.
+# --------------------------------------------------------------------------
+
+import dynframe_bolt as BC
+
+print("\n--- BOLTED CONNECTIONS ---")
+
+_bc_fail = []
+
+
+def _bcck(label, cond, extra=""):
+    print("  %-62s %s%s" % (label, "ok" if cond else "FAIL",
+                            ("   " + extra) if extra else ""))
+    if not cond:
+        _bc_fail.append(label)
+
+
+def _bc_model(**kw):
+    m = BC.defaults()
+    m.update(kw)
+    return m
+
+
+def _bisect(fn, lo, hi, it=200):
+    flo = fn(lo)
+    for _ in range(it):
+        mid = 0.5 * (lo + hi)
+        fm = fn(mid)
+        if (fm > 0) == (flo > 0):
+            lo, flo = mid, fm
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+# ------------------------------------------------------------- the thread
+print("\n  The thread's diameters - built from the fundamental triangle")
+
+# The 60-degree basic profile is a triangle of height H = sqrt(3)/2 P whose
+# crest-side apex sits H/8 above the major radius. Its width at a radius r
+# is P (r_apex - r)/H. The diameters the engine uses as constants are the
+# radii where that width takes the profile's defined values, found here
+# by bisection and owing nothing to the constants:
+#   external crest flat P/8 -> d;  tooth = space P/2 -> d2;
+#   internal crest flat P/4, so external tooth 3P/4 wide -> D1.
+# The external root is a circle tangent to both flanks: with radius R its
+# lowest point is R above the vee's apex, since the centre sits
+# R / sin 30 = 2R from the apex. ISO's R = H/6 gives the ISO 898-1 d3;
+# ASME B1.1's minimum UNR root radius 0.108 P (= H/8) gives the d3 that
+# makes ASME's stress area (d - 0.9743 P) the mean of d2 and d3.
+_worst = 0.0
+for _ttype in BC.THREAD_TYPES:
+    for _name, _d, _p in BC.thread_series(_ttype):
+        _H = math.sqrt(3.0) / 2.0 * _p
+        _ra = 0.5 * _d + _H / 8.0
+        _width = lambda r, ra=_ra, H=_H, p=_p: p * (ra - r) / H
+
+        def _at(w, ra=_ra, H=_H, width=_width):
+            return 2.0 * _bisect(lambda r: width(r) - w, ra - H, ra)
+
+        _g = BC.thread_geometry(_d, _p, _ttype)
+        _R = _H / 6.0 if _ttype == BC.THREAD_ISO else _H / 8.0
+        _d3 = 2.0 * ((_ra - _H) + _R)
+        for _a, _b in ((_at(_p / 8.0), _d), (_at(_p / 2.0), _g["d2"]),
+                       (_at(0.75 * _p), _g["D1"]), (_d3, _g["d3"])):
+            _worst = max(_worst, abs(_a - _b))
+_bcck("d, d2, D1 and d3 of %d threads, against the triangle"
+      % sum(len(BC.thread_series(t)) for t in BC.THREAD_TYPES),
+      _worst < 1e-9, "worst %.1e mm" % _worst)
+_bcck("the page's 1.082531 and 0.649519 are 5 sqrt3/8 and 3 sqrt3/8",
+      abs(BC.K_D1 - 1.082531) < 1e-6 and abs(BC.K_D2 - 0.649519) < 1e-6)
+_bcck("ISO root radius H/6 is the published 0.144 P",
+      abs(math.sqrt(3.0) / 12.0 - 0.144338) < 1e-6)
+_bcck("UNR root radius H/8 is ASME's minimum 0.108 P",
+      abs(math.sqrt(3.0) / 16.0 - 0.108253) < 1e-6)
+
+print("\n  The thread tables - against published tensile stress areas")
+# The mean of d2 and d3 is the diameter whose circle is the stress area.
+# The tables below are ISO 898-1 (metric, mm2) and ASME B1.1 / Shigley
+# (UNC, in2): independent of the pitches typed into the engine, so a
+# mistyped pitch or diameter cannot survive the comparison.
+_ISO_AS = {3: 5.03, 4: 8.78, 5: 14.2, 6: 20.1, 8: 36.6, 10: 58.0,
+           12: 84.3, 14: 115.0, 16: 157.0, 18: 192.0, 20: 245.0,
+           22: 303.0, 24: 353.0, 27: 459.0, 30: 561.0, 33: 694.0,
+           36: 817.0, 39: 976.0, 42: 1120.0, 48: 1470.0, 56: 2030.0,
+           64: 2680.0}
+_UNC_AS = {"#10-24 UNC": 0.0175, "1/4-20 UNC": 0.0318,
+           "5/16-18 UNC": 0.0524, "3/8-16 UNC": 0.0775,
+           "7/16-14 UNC": 0.1063, "1/2-13 UNC": 0.1419,
+           "9/16-12 UNC": 0.182, "5/8-11 UNC": 0.226, "3/4-10 UNC": 0.334,
+           "7/8-9 UNC": 0.462, "1-8 UNC": 0.606, "1 1/4-7 UNC": 0.969,
+           "1 1/2-6 UNC": 1.405}
+_worst = 0.0
+_n = 0
+for _name, _d, _p in BC.thread_series(BC.THREAD_ISO):
+    if int(_d) in _ISO_AS:
+        _As = BC.thread_geometry(_d, _p, BC.THREAD_ISO)["As"]
+        _worst = max(_worst, abs(_As / _ISO_AS[int(_d)] - 1.0))
+        _n += 1
+_bcck("%d metric stress areas, ISO 898-1" % _n, _worst < 4e-3,
+      "worst %.2f %% (the table rounds to 3 figures)" % (100 * _worst))
+_worst = 0.0
+for _name, _d, _p in BC.thread_series(BC.THREAD_UN):
+    if _name in _UNC_AS:
+        _As = BC.thread_geometry(_d, _p, BC.THREAD_UN)["As"] / 25.4 ** 2
+        _worst = max(_worst, abs(_As / _UNC_AS[_name] - 1.0))
+_bcck("%d UNC stress areas, ASME B1.1" % len(_UNC_AS), _worst < 4e-3,
+      "worst %.2f %%" % (100 * _worst))
+_g = BC.thread_geometry(12.7, 25.4 / 13.0, BC.THREAD_ISO)
+_bcck("and the ISO root would NOT give ASME's areas",
+      abs(_g["As"] / 25.4 ** 2 / 0.1419 - 1.0) > 0.01,
+      "1/2-13 with an ISO root: %.4f in2 against 0.1419"
+      % (_g["As"] / 25.4 ** 2))
+
+# ------------------------------------------------------------ load share
+print("\n  The share of the load the bolt sees - a spring network")
+
+# The page gives c1 = c10 + (1 - n) c20, c2 = n c20 and the share
+# c2/(c1 + c2). Built instead as springs: the bolt between head and nut,
+# the plates split at the two load planes into an outer part above, the
+# part between the load planes and an outer part below. The external
+# force pulls the two load planes apart; the network is solved for the
+# change in bolt force.
+
+
+def _solve(K, f):
+    n = len(f)
+    A = [row[:] + [f[i]] for i, row in enumerate(K)]
+    for c in range(n):
+        piv = max(range(c, n), key=lambda r: abs(A[r][c]))
+        A[c], A[piv] = A[piv], A[c]
+        for r in range(n):
+            if r != c:
+                t = A[r][c] / A[c][c]
+                for k in range(c, n + 1):
+                    A[r][k] -= t * A[c][k]
+    return [A[i][n] / A[i][i] for i in range(n)]
+
+
+def _network_share(c10, c20, n, F=1000.0):
+    # nodes: 0 head, 1 upper load plane, 2 lower load plane, 3 nut; the
+    # head is held, leaving 1..3. Springs (node, node, compliance).
+    springs = [(0, 3, c10), (0, 1, 0.5 * (1.0 - n) * c20),
+               (1, 2, n * c20), (2, 3, 0.5 * (1.0 - n) * c20)]
+    K = [[0.0] * 4 for _ in range(4)]
+    for a, b, c in springs:
+        k = 1.0 / c
+        K[a][a] += k; K[b][b] += k; K[a][b] -= k; K[b][a] -= k
+    f = [0.0, F, -F, 0.0]
+    u = _solve([row[1:] for row in K[1:]], f[1:])
+    u = [0.0] + u
+    return (u[0] - u[3]) / c10 / F
+
+
+_worst = 0.0
+for _d in (6.0, 12.0, 24.0):
+    for _n in (0.75, 0.5, 0.25):
+        _m = _bc_model(thread="M%d" % int(_d), n=_n, L=2.5 * _d)
+        _g = BC.thread_of(_m)
+        _c10, _c20, _c1, _c2, _Phi, _a = BC.compliances(_m, _g, _g["ds"])
+        _worst = max(_worst, abs(_network_share(_c10, _c20, _n) / _Phi - 1))
+_bcck("c2/(c1 + c2) is the network's share, n = 0.75, 0.5, 0.25",
+      _worst < 1e-10, "worst %.1e relative over 9 joints" % _worst)
+_m = _bc_model()
+_g = BC.thread_of(_m)
+_c10, _c20, _c1, _c2, _Phi, _a = BC.compliances(_m, _g, _g["ds"])
+_bcck("n = 1: bolt and plates in parallel, c20/(c10 + c20)",
+      abs(_Phi - _c20 / (_c10 + _c20)) < 1e-15, "Phi = %.4f" % _Phi)
+_r = BC.check(_m)
+_R = _r["rows"]
+_bcck("under load the bolt carries exactly the working force",
+      abs(_R["Fo"] + _R["Phi"] * _m["Fa"] / _m["z"] - _R["Fmax"]) < 1e-9)
+_bcck("and the clamp left is F_max - F_a/z",
+      abs(_R["FK"] - (_R["Fmax"] - _m["Fa"] / _m["z"])) < 1e-9,
+      "%.1f N" % _R["FK"])
+_m0 = _bc_model(Fa=0.0)
+_r0 = BC.check(_m0)["rows"]
+_bcck("with no axial force the slip safety IS the tightness factor",
+      abs(_r0["slip"] - _m0["k"]) < 1e-12, "k = %g" % _m0["k"])
+_m1 = _bc_model(k=1.0, Ft=0.0)
+_r1 = BC.check(_m1)
+_bcck("k = 1 with an axial load leaves no clamp: the point of opening",
+      abs(_r1["rows"]["FK"]) < 1e-9)
+_m2 = _bc_model(k=0.9, Ft=0.0)
+_r2 = BC.check(_m2)
+_bcck("k below 1 on an axial load: the joint opens, and fails",
+      not _r2["ok"] and _r2["rows"]["FK"] < 0 and "open" in _r2["fails"])
+_m3 = _bc_model(k=0.9)
+_r3 = BC.check(_m3)
+_bcck("k below 1 with a tangent force: the joint slips, and fails",
+      not _r3["ok"] and _r3["rows"]["slip"] < 1.0
+      and "slip" in _r3["fails"], "slip safety %.3f" % _r3["rows"]["slip"])
+
+# --------------------------------------------------------- the torques
+print("\n  The thread torque - the forces on the flank, resolved")
+
+# A nut tightened on a right-hand thread at the pitch radius r: its lower
+# flank is the helicoid z = h theta - w(r)/2 (h = P/2pi), whose normal is
+# (a x b) of the tangents a = (1, 0, tan 30) and b = (0, r, h). The plate
+# pushes the nut up with F; the bolt's flank pushes it with N along the
+# normal and with friction f N against its motion down the helix. Solving
+# the axial balance for N and taking moments about the axis gives the
+# torque with no formula from the page in it.
+
+
+def _flank_torque(F, p, d2, f1):
+    r = 0.5 * d2
+    h = p / (2.0 * math.pi)
+    t = math.tan(math.radians(30.0))
+    nn = math.sqrt(t * t * r * r + h * h + r * r)
+    nh = math.sqrt(r * r + h * h)
+    N = F / (r / nn - f1 * h / nh)
+    return r * N * (h / nn + f1 * r / nh)
+
+
+_g = BC.thread_geometry(12.0, 1.75)
+_T0 = _flank_torque(1.0, 1.75, _g["d2"], 0.0)
+_bcck("frictionless, the torque is F P / 2 pi: the work balances",
+      abs(_T0 - 1.75 / (2.0 * math.pi)) < 1e-12)
+_worst = 0.0
+_worst_pr = 0.0
+for _name, _d, _p in BC.thread_series(BC.THREAD_ISO)[2:20:3]:
+    _g = BC.thread_geometry(_d, _p)
+    for _f1 in (0.08, 0.14, 0.21):
+        _T = _flank_torque(1000.0, _p, _g["d2"], _f1)
+        _worst = max(_worst, abs(BC.thread_torque(1000.0, _p, _g["d2"],
+                                                  _f1) / _T - 1.0))
+        _worst_pr = max(_worst_pr, abs(BC.thread_torque_printed(
+            1000.0, _p, _g["d2"], _f1) / _T - 1.0))
+_bcck("tan(gamma + rho') = the flank forces resolved", _worst < 1e-3,
+      "worst %.1e: the flank angle in the normal plane, not cos 30"
+      % _worst)
+_bcck("the PRINTED tan(p/pi d2 + f1/cos 30) adds the tangents",
+      _worst_pr > 5 * _worst, "%.2f %% low at f1 = 0.21" % (100 * _worst_pr))
+
+print("\n  The torsion in the shank - a free body of the nut")
+# The wrench turns the nut with M_u. The nut's bearing face rubs the plate
+# with M_K = F f2 0.7 d, which the plate reacts; the rest, M_G, goes into
+# the thread and so into the bolt. The bolt's head is held by its own
+# friction on the plate, so the shank between carries M_G - not M_u.
+_m = _bc_model()
+_R = BC.check(_m)["rows"]
+_bcck("M_u = M_G + M_K, and the shank carries M_u - M_K",
+      abs(_R["Mu"] - _R["MK"] - _R["MG"]) < 1e-12,
+      "M_G %.3f of M_u %.3f N.m" % (_R["MG"], _R["Mu"]))
+_bcck("the head can hold M_G: 0.7 d f2 > (d2/2) tan(gamma + rho')",
+      _R["MK"] >= _R["MG"] * 0.9,
+      "head %.2f against thread %.2f N.m" % (_R["MK"], _R["MG"]))
+_tau = 16.0 * _R["MG"] * 1000.0 / (math.pi * _R["dmin"] ** 3)
+_bcck("tau_k = 16 M_G / pi d_min^3", abs(_tau - _R["tau_k"]) < 1e-9,
+      "%.2f MPa" % _tau)
+_red_pr = math.sqrt(_R["sig_t"] ** 2 + 3.0 * _R["tau_printed"] ** 2)
+_bcck("as PRINTED the default bolt would read yielded at tightening",
+      _R["sig_red"] <= _R["allow"] < _red_pr,
+      "sigma_red %.0f against %.0f MPa allowed; printed %.0f"
+      % (_R["sig_red"], _R["allow"], _red_pr))
+
+# --------------------------------------------------------- the materials
+print("\n  The allowable thread pressures - the table against itself")
+_rat = [BC.PA_TABLE[BC.NUT_STEEL][i] / BC.class_strengths(c)[1]
+        for i, c in enumerate(BC.PA_CLASSES)]
+_bcck("steel nut: p_A is 0.21 to 0.24 of the class's yield strength",
+      all(0.20 <= x <= 0.24 for x in _rat),
+      "%.3f to %.3f over 10 classes" % (min(_rat), max(_rat)))
+_bcck("so it follows the YIELD: class 4.8 above 5.6, as printed",
+      BC.allowable_thread_pressure("4.8") > BC.allowable_thread_pressure(
+          "5.6") and BC.class_strengths("4.8")[1]
+      > BC.class_strengths("5.6")[1])
+_bcck("'250K' for 12.9 is 250: 0.231 of 1080, in the band",
+      abs(250.0 / 1080.0 - 0.2315) < 1e-3)
+_rc = [BC.PA_TABLE[BC.NUT_CAST][i] / BC.PA_TABLE[BC.NUT_STEEL][i]
+       for i in range(10)]
+_rl = [BC.PA_TABLE[BC.NUT_LIGHT][i] / BC.PA_TABLE[BC.NUT_STEEL][i]
+       for i in range(10)]
+_bcck("gray cast iron takes 0.57 to 0.67 of the steel figure",
+      all(0.56 <= x <= 0.68 for x in _rc))
+_bcck("light alloys take 0.36 to 0.45 of it", all(0.35 <= x <= 0.46
+                                                 for x in _rl))
+_bcck("the database is in order of yield, the order Material Design walks",
+      all(BC.BOLT_MATERIALS[i]["Sy"] <= BC.BOLT_MATERIALS[i + 1]["Sy"]
+          for i in range(len(BC.BOLT_MATERIALS) - 1)))
+_mb = _bc_model(conn=BC.CONN_BLIND, plate="Aluminum alloy",
+                E2=70000.0)
+_bcck("a blind bolt bears on the plate's thread: light-alloy row",
+      BC.nut_material(_mb) == BC.NUT_LIGHT)
+_mb2 = _bc_model(conn=BC.CONN_BLIND, plate_db=False, E2=110000.0)
+_bcck("a typed plate modulus still finds its row and cone factor",
+      BC.nut_material(_mb2) == BC.NUT_CAST and BC.plate_cone(_mb2) == 8.0)
+
+# ----------------------------------------------------- design calculations
+print("\n  The three design calculations bracket their answers")
+for _kw in ({}, {"Fa": 60000.0, "Ft": 0.0}, {"Ft": 12000.0, "z": 6},
+            {"conn": BC.CONN_BLIND, "plate": "Gray cast iron",
+             "E2": 110000.0}):
+    _m = _bc_model(**_kw)
+    _name, _r, _note = BC.design_diameter(_m)
+    _names = BC.thread_names(BC.THREAD_ISO)
+    _i = _names.index(_name)
+    _prev = dict(_m, thread=_names[_i - 1]) if _i > 0 else None
+    _bcck("Diameter Design %-8s passes, %s does not"
+          % (_name, _names[_i - 1] if _i else "-"),
+          _r["ok"] and (_prev is None or not BC.check(_prev)["ok"]))
+    _z, _r, _note = BC.design_number(_m)
+    _bcck("Number Design   %-3d bolts pass, %d do not" % (_z, _z - 1),
+          _r["ok"] and (_z == 1 or not BC.check(dict(_m, z=_z - 1))["ok"]))
+    _mat, _r, _note = BC.design_material(_m)
+    if _mat is None:
+        _bcck("Material Design: none passes, and it says so",
+              "No class" in _note)
+        continue
+    _j = BC.BOLT_MATERIALS.index(_mat)
+    _ok_prev = True
+    if _j > 0:
+        _w = BC.BOLT_MATERIALS[_j - 1]
+        _ok_prev = BC.check(dict(_m, Sy=_w["Sy"], Su=_w["Su"],
+                                 pA=BC.allowable_thread_pressure(
+                                     _w["cls"], BC.nut_material(_m))))["ok"]
+    _bcck("Material Design class %-5s passes, the next weaker does not"
+          % _mat["cls"], _r["ok"] and not _ok_prev)
+_bcck("the default opens passing", BC.check(BC.defaults())["ok"])
+
+# --------------------------------------------------------------- fatigue
+print("\n  Fatigue - the Haigh charts, the life line and the load share")
+_worst = 0.0
+for _meth in BC.FATIGUE_METHODS:
+    for _q in (0.01, 0.05, 0.3, 1.0, 5.0):
+        _sM, _sA, _y = BC.haigh_strength(_meth, _q, 120.0, 800.0, 640.0,
+                                         0.2)
+        _smb = _bisect(lambda s: BC.haigh_amplitude(
+            _meth, s, 120.0, 800.0, 640.0, 0.2) - _q * s, 1e-9, 800.0)
+        _worst = max(_worst, abs(_smb - _sM))
+_bcck("closed-form strengths = the load line walked to the curve",
+      _worst < 1e-6, "worst %.1e MPa, 3 methods x 5 load lines" % _worst)
+_bcck("Goodman runs from sigma_e at no mean to S_u at no amplitude",
+      abs(BC.haigh_amplitude(BC.FM_GOODMAN, 0.0, 120.0, 800.0, 2000.0,
+                             0.2) - 120.0) < 1e-12
+      and abs(BC.haigh_amplitude(BC.FM_GOODMAN, 400.0, 120.0, 800.0,
+                                 2000.0, 0.2) - 60.0) < 1e-12
+      and BC.haigh_amplitude(BC.FM_GOODMAN, 800.0, 120.0, 800.0, 2000.0,
+                             0.2) == 0.0)
+_bcck("virtual mean stress: the line reaches zero at sigma_F = sigma_e/psi",
+      abs(BC.haigh_amplitude(BC.FM_VIRTUAL, 600.0, 120.0, 800.0, 5000.0,
+                             0.2)) < 1e-12)
+_bcck("Gerber is above Goodman everywhere between",
+      all(BC.haigh_amplitude(BC.FM_GERBER, s, 120.0, 800.0, 5000.0, 0.2)
+          >= BC.haigh_amplitude(BC.FM_GOODMAN, s, 120.0, 800.0, 5000.0,
+                                0.2) for s in range(0, 800, 40)))
+_bcck("the life line: 0.9 S_u at 10^3 cycles, sigma_e at 10^6",
+      abs(BC.finite_life(120.0, 800.0, 1e3) - 720.0) < 1e-9
+      and abs(BC.finite_life(120.0, 800.0, 1e6) - 120.0) < 1e-9)
+_bcck("and it falls all the way between",
+      all(BC.finite_life(120.0, 800.0, 10 ** (3 + i / 10.0))
+          > BC.finite_life(120.0, 800.0, 10 ** (3 + (i + 1) / 10.0))
+          for i in range(30)))
+_bcck("recommended n_f: 2-3 reversed and repeated, 1.5-2 at r = 1",
+      BC.recommended_nf(-1) == (2.0, 3.0) and BC.recommended_nf(0)
+      == (2.0, 3.0) and BC.recommended_nf(1) == (1.5, 2.0))
+_m = _bc_model(fat_on=True, load_type=BC.LOAD_FLUCTUATED, Fa_min=5000.0,
+               eta=1.25)
+_r = BC.check(_m)
+_fr = BC.fatigue(_m, _r)["rows"]
+_g = BC.thread_of(_m)
+_c10, _c20, _c1, _c2, _Phi, _a = BC.compliances(_m, _g, _g["ds"])
+_share = _network_share(_c10, _c20, 1.0 - 1e-9)
+_Famp = 0.5 * (_m["Fa"] - 5000.0)
+_sa_net = _share * 1.25 * _Famp / _m["z"] / (math.pi
+                                             * _r["rows"]["dmin"] ** 2 / 4)
+_bcck("bolt amplitude = the network's share of eta F_a / z on d_min",
+      abs(_sa_net / _fr["sa"] - 1.0) < 1e-6,
+      "%.3f MPa" % _fr["sa"])
+_bcck("the prestress is held: redesigning it per load would be k/Phi more",
+      _m["k"] / _r["rows"]["Phi"] > 5.0,
+      "x%.1f" % (_m["k"] / _r["rows"]["Phi"]))
+
+# ------------------------------------------------------- the fasteners
+print("\n  The fastener library - tables that must agree with each other")
+_bcck("ISO 7089 and 7092 bores are the ISO 273 close holes, every size",
+      all(BC.WASHER_7089[s][0] == BC.CLEARANCE[s][0]
+          == BC.WASHER_7092[s][0] for s in BC.LIB_SIZES))
+_bcck("close < normal < loose clearance, every size",
+      all(BC.CLEARANCE[s][0] < BC.CLEARANCE[s][1] < BC.CLEARANCE[s][2]
+          for s in BC.LIB_SIZES))
+_bcck("every washer covers the hexagon it sits under",
+      all(BC.WASHER_7092[s][1] > BC.HEX_HEAD[s][0] for s in BC.LIB_SIZES))
+_bcck("the small series is smaller than the normal one, every size",
+      all(BC.WASHER_7092[s][1] < BC.WASHER_7089[s][1]
+          for s in BC.LIB_SIZES))
+_bcck("ISO 4762 heads are as high as the thread is wide",
+      all(BC.SOCKET_HEAD[s][1] == s for s in BC.LIB_SIZES))
+_bcck("ISO 4035 thin nuts are 0.5 d from M8",
+      all(BC.NUT_4035[s] == 0.5 * s for s in BC.LIB_SIZES if s >= 8))
+_bcck("ISO 4032 nuts are 0.8 d to 0.95 d high",
+      all(0.8 * s - 1e-9 <= BC.NUT_4032[s] <= 0.95 * s
+          for s in BC.LIB_SIZES))
+_stack = [{"slot": "top", "kind": "bolt", "id": "ISO 4017"},
+          {"slot": "top", "kind": "washer", "id": "ISO 7089"},
+          {"slot": "bottom", "kind": "washer", "id": "ISO 7089"},
+          {"slot": "bottom", "kind": "nut", "id": "ISO 4032"}]
+_m = _bc_model(thread="M12")
+_l, _msg = BC.fit_length(_m, _stack, 30.0)
+_need = BC.stack_lengths(_m, _stack, 30.0)["need"]
+_ls = BC.lengths_for("ISO 4017", 12)
+_bcck("the length reaches through the stack; the next shorter does not",
+      _l >= _need and _ls[_ls.index(_l) - 1] < _need,
+      "M12 x %g for %.2f mm" % (_l, _need))
+_stack4014 = [dict(_stack[0], id="ISO 4014")] + _stack[1:]
+_l2, _msg2 = BC.fit_length(_m, _stack4014, 30.0)
+_bcck("a partly threaded bolt keeps its plain shank inside the clamp",
+      _l2 is None or _l2 - BC.thread_length("ISO 4014", 12, _l2)
+      <= 30.0 + 2.5, "%s" % (_l2 if _l2 else _msg2))
+_mb = _bc_model(thread="M10", conn=BC.CONN_BLIND, plate="Aluminum alloy",
+                E2=70000.0)
+_sb = [{"slot": "top", "kind": "bolt", "id": "ISO 4762"}]
+_l3, _ = BC.fit_length(_mb, _sb, 20.0)
+_td, _hd = BC.blind_hole(_mb, _sb, 20.0, _l3)
+_bcck("blind in aluminium: 2 d engaged, thread past the end, drill past it",
+      _l3 - 20.0 >= 20.0 and _td > _l3 - 20.0 and _hd > _td,
+      "M10 x %g, thread %.2f, hole %.2f mm" % (_l3, _td, _hd))
+_bcck("an ANSI thread has no library fasteners, and offers none",
+      BC.offered("top", [], _bc_model(ttype=BC.THREAD_UN,
+                                      thread="1/2-13 UNC")) == [])
+
+# ------------------------------------------------------- the placement
+print("\n  The placement - each reference solved a second way")
+# Plain vector sums, written out here so nothing below leans on the
+# engine's own helpers.
+
+
+def _pa(a, b): return tuple(x + y for x, y in zip(a, b))
+def _pm(a, k): return tuple(x * k for x in a)
+def _pd(a, b): return sum(x * y for x, y in zip(a, b))
+def _px(a, b): return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+                       a[0] * b[1] - a[1] * b[0])
+def _pu(a): return _pm(a, 1.0 / math.sqrt(_pd(a, a)))
+def _pdist(a, b): return math.sqrt(_pd(_pa(a, _pm(b, -1.0)),
+                                       _pa(a, _pm(b, -1.0))))
+
+
+# A start plane tilted every way, through an arbitrary point, with an
+# in-plane frame (ea, eb) of its own.
+_N = (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)
+_ea = _pu(_px(_N, (0.0, 0.0, 1.0)))
+_eb = _px(_N, _ea)
+_O = (5.0, -3.0, 7.0)
+_S = BC.plane(_O, _N)
+
+
+def _at(x, y, z=0.0):
+    return _pa(_pa(_O, _pm(_ea, x)), _pa(_pm(_eb, y), _pm(_N, z)))
+
+
+# Linear: two edges meeting at 60 deg at O, edge 2 lifted 4 mm off the
+# plane (an edge of another face - the placement measures in the start
+# plane). In the plane's own coordinates the hole o1 from edge 1 (the x
+# axis) and o2 from edge 2 (through O at 60 deg) is, inside the corner,
+#   y = o1,  x sin 60 - y cos 60 = o2   ->  x = (o2 + o1 cos 60)/sin 60,
+# and on the far side of edge 1, y = -o1 and x = (o2 - o1 cos 60)/sin 60.
+_c60, _s60 = 0.5, math.sqrt(3.0) / 2.0
+_E1 = (_at(0, 0), _at(40, 0))
+_E2 = (_at(0, 0, 4.0), _at(40 * _c60, 40 * _s60, 4.0))
+_worst = 0.0
+for _o1, _o2 in ((12.0, 15.0), (6.5, 30.0), (20.0, 8.0)):
+    _x = (_o2 + _o1 * _c60) / _s60
+    _got = BC.linear_center(_S, _E1, _E2, _o1, _o2,
+                            _at(10 * _s60, 10 * 0.5, -6.0))
+    _worst = max(_worst, _pdist(_got, _at(_x, _o1)))
+    _x2 = (_o2 - _o1 * _c60) / _s60
+    _got2 = BC.linear_center(_S, _E1, _E2, _o1, _o2, _at(30, -2))
+    _worst = max(_worst, _pdist(_got2, _at(_x2, -_o1)))
+_bcck("Linear: a 60 deg corner in a tilted plane, by 2-D trigonometry",
+      _worst < 1e-9, "worst %.1e mm, both sides of edge 1" % _worst)
+_bcck("its distances read back from each edge, in the plane",
+      abs(BC.edge_distance(BC.linear_center(_S, _E1, _E2, 12.0, 15.0,
+                                            _at(9, 5)), _E2, _S) - 15.0)
+      < 1e-9)
+_bcck("two parallel edges are refused with the reason",
+      isinstance(BC.linear_center(_S, _E1, (_at(0, 9), _at(40, 9)), 5.0,
+                                  5.0, _at(9, 5)), str))
+
+# The grip: the start point carried L along the axis must land on the
+# termination, whichever way the termination's normal faces.
+_ok = True
+for _sg in (1.0, -1.0):
+    for _face in (1.0, -1.0):
+        _end = BC.plane(_pa(_at(7.0, -3.0), _pm(_N, 25.0 * _sg)),
+                        _pm(_N, _face))
+        _L, _ax = BC.grip(_S, _end)
+        _land = _pa(_O, _pm(_ax, _L))
+        _ok = (_ok and abs(_L - 25.0) < 1e-9 and abs(_pd(
+            _pa(_land, _pm(_end["p"], -1.0)), _end["n"])) < 1e-9
+            and abs(_pd(_ax, _N) - _sg) < 1e-12)
+_bcck("the grip lands on the termination, both sides, both facings", _ok)
+_tilt = lambda deg: BC.plane(_at(0, 0, -25.0), _pa(
+    _pm(_N, math.cos(math.radians(deg))), _pm(_ea, math.sin(
+        math.radians(deg)))))
+_bcck("a termination 0.3 deg off is taken, 1 deg off is refused",
+      not isinstance(BC.grip(_S, _tilt(0.3)), str)
+      and isinstance(BC.grip(_S, _tilt(1.0)), str)
+      and "1 deg" in BC.grip(_S, _tilt(1.0)))
+_bcck("the start plane as its own termination is refused",
+      isinstance(BC.grip(_S, BC.plane(_at(3, 3), _N)), str))
+_bcck("Concentric: a circle on the far face is the same hole",
+      _pdist(BC.concentric_center(_S, _at(20, 5, -18.0)), _at(20, 5)) < 1e-9)
+
+# A pattern: four holes on a 40 x 30 rectangle, read as circular edges on
+# both faces and once as a kernel's split half-cylinder; a smaller hole; a
+# hole drilled 30 deg off square; one more of the size whose circle lies
+# 9 mm down (a step inside another hole).
+_sq = [_at(40 * i, 30 * j) for i in (0, 1) for j in (0, 1)]
+_holes = ([(p, _N, 5.5) for p in _sq]
+          + [(_pa(p, _pm(_N, -18.0)), _pm(_N, -1.0), 5.5) for p in _sq]
+          + [(_sq[0], _N, 5.5), (_at(60, 0), _N, 4.5),
+             (_at(60, 15), _pa(_pm(_N, math.cos(math.radians(30))),
+                               _pm(_ea, 0.5)), 5.5),
+             (_at(80, 0, -9.0), _N, 5.5)])
+
+
+def _same(got, want):
+    return (len(got) == len(want) and all(
+        min(_pdist(g, w) for g in got) < 1e-9 for w in want))
+
+
+_bcck("pattern of holes: every square hole of the size, each once",
+      _same(BC.pattern_centers(_S, _holes, 5.5), _sq + [_at(80, 0)]))
+_bcck("pattern of edges: only the circles lying in the start plane",
+      _same(BC.pattern_centers(_S, _holes, 5.5, on_plane=True), _sq))
+_worst = 0.0
+for _k in range(64):
+    _ph = math.acos(1.0 - 2.0 * (_k + 0.5) / 64.0)
+    _th = math.pi * (1.0 + 5.0 ** 0.5) * _k
+    _w = (math.sin(_ph) * math.cos(_th), math.sin(_ph) * math.sin(_th),
+          math.cos(_ph))
+    for _axis in (_w, (1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.95, 0.31, 0.0)):
+        _u, _v, _ww = BC.frame(_axis)
+        _e = max(abs(_pd(_u, _u) - 1), abs(_pd(_v, _v) - 1), abs(_pd(_u, _v)),
+                 _pdist(_px(_u, _v), _ww), _pdist(_ww, _pu(_axis)))
+        _worst = max(_worst, _e)
+_bcck("the build frame: orthonormal, right-handed, along the axis",
+      _worst < 1e-12, "68 axes, worst %.1e" % _worst)
+
+# ------------------------------------------------------- the stack rules
+print("\n  The fastener list - the generator's rules, case by case")
+_s, _why = BC.stack_add([], "ISO 7089", "top")
+_bcck("a washer before the bolt is refused: it goes under the bolt",
+      _s == [] and "bolt first" in _why)
+_s, _ = BC.stack_add([], "ISO 4017", "top")
+_s, _ = BC.stack_add(_s, "ISO 7089", "top")
+_s, _ = BC.stack_add(_s, "ISO 7092", "top")
+_bcck("washers go under the bolt in the order added, nearest the plate last",
+      [x["id"] for x in _s] == ["ISO 4017", "ISO 7089", "ISO 7092"])
+_bcck("a second bolt, or a nut above the holes, is refused",
+      "bolt already" in BC.stack_add(_s, "ISO 4762", "top")[1]
+      and "Only a bolt and washers" in BC.stack_add(_s, "ISO 4032",
+                                                    "top")[1])
+_s, _ = BC.stack_add(_s, "ISO 7089", "bottom")
+_s, _ = BC.stack_add(_s, "ISO 4032", "bottom")
+_bcck("below the holes washers then the nut, and nothing under the nut",
+      "below the nut" in BC.stack_add(_s, "ISO 7089", "bottom")[1]
+      and "Only washers and a nut" in BC.stack_add(_s, "ISO 4017",
+                                                   "bottom")[1])
+_bcck("a fastener changes only for one of its kind",
+      BC.stack_replace(_s, 1, "ISO 4032") == _s
+      and BC.stack_replace(_s, 1, "ISO 7092")[1]["id"] == "ISO 7092")
+_bcck("deleting the bolt deletes all; deleting the nut only the nut",
+      BC.stack_remove(_s, 0) == []
+      and [x["id"] for x in BC.stack_remove(_s, 4)]
+      == ["ISO 4017", "ISO 7089", "ISO 7092", "ISO 7089"])
+_bcck("a stored list out of order is rebuilt by the same rules",
+      [(x["id"], x["slot"]) for x in BC.clean_stack(
+          [{"id": "ISO 4032", "slot": "bottom"},
+           {"id": "ISO 7089", "slot": "top"},
+           {"id": "ISO 4017", "slot": "top"}, {"id": "DIN 931"}, 7])]
+      == [("ISO 4017", "top"), ("ISO 4032", "bottom")])
+_m = _bc_model(conn=BC.CONN_BLIND, placement=BC.PLACE_LINEAR,
+               thread="M12", stack=_s[:3], hole_fit="Close")
+_t = BC.template_unpack(BC.template_pack(_m))
+_bcck("a template keeps the Design tab and nothing of the calculation",
+      all(_t[k] == _m[k] for k in BC.TEMPLATE_KEYS)
+      and set(_t) == set(BC.TEMPLATE_KEYS))
+_bcck("text that is not a template is refused, an unknown thread dropped",
+      BC.template_unpack("not json") is None
+      and BC.template_unpack("[1, 2]") is None
+      and "thread" not in BC.template_unpack(
+          '{"ttype": "ISO Metric profile", "thread": "M7"}'))
+_m = _bc_model(thread="M10")
+_lay = BC.stack_layout(_m, _s, 30.0, 70.0)
+_top = sorted([x for x in _lay if x[2] < 0 and x[0] != "shank"],
+              key=lambda x: -x[3])
+_bot = sorted([x for x in _lay if x[2] >= 30.0], key=lambda x: x[2])
+_shank = [x for x in _lay if x[0] == "shank"][0]
+_bcck("the stack is contiguous: each part starts where the last ended",
+      _top[0][3] == 0.0 and all(abs(_top[i][2] - _top[i + 1][3]) < 1e-12
+                                for i in range(len(_top) - 1))
+      and _bot[0][2] == 30.0
+      and all(abs(_bot[i][3] - _bot[i + 1][2]) < 1e-12
+              for i in range(len(_bot) - 1))
+      and _top[-1][0] == "head" and abs(_shank[2] - _top[-1][3]) < 1e-12,
+      " | ".join("%s %.4g..%.4g" % (x[0], x[2], x[3]) for x in _lay))
+_bcck("the shank runs from under the head for the bolt's length",
+      abs(_shank[3] - _shank[2] - 70.0) < 1e-12)
+_bcck("a blind connection has nothing past the grip",
+      all(x[3] <= 0.0 or x[0] == "shank" for x in BC.stack_layout(
+          _bc_model(thread="M10", conn=BC.CONN_BLIND), _s[:3], 30.0, 45.0)))
+_bcck("By Hole: the biggest thread whose clearance fits, from ISO 273",
+      all(BC.max_thread_for_hole(_bc_model(), BC.CLEARANCE[s][1], "Normal")
+          == "M%d" % s for s in BC.LIB_SIZES
+          if "M%d" % s in BC.thread_names(BC.THREAD_ISO))
+      and BC.max_thread_for_hole(_bc_model(), 10.99, "Normal") == "M8"
+      and BC.max_thread_for_hole(_bc_model(), 2.0, "Normal") is None)
+
+if _bc_fail:
+    raise SystemExit("bolted connection checks failed: %r" % (_bc_fail,))
 
 print("\nALL RUNTIME CHECKS PASSED")

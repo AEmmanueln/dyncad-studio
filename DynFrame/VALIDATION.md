@@ -929,6 +929,19 @@ Said here rather than left to be discovered:
   "Modify friction with belt speed" applies a linear change you supply. It
   is not derived from the belt's compound, the pulley's finish or the
   temperature.
+- **A flat pulley transmits nothing, and a drive of nothing but flat
+  pulleys is said rather than raised.** It rides on the belt's face, so it
+  is an idler and no more; the rating is read on the smallest *grooved*
+  diameter, not on whatever happens to be smallest. With no grooved pulley
+  at all the geometry still stands and there is simply no drive to rate —
+  which used to be a `ValueError` from `min()` on an empty sequence, printed
+  by the panel as "min() iterable argument is empty".
+- **Insert as decides whether a pulley is built.** Component is built,
+  Existing is taken to be in the document already and Virtual was never
+  meant to be in the model — and all three are in the belt, the wrap and
+  the rating. Building all three, as this first did, makes two of the three
+  choices decorations and drops a second pulley on top of the one you
+  pointed at.
 - **Fixed position by selected geometry is a placement mode, not a
   constraint.** Choosing it records the intent and the pulley stays where
   its coordinates put it; this workbench does not read a face out of the

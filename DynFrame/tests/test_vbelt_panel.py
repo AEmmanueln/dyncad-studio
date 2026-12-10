@@ -601,6 +601,51 @@ ck("with the reason said out loud",
 print("unbuildable drive    : 60 mm centres need %.1f mm, refused, %d "
       "objects created" % (need, len(doc3.objs)))
 
+# Insert as decides whether a pulley is BUILT, or two of the three
+# choices are decorations - and an Existing pulley gets a second one
+# dropped on top of it
+doc5 = FakeDoc()
+FreeCAD.ActiveDocument = doc5
+u5 = ui_cls(lambda: None)
+u5.model["pulleys"][1]["kind"] = V.KIND_VIRTUAL
+u5.calculate()
+u5._ok()
+_p5 = [o.Name for o in doc5.objs if o.Name.startswith(("Pulley", "Idler"))]
+ck("a Virtual pulley is not built", len(_p5) == 1, str(_p5))
+ck("but the belt still is",
+   any(o.Name.startswith("Belt_") for o in doc5.objs))
+ck("and it is still in the calculation",
+   u5.res["npul"] == 2 and abs(sum(u5.res["path"]["wrap"])
+                               - 2.0 * math.pi) < 1e-9)
+ck("with the panel saying which pulley and why",
+   any("Insert as Virtual" in m for m in u5.msgs), str(u5.msgs)[-200:])
+doc6 = FakeDoc()
+FreeCAD.ActiveDocument = doc6
+u6 = ui_cls(lambda: None)
+for _q in u6.model["pulleys"]:
+    _q["kind"] = V.KIND_EXISTING
+u6.calculate()
+u6._ok()
+ck("an Existing pulley is not built either, because it is already there",
+   not [o.Name for o in doc6.objs
+        if o.Name.startswith(("Pulley", "Idler"))],
+   str([o.Name for o in doc6.objs]))
+print("insert kinds         : Component built, Existing and Virtual not, "
+      "and all three still in the belt")
+
+# every pulley flat is not a drive, and must be said rather than raised
+u7 = ui_cls(lambda: None)
+for _q in u7.model["pulleys"]:
+    _q["type"] = V.FLAT
+u7.calculate()
+ck("an all-flat drive is reported in words, not as a traceback",
+   any("Every pulley is flat" in m for m in u7.msgs), str(u7.msgs)[:200])
+ck("and not as a solver error",
+   not any("could not be solved" in m for m in u7.msgs))
+ck("the geometry is still shown", u7.res.get("beta"))
+ck("and there is no verdict", "No verdict" in u7.res_verdict.text())
+print("all-flat drive       : named, geometry kept, no rating")
+
 # a section with no published length list is a gap here, not a broken
 # drive: the geometry still solves and still builds
 doc4 = FakeDoc()

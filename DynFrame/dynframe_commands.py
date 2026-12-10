@@ -23698,10 +23698,20 @@ def _vbelt_solid(m, r, axis="Z", base=(0.0, 0.0, 0.0)):
         return FreeCAD.Vector(u.x * x + v.x * y, u.y * x + v.y * y,
                               u.z * x + v.z * y)
 
+    skipped = []
     for i, q in enumerate(fpl):
         dd = 2.0 * q[2]
         c = world(q[0], q[1])
         mp = m["pulleys"][i] if i < len(m["pulleys"]) else {}
+        # Insert as: Component is built, Existing is already in the
+        # document and Virtual was never meant to be in the model at
+        # all. Building all three would make two of the three choices
+        # decorations - and would drop a second pulley on top of the one
+        # the user told it about.
+        kind = mp.get("kind", vbmod.KIND_COMPONENT)
+        if kind != vbmod.KIND_COMPONENT:
+            skipped.append((i + 1, kind))
+            continue
         if mp.get("type", vbmod.GROOVED) == vbmod.GROOVED:
             sh, w = _groove_profile(sec, dd, nz, c, ax, u)
             lab = "Pulley%d_%s_%.0f" % (i + 1, sec, dd)
@@ -23713,6 +23723,8 @@ def _vbelt_solid(m, r, axis="Z", base=(0.0, 0.0, 0.0)):
             sh = Part.makeCylinder(dd / 2.0, w, b0, ax)
             lab = "Idler%d_flat_%.0f" % (i + 1, dd)
         out.append((lab, sh))
+    if skipped:
+        out.append(("__skipped__", skipped))
 
     # The belt: the straight runs as lines and the wraps as arcs, from
     # the engine's own tangency points. belt_outline() is checked to
@@ -23774,6 +23786,13 @@ def _vbelt_build(doc, m, r):
         return made, ["The drive could not be built: %s" % e]
     belt = None
     for lab, sh in shapes:
+        if lab == "__skipped__":
+            for (num, kind) in sh:
+                notes.append("Pulley %d is set to Insert as %s, so it was "
+                             "not built. It is still in the belt: the "
+                             "trajectory, the wrap and the rating all "
+                             "count it." % (num, kind))
+            continue
         try:
             o = doc.addObject("Part::Feature", lab)
             o.Shape = sh

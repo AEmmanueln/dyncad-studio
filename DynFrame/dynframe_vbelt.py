@@ -1964,7 +1964,16 @@ def check(m):
     r["T"] = T
 
     # --- the rating ---------------------------------------------------
-    dsmall = min(p["dd"] for p in pl if p.get("type", GROOVED) == GROOVED)
+    grooved = [p["dd"] for p in pl if p.get("type", GROOVED) == GROOVED]
+    if not grooved:
+        msgs.append(
+            "Every pulley is flat, so nothing drives the belt and nothing "
+            "the belt drives: a flat pulley rides on the belt's face and "
+            "transmits no torque. The geometry above is real; there is no "
+            "drive to rate. Make at least the driver and one driven "
+            "pulley grooved.")
+        return r, msgs
+    dsmall = min(grooved)
     Ps = basic_power_rating(sec, dsmall, n1)
     if Ps is None:
         msgs.append(

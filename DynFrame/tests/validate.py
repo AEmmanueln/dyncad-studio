@@ -8148,6 +8148,38 @@ print("  the two ways fitting can fail say different things: a %s drive "
       "no trajectory at all."
       % (_mn["section"], _rn["L_geom"], _rn["beta"]))
 
+# ---- a drive with nothing grooved -----------------------------------
+# A flat pulley rides on the belt's face and transmits no torque, so a
+# drive of nothing but flat pulleys is not a drive. It used to raise
+# ValueError from min() on an empty sequence, which the panel caught and
+# printed as "min() iterable argument is empty" - a traceback where a
+# sentence belongs.
+_mz = _VB.new_model()
+for _q in _mz["pulleys"]:
+    _q["type"] = _VB.FLAT
+_rz, _gz = _VB.check(_mz)
+assert any("Every pulley is flat" in x for x in _gz), _gz
+assert _rz.get("Ps") is None and "cPR" not in _rz
+assert _rz.get("C") and _rz.get("beta")        # the geometry still stands
+# one grooved pulley among flat ones is a real drive, and the smallest
+# GROOVED one is what the rating is read on
+_mz2 = _VB.new_model()
+_mz2["pulleys"].append(_VB.new_pulley(200., 300., 60., False, 0.,
+                                      _VB.PLACE_XY))
+_rz2, _gz2 = _VB.check(_mz2)
+assert _rz2.get("Ps") is not None
+assert abs(_rz2["Ps"] - _VB.basic_power_rating(
+    _mz2["section"], min(_q["dd"] for _q in _mz2["pulleys"]
+                         if _q["type"] == _VB.GROOVED),
+    _rz2["n"])) < 1e-12
+print("  a drive of nothing but flat pulleys is named, not crashed on: "
+      "flat pulleys transmit no torque, so the geometry stands and there "
+      "is no rating. With a 60 mm flat idler among grooved pulleys the "
+      "rating is read on the smallest GROOVED diameter (%.0f mm), not on "
+      "the idler."
+      % min(_q["dd"] for _q in _mz2["pulleys"]
+            if _q["type"] == _VB.GROOVED))
+
 # ---- the load triple -------------------------------------------------
 _P0, _n0, _T0 = 7.5, 1450.0, 9550.0 * 7.5 / 1450.0
 for _lt in _VB.LOAD_TYPES:

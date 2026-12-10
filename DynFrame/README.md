@@ -91,6 +91,61 @@ that float around for springs are a minefield of unit conventions.
   doing: on an IPE 300 the four root fillets are 193 mm² of the 5381, and
   for a tapered channel the taper and the fillets pull opposite ways, so
   sharp is not even reliably the safe way to be wrong.
+- **V-Belts** — the V-Belts Component Generator, as a non-modal docked
+  panel with a **Design** tab and a **Calculation** tab, a Results pane on
+  the right-hand chevron, a Summary of Messages on the bottom one, and a
+  live drawing of the drive beside the pulley list.
+  - **21 belt sections** — the classical Z A B C D E, the narrow SPZ SPA
+    SPB SPC, the wedge 3V 5V 8V, and the cogged variant of each where one
+    is made — carrying the top and datum widths, the height, the datum
+    line offset, the minimum pulley, the maximum belt speed and **1,420
+    standard datum lengths** between them.
+  - **The power ratings as a closed form.** The published tables are
+    14,106 numbers; the ISO 5292 form
+    `Ps = (C₁ − C₂/d_p − C₃(d_p n)² − C₄·lg(d_p n))·d_p n` reproduces every
+    one of them, over all 21 sections, to a worst error of **0.0060 kW**
+    against tables printed to 0.01 kW. Four coefficients a section carry
+    the lot, and outside the span the tables cover the rating comes back
+    **absent rather than extrapolated** — the (d_p n) term is cubed, so
+    going past the edge does not go gently wrong.
+  - **Any number of pulleys, not two.** The trajectory is solved from the
+    signed-radius tangency condition, so a drive can carry idlers inside
+    or outside the loop, each wrapped from whichever side you choose. The
+    belt that gets drawn is the belt that was solved: the builder works
+    from the solver's own tangency points, and those points are checked to
+    meet end to end and to sum to the solved length.
+  - **Five placement modes** per pulley — fixed by coordinates, fixed by
+    selected geometry, and free, controlled or rotation-driven sliding —
+    and three insert kinds, Component, Existing and Virtual. A sliding
+    pulley is what the generator solves: it picks the nearest standard
+    belt and moves the pulley until the belt is **exactly** that length,
+    or, with **Lock belts length** on, holds the belt you chose and solves
+    the position for it.
+  - **Strength Check** or **Design Number of Belts**, with the service
+    factor built out of the four choices that make it — the driven-machine
+    class, the service hours, how hard the driver is, and the idler and
+    environment additions — or typed in whole.
+  - **The tensions, the exploitation factor and the belt slip.** The
+    capstan relation with the wedge factor f/sin(β/2), which is the entire
+    reason a V-belt beats a flat one, at the groove angle of the section
+    rather than one number for all of them: 34° classical, 36° narrow, 38°
+    wedge, and a cogged variant follows the section it is cut from. The
+    slip comes off the published slip curve, which runs away at an
+    exploitation factor of 0.652 — the tension factor is bounded to the
+    1.0–1.5 band because above it the belt stops slipping and starts
+    failing in the cords instead.
+  - **Both ways a drive can be impossible are named, not formatted.** A
+    belt too short to go round quotes the shortest one that fits. Pulleys
+    that overlap are reported separately from the trajectory, because the
+    trajectory is fine — a 50 and a 100 mm-radius pulley at 51 mm centres
+    have real common tangents and a loop that closes; the small one is
+    simply inside the big one. And a pulley wrapped from the wrong side
+    makes a figure of eight, which solves perfectly and turns through zero
+    instead of one revolution, so that is what the engine checks.
+  - **Grooved pulley solids** turned to the datum line by revolving the
+    groove wedge, so the datum diameter is right by construction and not
+    by arithmetic afterwards, plus the belt as a swept solid or as its
+    trajectory — Inventor's **Create Belt as Solid / Sketch**.
 - **Bearing** — the Bearing Component Generator, as a non-modal docked panel
   with a **Design** tab and a **Calculation** tab, one **List of Bearings**
   under both, a Results pane on the right-hand chevron and a Summary of
@@ -249,11 +304,6 @@ that float around for springs are a minefield of unit conventions.
 - **Splined Connection** — contact pressure at the mean diameter. The share
   factor k is the point: the teeth cannot all carry equally, so designing on
   k = 1 overstates a spline by a third.
-- **V-Belt Drive** — the *mechanics*, not a rating table. Exact open-belt
-  length (with the series formula shown beside it so the error is visible),
-  wrap angles, belt speed, centrifugal tension, and the tensions at the
-  point of slipping from the capstan equation with the wedge factor
-  f/sin(β/2) — which is the entire reason a V-belt beats a flat one.
 - **O-Ring Groove** — depth from squeeze, **width from fill**: rubber is
   incompressible, so the gland is a volume problem before it is a sealing
   one. Stretch, extrusion gap against pressure, and the squeeze band for

@@ -25,6 +25,10 @@ try:
 except Exception:                       # pragma: no cover
     brgmod = None
 try:
+    import dynframe_vbelt as vbmod      # V-belt data + mechanics (pure)
+except Exception:                       # pragma: no cover
+    vbmod = None
+try:
     import dynframe_cfd as cfd            # OpenFOAM case driver (pure, testable)
 except Exception:                         # keep the workbench loading if absent
     cfd = None
@@ -23580,6 +23584,221 @@ def _bearing_solid(b, g, axis="Z", base=(0.0, 0.0, 0.0), rollers=True):
     return out
 
 
+def _vbelt_plane(axis):
+    """(normal, u, v) for the belt mid plane. The belt is planar - every
+    pulley axis is parallel and the belt lives in one plane - so the whole
+    drive is laid out in (u, v) and swept along the normal."""
+    n = _bearing_axis_dir(axis)
+    u, v = _perp_pair(n)
+    return FreeCAD.Vector(*n), u, v
+
+
+def _groove_profile(sec, dd, nz, origin, ax, u):
+    """A grooved pulley: a disc with nz V-grooves turned into its rim.
+
+    The groove is cut by revolving a wedge, which is what a groove IS -
+    the belt sits on its flanks, not on its bottom, so the cut has to be
+    the trapezoid the belt wedges into and not a square slot. The flank
+    angle is the groove angle of the section, and the groove is cut to
+    the datum line, so the pulley's datum diameter is dd by construction
+    rather than by arithmetic afterwards.
+    """
+    import math
+    S = vbmod.SECTIONS.get(sec) or {}
+    bd = S.get("bd") or S.get("bo") or 13.0
+    h = S.get("h") or 10.0
+    hd = S.get("hd") or 0.3 * h
+    ang = math.radians(vbmod.groove_angle(sec) / 2.0)
+    e = bd + 6.0                     # groove pitch, rim allowance either side
+    f = 0.5 * e + 2.0
+    width = nz * e + 2.0 * f
+    r_out = dd / 2.0 + hd            # the rim stands hd proud of the datum
+    r_in = r_out - (h + 2.0)         # groove bottom, clear under the belt
+    half = width / 2.0
+    base = FreeCAD.Vector(origin.x - ax.x * half,
+                          origin.y - ax.y * half,
+                          origin.z - ax.z * half)
+    body = Part.makeCylinder(r_out, width, base, ax)
+    for k in range(nz):
+        off = f + e * (k + 0.5) - half
+        # the wedge: wide at the rim, narrow at the bottom
+        top = bd / 2.0 + (hd + 1.0) * math.tan(ang)
+        bot = max(0.3, bd / 2.0 - (h - hd) * math.tan(ang))
+        pts = []
+        for (rr, ww) in ((r_out + 1.0, top), (r_in, bot),
+                         (r_in, -bot), (r_out + 1.0, -top)):
+            c = FreeCAD.Vector(origin.x + ax.x * (off + ww),
+                               origin.y + ax.y * (off + ww),
+                               origin.z + ax.z * (off + ww))
+            pts.append(c.add(FreeCAD.Vector(u.x * rr, u.y * rr, u.z * rr)))
+        pts.append(pts[0])
+        try:
+            w = Part.makePolygon(pts)
+            face = Part.Face(w)
+            cut = face.revolve(origin, ax, 360.0)
+            body = body.cut(cut)
+        except Exception:
+            pass
+    return body, width
+
+
+def _belt_profile(sec, nz, k, cen, ax, rad):
+    """One belt's cross-section, placed where the belt starts.
+
+    The trapezoid is the same one _groove_profile cuts the groove with,
+    read the other way round: half the datum width at the datum line,
+    opening out by the groove half-angle above it and closing in below.
+    A belt drawn to its own nominal 40 degrees would not sit in a 34
+    degree groove, so the belt is drawn to the groove it runs in.
+    """
+    import math
+    S = vbmod.SECTIONS.get(sec) or {}
+    bd = S.get("bd") or S.get("bo") or 13.0
+    h = S.get("h") or 10.0
+    hd = S.get("hd") or 0.3 * h
+    ang = math.radians(vbmod.groove_angle(sec) / 2.0)
+    e = bd + 6.0
+    off = e * (k + 0.5 - nz / 2.0)
+    wt = bd / 2.0 + hd * math.tan(ang)
+    wb = max(0.3, bd / 2.0 - (h - hd) * math.tan(ang))
+    pts = []
+    for (a, q) in ((off + wt, hd), (off - wt, hd),
+                   (off - wb, -(h - hd)), (off + wb, -(h - hd))):
+        pts.append(FreeCAD.Vector(cen.x + ax.x * a + rad.x * q,
+                                  cen.y + ax.y * a + rad.y * q,
+                                  cen.z + ax.z * a + rad.z * q))
+    pts.append(pts[0])
+    return Part.makePolygon(pts)
+
+
+def _vbelt_solid(m, r, axis="Z", base=(0.0, 0.0, 0.0)):
+    """The drive as a list of (label, shape) pairs: every pulley, and the
+    belt swept round the trajectory the engine solved.
+
+    The pulleys come from r["pulleys"], not from the model. They are not
+    the same thing: fitting the standard length slides one of them, so
+    the model holds where the user put the pulley and the result holds
+    where it ended up. Drawing the model's coordinates with the fitted
+    belt would give a belt that misses its own pulley by however far the
+    slide moved it.
+    """
+    ax, u, v = _vbelt_plane(axis)
+    O = FreeCAD.Vector(*base)
+    sec = m["section"]
+    nz = max(1, int(m.get("z") or 1))
+    fpl = r["pulleys"]
+    out = []
+
+    def world(x, y):
+        return FreeCAD.Vector(O.x + u.x * x + v.x * y,
+                              O.y + u.y * x + v.y * y,
+                              O.z + u.z * x + v.z * y)
+
+    def wdir(x, y):
+        return FreeCAD.Vector(u.x * x + v.x * y, u.y * x + v.y * y,
+                              u.z * x + v.z * y)
+
+    for i, q in enumerate(fpl):
+        dd = 2.0 * q[2]
+        c = world(q[0], q[1])
+        mp = m["pulleys"][i] if i < len(m["pulleys"]) else {}
+        if mp.get("type", vbmod.GROOVED) == vbmod.GROOVED:
+            sh, w = _groove_profile(sec, dd, nz, c, ax, u)
+            lab = "Pulley%d_%s_%.0f" % (i + 1, sec, dd)
+        else:
+            bd = (vbmod.SECTIONS.get(sec) or {}).get("bd") or 13.0
+            w = nz * (bd + 6.0) + 8.0
+            b0 = FreeCAD.Vector(c.x - ax.x * w / 2.0, c.y - ax.y * w / 2.0,
+                                c.z - ax.z * w / 2.0)
+            sh = Part.makeCylinder(dd / 2.0, w, b0, ax)
+            lab = "Idler%d_flat_%.0f" % (i + 1, dd)
+        out.append((lab, sh))
+
+    # The belt: the straight runs as lines and the wraps as arcs, from
+    # the engine's own tangency points. belt_outline() is checked to
+    # close to zero and to sum to the solved length, so what is drawn
+    # here is the trajectory and not a smoothing of it.
+    segs = vbmod.belt_outline(fpl, r.get("path"))
+    if not segs:
+        return out
+    edges = []
+    try:
+        for s in segs:
+            if s["kind"] == "line":
+                edges.append(Part.makeLine(world(*s["p0"]),
+                                           world(*s["p1"])))
+            elif s["length"] > 1e-9:
+                edges.append(Part.Arc(world(*s["p0"]), world(*s["pm"]),
+                                      world(*s["p1"])).toShape())
+        spine = Part.Wire(edges)
+    except Exception:
+        return out
+    lab = "Belt_%s_%.0fmm" % (sec, r.get("Ld") or 0.0)
+    if m.get("belt_as") != vbmod.BELT_SOLID:
+        out.append((lab, spine))
+        return out
+    # the solid: one sweep per belt, at the groove pitch
+    a0 = segs[0]
+    cx, cy = a0["c"]
+    rr = a0["r"] or 1.0
+    rad = wdir((a0["p0"][0] - cx) / rr, (a0["p0"][1] - cy) / rr)
+    cen = world(*a0["p0"])
+    solids = []
+    for k in range(nz):
+        try:
+            prof = _belt_profile(sec, nz, k, cen, ax, rad)
+            solids.append(spine.makePipeShell([prof], True, False))
+        except Exception:
+            solids = []
+            break
+    if solids:
+        body = solids[0] if len(solids) == 1 else \
+            solids[0].multiFuse(solids[1:])
+        out.append((lab, body))
+    else:
+        out.append((lab, spine))
+    return out
+
+
+def _vbelt_build(doc, m, r):
+    """Put the drive in the document. Returns (made, notes)."""
+    made, notes = [], []
+    if doc is None:
+        return made, ["There is no active document, so nothing was built."]
+    if not r or not r.get("pulleys"):
+        return made, ["There is no solved drive to build."]
+    try:
+        shapes = _vbelt_solid(m, r, m.get("axis", "Z"),
+                              m.get("origin", (0.0, 0.0, 0.0)))
+    except Exception as e:
+        return made, ["The drive could not be built: %s" % e]
+    belt = None
+    for lab, sh in shapes:
+        try:
+            o = doc.addObject("Part::Feature", lab)
+            o.Shape = sh
+            made.append(o)
+            if lab.startswith("Belt_"):
+                belt = sh
+        except Exception as e:
+            notes.append("%s could not be added: %s" % (lab, e))
+    if m.get("belt_as") != vbmod.BELT_SOLID:
+        notes.append("The belt is drawn as its trajectory, which is what "
+                     "Sketch means here: the closed path at the datum "
+                     "line, lines and arcs, without a section swept along "
+                     "it.")
+    elif belt is not None and getattr(belt, "ShapeType", "") != "Solid":
+        notes.append("The belt section could not be swept along the "
+                     "trajectory, so the trajectory itself was built "
+                     "instead. The numbers are unaffected: nothing above "
+                     "is read off the solid.")
+    if r.get("moved") is not None:
+        notes.append("Pulley %d was slid to %.3f mm centres to meet the "
+                     "%.0f mm belt, and is drawn where it ended up."
+                     % (r["moved"] + 1, r["C"], r["Ld"]))
+    return made, notes
+
+
 def _bearing_build(doc, model, b, g, r=None):
     """Place the bearing in the document and record the calculation on it.
 
@@ -25705,124 +25924,1562 @@ class SplineCheck:
                 ("\n\n" + "\n".join(msgs)) if msgs else ""))
 
 
+def _vbelt_classes():
+    """The V-Belts Component Generator panel, built the way Inventor
+    builds it: a Design tab carrying the belt, the mid plane and the list
+    of pulleys, a Calculation tab carrying the load, the factors and the
+    tensioning, a Results pane on the right chevron and a Summary of
+    Messages on the bottom one.
+
+    Built in a factory so the Qt classes only exist when a panel is asked
+    for - the module has to import under a test harness with no Qt."""
+    import math
+    from PySide import QtCore
+
+    V = vbmod
+
+    def _qt(name, fallback):
+        try:
+            v = getattr(QtCore.Qt, name)
+        except Exception:
+            return fallback
+        return v if isinstance(v, int) or hasattr(v, "__int__") else fallback
+
+    PEN_PUL = (150, 158, 170)
+    PEN_FILL = (78, 84, 94)
+    PEN_BELT = (225, 170, 90)
+    PEN_HILITE = (120, 200, 255)
+    PEN_AXIS = (140, 140, 150)
+    PEN_CURVE = (96, 150, 110)
+    PEN_WARN = (190, 110, 90)
+
+    def _dsp(lo, hi, val, dec=3, step=0.5):
+        s = QW.QDoubleSpinBox()
+        s.setDecimals(dec); s.setRange(lo, hi)
+        s.setSingleStep(step); s.setValue(val)
+        return s
+
+    def _grey(w, from_catalogue):
+        """Inventor's own convention: a field carrying manufacturer data
+        is grey and a field you must fill is white. Here grey also means
+        read-only - a catalogue figure quietly edited is how a wrong
+        rating gets believed."""
+        try:
+            w.setStyleSheet("background:#4a4e57;" if from_catalogue
+                            else "background:#2b2f36;")
+            w.setReadOnly(bool(from_catalogue))
+        except Exception:
+            pass
+        return w
+
+    def _ok_cancel(dlg, on_ok):
+        row = QW.QHBoxLayout()
+        row.addStretch(1)
+        ok = QW.QPushButton("OK")
+        ok.clicked.connect(on_ok)
+        row.addWidget(ok)
+        ca = QW.QPushButton("Cancel")
+        ca.clicked.connect(dlg.reject)
+        row.addWidget(ca)
+        return row
+
+    # ================================================= the preview
+    class _VCanvas(QW.QWidget):
+        """Two drawings. "drive" is the drive in its own plane, drawn from
+        belt_outline() - the same points the solid is built from, so the
+        picture cannot flatter a trajectory the builder would get wrong.
+        "slip" is the published slip curve with the drive's own
+        exploitation factor marked on it, which is the one number that
+        says whether the belt is near running away."""
+
+        def __init__(self, ui, mode="drive"):
+            super(_VCanvas, self).__init__()
+            self.ui = ui
+            self.mode = mode
+            self.hilite = None
+            self.setMinimumHeight(190 if mode == "drive" else 130)
+
+        def sizeHint(self):
+            try:
+                return QtCore.QSize(520, 250 if self.mode == "drive" else 160)
+            except Exception:
+                return QW.QWidget.sizeHint(self)
+
+        def paintEvent(self, _ev):
+            try:
+                self._draw()
+            except Exception as e:
+                FreeCAD.Console.PrintError(
+                    "DynFrame: V-belt preview draw failed (%s)\n" % e)
+
+        def _pen(self, rgb, width=1, style=None):
+            p = QtGui.QPen(QtGui.QColor(*rgb))
+            p.setWidth(width)
+            if style is not None:
+                try:
+                    p.setStyle(style)
+                except Exception:
+                    pass
+            return p
+
+        def _draw(self):
+            pa = QtGui.QPainter(self)
+            try:
+                pa.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            except Exception:
+                pass
+            w, h = max(1, self.width()), max(1, self.height())
+            pa.fillRect(0, 0, w, h, QtGui.QColor(34, 37, 43))
+            try:
+                if self.mode == "drive":
+                    self._draw_drive(pa, w, h)
+                else:
+                    self._draw_slip(pa, w, h)
+            finally:
+                try:
+                    pa.end()
+                except Exception:
+                    pass
+
+        # ---- the drive in plan ----------------------------------
+        def _draw_drive(self, pa, w, h):
+            r = self.ui.res or {}
+            fpl = r.get("pulleys")
+            if not fpl:
+                pa.setPen(self._pen(PEN_AXIS))
+                pa.drawText(12, h // 2, "No drive to draw yet.")
+                return
+            segs = V.belt_outline(fpl, r.get("path"))
+            allow = V.rim_allowance(self.ui.model.get("section"))
+            xs, ys = [], []
+            for (x, y, rr, _s) in fpl:
+                xs += [x - rr - allow, x + rr + allow]
+                ys += [y - rr - allow, y + rr + allow]
+            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+            pad = 26.0
+            sx = (w - 2 * pad) / max(1e-9, x1 - x0)
+            sy = (h - 2 * pad) / max(1e-9, y1 - y0)
+            sc = min(sx, sy)
+
+            def px(x, y):
+                # y up on the page, which is how the drive is drawn in
+                # every catalogue and the opposite of screen order
+                return (pad + (x - x0) * sc + (w - 2 * pad
+                        - (x1 - x0) * sc) / 2.0,
+                        h - pad - (y - y0) * sc - (h - 2 * pad
+                        - (y1 - y0) * sc) / 2.0)
+
+            # the pulleys: datum circle solid, rim circle dashed
+            for i, (x, y, rr, sg) in enumerate(fpl):
+                cx, cy = px(x, y)
+                hot = (self.hilite == i)
+                pa.setPen(self._pen(PEN_HILITE if hot else PEN_PUL,
+                                    2 if hot else 1))
+                pa.setBrush(QtGui.QColor(*PEN_FILL))
+                d = 2.0 * rr * sc
+                pa.drawEllipse(int(cx - d / 2), int(cy - d / 2),
+                               int(d), int(d))
+                pa.setBrush(_qt("NoBrush", 0))
+                if allow > 0.0:
+                    pa.setPen(self._pen(PEN_AXIS, 1, _qt("DotLine", 3)))
+                    dr = 2.0 * (rr + allow) * sc
+                    pa.drawEllipse(int(cx - dr / 2), int(cy - dr / 2),
+                                   int(dr), int(dr))
+                pa.setPen(self._pen(PEN_AXIS))
+                pa.drawLine(int(cx - 5), int(cy), int(cx + 5), int(cy))
+                pa.drawLine(int(cx), int(cy - 5), int(cx), int(cy + 5))
+                pa.setPen(self._pen(PEN_HILITE if hot else PEN_PUL))
+                pa.drawText(int(cx - 10), int(cy + 4), "%d" % (i + 1))
+                # which way it turns, as an arrow head on the rim
+                pa.drawText(int(cx - 14), int(cy - 6 - d / 2),
+                            "CCW" if sg > 0 else "CW")
+
+            # the belt, from the engine's own points
+            if segs:
+                pa.setPen(self._pen(PEN_BELT, 2))
+                for s in segs:
+                    if s["kind"] == "line":
+                        a = px(*s["p0"]); b = px(*s["p1"])
+                        pa.drawLine(int(a[0]), int(a[1]),
+                                    int(b[0]), int(b[1]))
+                        continue
+                    # the arc as a polyline in the same sense the solver
+                    # swept it, so a sign error shows up as a belt going
+                    # the long way round
+                    ccx, ccy = s["c"]
+                    rr = s["r"]
+                    a0 = math.atan2(s["p0"][1] - ccy, s["p0"][0] - ccx)
+                    span = s["sign"] * (s["length"] / max(rr, 1e-9))
+                    n = max(2, int(abs(span) * 24) + 2)
+                    prev = None
+                    for k in range(n + 1):
+                        t = a0 + span * k / float(n)
+                        q = px(ccx + rr * math.cos(t), ccy + rr * math.sin(t))
+                        if prev is not None:
+                            pa.drawLine(int(prev[0]), int(prev[1]),
+                                        int(q[0]), int(q[1]))
+                        prev = q
+            if r.get("clash"):
+                pa.setPen(self._pen(PEN_WARN))
+                pa.drawText(10, 16, "Pulleys overlap - see the messages")
+            elif r.get("fit") == "too_short":
+                pa.setPen(self._pen(PEN_WARN))
+                pa.drawText(10, 16, "The belt chosen will not go round")
+            else:
+                pa.setPen(self._pen(PEN_AXIS))
+                pa.drawText(10, 16, "Ld %.0f mm   C %.2f mm   beta %.1f deg"
+                            % (r.get("Ld") or 0.0, r.get("C") or 0.0,
+                               r.get("beta") or 0.0))
+
+        # ---- the slip curve -------------------------------------
+        def _draw_slip(self, pa, w, h):
+            pad = 30
+            pw, ph = w - 2 * pad, h - 2 * pad
+            if pw < 20 or ph < 20:
+                return
+            # SLIP_TABLE holds fractions; the panel and the results
+            # both quote percent, so the curve is scaled once, here,
+            # rather than the marker being plotted against a different
+            # axis from the curve it sits on.
+            tab = [(p, 100.0 * s) for (p, s) in V.SLIP_TABLE]
+            smax = max(s for _p, s in tab) or 1.0
+            pa.setPen(self._pen(PEN_AXIS))
+            pa.drawLine(pad, h - pad, pad + pw, h - pad)
+            pa.drawLine(pad, h - pad, pad, pad)
+            pa.drawText(pad + pw - 46, h - pad + 16, "phi")
+            pa.drawText(4, pad - 6, "slip %")
+
+            def px(p, s):
+                return (pad + p * pw, h - pad - (s / smax) * ph)
+
+            pa.setPen(self._pen(PEN_CURVE, 2))
+            prev = None
+            for (p, s) in tab:
+                q = px(p, s)
+                if prev is not None:
+                    pa.drawLine(int(prev[0]), int(prev[1]),
+                                int(q[0]), int(q[1]))
+                prev = q
+            # the runaway asymptote
+            pa.setPen(self._pen(PEN_WARN, 1, _qt("DashLine", 2)))
+            q = px(V.PHI_RUNAWAY, 0.0)
+            pa.drawLine(int(q[0]), int(h - pad), int(q[0]), int(pad))
+            pa.drawText(int(q[0]) - 46, pad - 4,
+                        "runaway %.3f" % V.PHI_RUNAWAY)
+            r = self.ui.res or {}
+            phi = r.get("phi")
+            if phi is None:
+                return
+            sl = r.get("slip") or 0.0
+            pa.setPen(self._pen(PEN_HILITE, 2))
+            q = px(min(max(phi, 0.0), 1.0), min(sl, smax))
+            pa.drawEllipse(int(q[0]) - 4, int(q[1]) - 4, 8, 8)
+            pa.drawText(int(q[0]) + 8, int(q[1]) - 4,
+                        "phi %.3f, slip %.2f %%" % (phi, sl))
+
+    # ================================================= Pulley Properties
+    class _VPulleyDlg(QW.QDialog):
+        """One pulley. Inventor's Pulley Properties, with the one field it
+        does not have spelled out: which side of the pulley the belt wraps
+        from. A multi-pulley drive is not defined without it - the same
+        three centres give a drive or a figure of eight depending on it,
+        and the engine checks which you have."""
+
+        def __init__(self, ui, idx):
+            super(_VPulleyDlg, self).__init__(_mw())
+            self.ui = ui
+            self.idx = idx
+            p = ui.model["pulleys"][idx]
+            self.setWindowTitle("Pulley %d Properties" % (idx + 1))
+            lay = QW.QVBoxLayout(self)
+            f = QW.QFormLayout()
+
+            self.cb_type = QW.QComboBox()
+            self.cb_type.addItems([V.GROOVED, V.FLAT])
+            self.cb_type.setCurrentIndex(
+                0 if p.get("type", V.GROOVED) == V.GROOVED else 1)
+            self.cb_type.setToolTip(
+                "A grooved pulley carries the belt on the groove flanks "
+                "and its datum diameter is what every rating is quoted "
+                "on. A flat one is an idler running on the belt's back "
+                "or its inner face, and it transmits nothing.")
+            f.addRow("Type", self.cb_type)
+
+            sec = ui.model.get("section")
+            S = V.SECTIONS.get(sec) or {}
+            self.sp_dd = _dsp(5.0, 5000.0, p["dd"], 2, 5.0)
+            self.sp_dd.setToolTip(
+                "Datum diameter. The published minimum for %s is %s mm; "
+                "below it the belt is bent harder than the cords stand "
+                "and the rating tables do not go there."
+                % (sec, S.get("dd_min")))
+            f.addRow("Datum diameter (mm)", self.sp_dd)
+
+            self.sp_x = _dsp(-100000.0, 100000.0, p["x"], 3, 5.0)
+            self.sp_y = _dsp(-100000.0, 100000.0, p["y"], 3, 5.0)
+            f.addRow("Centre X (mm)", self.sp_x)
+            f.addRow("Centre Y (mm)", self.sp_y)
+
+            self.cb_place = QW.QComboBox()
+            self.cb_place.addItems(list(V.PLACEMENTS))
+            self.cb_place.setCurrentIndex(
+                list(V.PLACEMENTS).index(p.get("place", V.PLACE_XY)))
+            self.cb_place.setToolTip(
+                "A sliding position is the one the generator solves: it "
+                "moves the pulley until the belt is exactly a standard "
+                "length. A fixed position is left where you put it, and "
+                "then the belt is whatever length the geometry gives.")
+            f.addRow("Placement", self.cb_place)
+
+            self.cb_kind = QW.QComboBox()
+            self.cb_kind.addItems(list(V.KINDS))
+            self.cb_kind.setCurrentIndex(
+                list(V.KINDS).index(p.get("kind", V.KIND_COMPONENT)))
+            self.cb_kind.setToolTip(
+                "Component builds a pulley solid. Existing means one is "
+                "already in the document and only the numbers are wanted. "
+                "Virtual means it is in the calculation and not in the "
+                "model at all - an idler you have not drawn yet.")
+            f.addRow("Insert as", self.cb_kind)
+
+            self.cb_side = QW.QComboBox()
+            self.cb_side.addItems(["Inside the loop (counter-clockwise)",
+                                   "Outside the loop (clockwise)"])
+            self.cb_side.setCurrentIndex(0 if p.get("inside", True) else 1)
+            self.cb_side.setToolTip(
+                "Which side the belt wraps this pulley from. Every pulley "
+                "the belt drives is wrapped the same way; a reversing "
+                "idler pushed into the span from outside is wrapped the "
+                "other way, and bends the belt backwards.")
+            f.addRow("Belt wraps from", self.cb_side)
+
+            self.sp_f = _dsp(0.01, 1.0, float(p.get("f") or V.F_DEFAULT),
+                             4, 0.01)
+            self.sp_f.setToolTip(
+                "Coefficient of friction between the belt and this "
+                "pulley, before the groove wedge multiplies it by "
+                "1/sin(beta/2). The default %.4f is the value that puts "
+                "the published slip curve's runaway point where it is - "
+                "it is not a round number because it is not a guess."
+                % V.F_DEFAULT)
+            f.addRow("Friction coefficient", self.sp_f)
+
+            lay.addLayout(f)
+            lay.addLayout(_ok_cancel(self, self._accept))
+
+        def _accept(self):
+            p = self.ui.model["pulleys"][self.idx]
+            p["type"] = (V.GROOVED if self.cb_type.currentIndex() == 0
+                         else V.FLAT)
+            p["dd"] = self.sp_dd.value()
+            p["x"] = self.sp_x.value()
+            p["y"] = self.sp_y.value()
+            p["place"] = V.PLACEMENTS[self.cb_place.currentIndex()]
+            p["kind"] = V.KINDS[self.cb_kind.currentIndex()]
+            p["inside"] = (self.cb_side.currentIndex() == 0)
+            p["f"] = self.sp_f.value()
+            self.accept()
+
+    # ================================================= Browse diameters
+    class _VBrowseDlg(QW.QDialog):
+        """The standard datum diameters for the section, as Inventor's
+        Browse does. The list is the published R20 preferred series
+        filtered to the section's own minimum, so the diameters offered
+        are ones the rating tables actually cover."""
+
+        R20 = (40.0, 45.0, 50.0, 56.0, 63.0, 71.0, 80.0, 90.0, 100.0,
+               112.0, 125.0, 140.0, 160.0, 180.0, 200.0, 224.0, 250.0,
+               280.0, 315.0, 355.0, 400.0, 450.0, 500.0, 560.0, 630.0,
+               710.0, 800.0, 900.0, 1000.0, 1120.0, 1250.0, 1400.0)
+
+        def __init__(self, ui, idx):
+            super(_VBrowseDlg, self).__init__(_mw())
+            self.ui = ui
+            self.idx = idx
+            sec = ui.model.get("section")
+            S = V.SECTIONS.get(sec) or {}
+            self.setWindowTitle("Standard Pulley Diameters - %s" % sec)
+            lay = QW.QVBoxLayout(self)
+            dmin = S.get("dd_min") or 0.0
+            lo, hi = (S.get("PRB_dia") or [0.0, 1e9])[0], \
+                     (S.get("PRB_dia") or [0.0, 1e9])[-1]
+            lab = QW.QLabel(
+                "Minimum datum diameter for %s is %.0f mm. The rating "
+                "tables run from %.0f to %.0f mm; a diameter outside that "
+                "is still buildable and has no published rating."
+                % (sec, dmin, lo, hi))
+            lab.setWordWrap(True)
+            lay.addWidget(lab)
+            self.list = QW.QTreeWidget()
+            self.list.setColumnCount(4)
+            self.list.setHeaderLabels(["Dd (mm)", "De (mm)", "Dp (mm)",
+                                       "Rated"])
+            hw = S.get("hd") or 0.0
+            a = S.get("hd") or 0.0
+            for d in self.R20:
+                if d < dmin:
+                    continue
+                De, Dp, Dd = V.groove_pulley_diameters(d, hw, a)
+                QW.QTreeWidgetItem(self.list,
+                                   ["%.0f" % Dd, "%.1f" % De, "%.1f" % Dp,
+                                    "yes" if lo <= d <= hi else "no"])
+            lay.addWidget(self.list)
+            lay.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(460, 420)
+            except Exception:
+                pass
+
+        def _accept(self):
+            it = self.list.currentItem()
+            if it is None:
+                self.reject(); return
+            try:
+                self.ui.model["pulleys"][self.idx]["dd"] = float(it.text(0))
+            except Exception:
+                pass
+            self.accept()
+
+    # ================================================= Factors
+    class _VFactorsDlg(QW.QDialog):
+        """The service factor, taken apart. Ks = Ko + Ki + Ke: the base
+        from the machine class, the hours and how hard the driver is, plus
+        an idler addition and an environment addition. Inventor shows the
+        total in one grey box; this shows what went into it, because the
+        total is the number that decides how many belts the drive needs
+        and it is built out of four choices."""
+
+        def __init__(self, ui):
+            super(_VFactorsDlg, self).__init__(_mw())
+            self.ui = ui
+            m = ui.model
+            self.setWindowTitle("Factors")
+            lay = QW.QVBoxLayout(self)
+            f = QW.QFormLayout()
+
+            self.cb_mach = QW.QComboBox()
+            for nm, _row in V.MACHINE_CLASSES:
+                self.cb_mach.addItem(nm)
+            self.cb_mach.setCurrentIndex(int(m.get("machine") or 0))
+            f.addRow("Driven machine", self.cb_mach)
+
+            self.cb_hours = QW.QComboBox()
+            self.cb_hours.addItems(list(V.HOURS))
+            self.cb_hours.setCurrentIndex(int(m.get("hours") or 0))
+            f.addRow("Service hours", self.cb_hours)
+
+            self.cb_drv = QW.QComboBox()
+            self.cb_drv.addItems(list(V.DRIVERS))
+            self.cb_drv.setCurrentIndex(1 if m.get("driver_hard") else 0)
+            self.cb_drv.setToolTip(
+                "A motor that can deliver more than three times its rated "
+                "power on starting loads the belt by that, not by its "
+                "nameplate.")
+            f.addRow("Driver", self.cb_drv)
+
+            self.cb_idler = QW.QComboBox()
+            for nm, kv in V.IDLER_KI:
+                self.cb_idler.addItem("%s (+%.1f)" % (nm, kv), kv)
+            cur = float(m.get("ki") or 0.0)
+            for i, (_nm, kv) in enumerate(V.IDLER_KI):
+                if abs(kv - cur) < 1e-9:
+                    self.cb_idler.setCurrentIndex(i)
+                    break
+            self.cb_idler.setMinimumWidth(260)
+            self.cb_idler.setToolTip(V.IDLER_NOTE)
+            f.addRow("Idler", self.cb_idler)
+            lay.addLayout(f)
+
+            box = QW.QGroupBox("Environment (each adds to Ks)")
+            bv = QW.QVBoxLayout(box)
+            self.env = []
+            have = float(m.get("ke") or 0.0)
+            for nm, kv in V.ENVIRONMENT_KE:
+                cb = QW.QCheckBox("%s (+%.1f)" % (nm, kv))
+                cb.setProperty("ke", kv)
+                bv.addWidget(cb)
+                self.env.append((cb, kv))
+            # The model carries the total, not which boxes made it, so
+            # reopening cannot restore the exact set. Ticking the first
+            # box or two to match the total would be a guess dressed as
+            # a memory; the total is shown instead and left to be
+            # re-entered if it is to change.
+            if have > 0.0:
+                lb = QW.QLabel("Carried from before: +%.1f. Ticking any "
+                               "box below replaces it." % have)
+                lb.setWordWrap(True)
+                bv.addWidget(lb)
+            lay.addWidget(box)
+
+            self.chk_custom = QW.QCheckBox("Custom service factor")
+            self.chk_custom.setChecked(bool(m.get("custom_c2")))
+            lay.addWidget(self.chk_custom)
+            self.sp_c2 = _dsp(0.5, 3.0, float(m.get("c2") or 1.3), 3, 0.05)
+            cf = QW.QFormLayout()
+            cf.addRow("Service factor Ks", self.sp_c2)
+            lay.addLayout(cf)
+            self.chk_custom.toggled.connect(self._toggle)
+            self._toggle()
+            self.lab = QW.QLabel("")
+            self.lab.setWordWrap(True)
+            lay.addWidget(self.lab)
+            for wdg in (self.cb_mach, self.cb_hours, self.cb_drv,
+                        self.cb_idler):
+                wdg.currentIndexChanged.connect(self._refresh)
+            for cb, _kv in self.env:
+                cb.toggled.connect(self._refresh)
+            self._refresh()
+            lay.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(560, 520)
+            except Exception:
+                pass
+
+        def _ke(self):
+            t = 0.0
+            for cb, kv in self.env:
+                if cb.isChecked():
+                    t += kv
+            return t
+
+        def _toggle(self, *_a):
+            on = self.chk_custom.isChecked()
+            _grey(self.sp_c2, not on)
+            self.sp_c2.setEnabled(on)
+            for wdg in (self.cb_mach, self.cb_hours, self.cb_drv,
+                        self.cb_idler):
+                wdg.setEnabled(not on)
+            for cb, _kv in self.env:
+                cb.setEnabled(not on)
+            self._refresh()
+
+        def _ki(self):
+            """The idler addition, read out of the engine's own table by
+            index. Taking it from the combo's stored data instead needs a
+            float() that can fail, and a float() that can fail inside a
+            try/except is a factor that can silently become zero."""
+            i = self.cb_idler.currentIndex()
+            if 0 <= i < len(V.IDLER_KI):
+                return float(V.IDLER_KI[i][1])
+            return 0.0
+
+        def _refresh(self, *_a):
+            if self.chk_custom.isChecked():
+                self.lab.setText("Ks is being typed in, so the machine "
+                                 "class and the additions below are not "
+                                 "read.")
+                return
+            ki = self._ki()
+            ke = self._ke()
+            ks = V.service_factor(self.cb_mach.currentIndex(),
+                                  self.cb_hours.currentIndex(),
+                                  self.cb_drv.currentIndex() == 1, ki, ke)
+            self.lab.setText("Ks = Ko + Ki + Ke = %.2f + %.2f + %.2f = %.2f"
+                             % (ks - ki - ke, ki, ke, ks))
+            try:
+                self.sp_c2.setValue(ks)
+            except Exception:
+                pass
+
+        def _accept(self):
+            m = self.ui.model
+            m["machine"] = self.cb_mach.currentIndex()
+            m["hours"] = self.cb_hours.currentIndex()
+            m["driver_hard"] = (self.cb_drv.currentIndex() == 1)
+            m["ki"] = self._ki()
+            m["ke"] = self._ke()
+            m["custom_c2"] = self.chk_custom.isChecked()
+            m["c2"] = self.sp_c2.value()
+            self.accept()
+
+    # ================================================= Belt properties
+    class _VBeltPropsDlg(QW.QDialog):
+        """What this generator knows about the belt itself, and what it
+        does not. Everything grey is read off the section tables. Mass per
+        metre is white and empty, because it is not carried for any
+        section here and the centrifugal tension needs it: with it blank
+        the tension comes out low, and the panel says so rather than
+        filling in a plausible figure."""
+
+        def __init__(self, ui):
+            super(_VBeltPropsDlg, self).__init__(_mw())
+            self.ui = ui
+            m = ui.model
+            sec = m.get("section")
+            S = V.SECTIONS.get(sec) or {}
+            self.setWindowTitle("Belt Properties - %s" % sec)
+            lay = QW.QVBoxLayout(self)
+            f = QW.QFormLayout()
+
+            self.ro_fields = []
+
+            def ro(txt):
+                e = QW.QLineEdit(txt)
+                _grey(e, True)
+                self.ro_fields.append(e)
+                return e
+
+            f.addRow("Section", ro(str(sec)))
+            f.addRow("Family", ro(str(S.get("family"))))
+            f.addRow("Cogged", ro("yes" if S.get("cogged") else "no"))
+            f.addRow("Base section", ro(str(S.get("base") or sec)))
+            f.addRow("Quoted on", ro(str(S.get("system"))))
+            f.addRow("Top width bo (mm)", ro("%.1f" % (S.get("bo") or 0.0)))
+            f.addRow("Datum width bd (mm)",
+                     ro("%.1f" % (S.get("bd") or 0.0)))
+            f.addRow("Height h (mm)", ro("%.1f" % (S.get("h") or 0.0)))
+            f.addRow("Datum line to top hd (mm)",
+                     ro("%.2f" % (S.get("hd") or 0.0)))
+            f.addRow("Minimum datum diameter (mm)",
+                     ro("%.0f" % (S.get("dd_min") or 0.0)))
+            f.addRow("Maximum belt speed (m/s)",
+                     ro("%.0f" % (S.get("v_max") or 0.0)))
+            f.addRow("Standard lengths carried",
+                     ro("%d" % len(S.get("lengths") or ())))
+            f.addRow("Groove angle (deg)",
+                     ro("%.0f" % V.groove_angle(sec)))
+            lay.addLayout(f)
+
+            self.chk = QW.QCheckBox("Custom belt mass per metre")
+            self.chk.setChecked(m.get("mprime") is not None)
+            lay.addWidget(self.chk)
+            self.sp_mp = _dsp(0.0, 5.0, float(m.get("mprime") or 0.0), 4,
+                              0.01)
+            self.sp_mp.setToolTip(
+                "kg per metre per belt. Fc = m' v^2, so at 20 m/s a belt "
+                "of 0.12 kg/m is carrying 48 N of itself before it "
+                "carries any load at all.")
+            cf = QW.QFormLayout()
+            cf.addRow("Mass per metre (kg/m)", self.sp_mp)
+            lay.addLayout(cf)
+            note = QW.QLabel(V.SECTIONS_NOTE)
+            note.setWordWrap(True)
+            lay.addWidget(note)
+            self.chk.toggled.connect(self._toggle)
+            self._toggle()
+            lay.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(600, 680)
+            except Exception:
+                pass
+
+        def _toggle(self, *_a):
+            on = self.chk.isChecked()
+            _grey(self.sp_mp, not on)
+            self.sp_mp.setEnabled(on)
+
+        def _accept(self):
+            self.ui.model["mprime"] = (self.sp_mp.value()
+                                       if self.chk.isChecked() else None)
+            self.accept()
+
+    # ================================================= Tensioning
+    class _VTensionDlg(QW.QDialog):
+        """Belt Tensioning. One number, the tension factor, and what it
+        does to the drive: it raises the slack side the belt is installed
+        with, which cuts the slip and raises the tight side. Both of those
+        are shown live, because the useful range is narrow and the
+        failure at the top of it is in the cords, not at the grooves."""
+
+        def __init__(self, ui):
+            super(_VTensionDlg, self).__init__(_mw())
+            self.ui = ui
+            m = ui.model
+            self.setWindowTitle("Belt Tensioning")
+            lay = QW.QVBoxLayout(self)
+            f = QW.QFormLayout()
+            self.sp_k1 = _dsp(1.0, 3.0, float(m.get("k1") or 1.0), 3, 0.05)
+            self.sp_k1.setToolTip(
+                "1.0 is the slack side at the point of slipping - the "
+                "least tension that transmits the load. Above about 1.5 "
+                "the belt stops slipping and starts failing instead.")
+            f.addRow("Tension factor k1", self.sp_k1)
+            lay.addLayout(f)
+            self.lab = QW.QLabel("")
+            self.lab.setWordWrap(True)
+            lay.addWidget(self.lab)
+            self.sp_k1.valueChanged.connect(self._refresh)
+            self._refresh()
+            lay.addLayout(_ok_cancel(self, self._accept))
+            try:
+                self.resize(520, 240)
+            except Exception:
+                pass
+
+        def _refresh(self, *_a):
+            m = dict(self.ui.model)
+            m["k1"] = self.sp_k1.value()
+            try:
+                r, _msgs = V.check(m)
+            except Exception as e:
+                self.lab.setText("Could not re-run the drive: %s" % e)
+                return
+            if r.get("F1") is None:
+                self.lab.setText("No tensions to show: the drive above is "
+                                 "not solved.")
+                return
+            over = (r.get("Fmax") is not None and r["F1"] > r["Fmax"])
+            self.lab.setText(
+                "Tight side F1 %.0f N, slack side F2 %.0f N, effective "
+                "pull %.0f N.\nExploitation factor %.3f, slip %.3f "
+                "percent.\nAllowable tension %.0f N - %s"
+                % (r["F1"], r["F2"], r["Fp"], r.get("phi") or 0.0,
+                   r.get("slip") or 0.0, r.get("Fmax") or 0.0,
+                   "OVER" if over else "within"))
+
+        def _accept(self):
+            self.ui.model["k1"] = self.sp_k1.value()
+            self.accept()
+
+    # ================================================= More
+    class _VMoreDlg(QW.QDialog):
+        """Inventor's More button on the Calculation tab: the efficiency
+        torque factor, and whether the friction coefficient is modified
+        with belt speed."""
+
+        def __init__(self, ui):
+            super(_VMoreDlg, self).__init__(_mw())
+            self.ui = ui
+            m = ui.model
+            self.setWindowTitle("More Calculation Settings")
+            lay = QW.QVBoxLayout(self)
+            f = QW.QFormLayout()
+            self.sp_eta = _dsp(0.5, 1.0, float(m.get("eta_t") or 0.98), 4,
+                               0.005)
+            self.sp_eta.setToolTip(
+                "The torque losses that are not slip: bearing drag, belt "
+                "hysteresis, air. Total efficiency is this times "
+                "(1 - slip), which is Autodesk's own form.")
+            f.addRow("Efficiency torque factor", self.sp_eta)
+            self.sp_fm = _dsp(-0.02, 0.02, float(m.get("f_mod") or 0.0), 5,
+                              0.001)
+            self.sp_fm.setToolTip(
+                "Change in the friction coefficient per m/s of belt "
+                "speed. Zero means the coefficient is taken as constant, "
+                "which is what the published curves assume; a negative "
+                "value makes a fast belt grip less.")
+            f.addRow("Modify friction with belt speed (1 per m/s)",
+                     self.sp_fm)
+            lay.addLayout(f)
+            lay.addLayout(_ok_cancel(self, self._accept))
+
+        def _accept(self):
+            self.ui.model["eta_t"] = self.sp_eta.value()
+            self.ui.model["f_mod"] = self.sp_fm.value()
+            self.accept()
+
+    # ================================================= the panel
+    class _VUi(object):
+        """The panel. The model is a plain dict throughout, so every
+        control edits data the solver, the check and the solid read
+        directly and nothing is scraped back out of a widget at
+        Calculate time."""
+
+        COLS = ["#", "Dd (mm)", "Type", "X (mm)", "Y (mm)", "Placement",
+                "Insert as", "Wraps from", "Wrap (deg)"]
+
+        def __init__(self, on_done):
+            self.on_done = on_done
+            self.model = V.new_model()
+            self.res = None
+            self.msgs = []
+            self.made = []
+            self.canvases = []
+            self._loading = True
+            self.root = self._build()
+            self._loading = False
+            self.refresh_lengths()
+            self.calculate()
+
+        # ---- construction -------------------------------------------
+        def _build(self):
+            root = QW.QWidget()
+            lay = QW.QVBoxLayout(root)
+            self.tabs = QW.QTabWidget()
+            self.tabs.addTab(self._design_tab(), "Design")
+            self.tabs.addTab(self._calc_tab(), "Calculation")
+            split = QW.QHBoxLayout()
+            split.addWidget(self.tabs, 1)
+            self.results = self._results_pane()
+            split.addWidget(self.results)
+            lay.addLayout(split)
+            self.messages = self._messages_pane()
+            lay.addWidget(self.messages)
+
+            row = QW.QHBoxLayout()
+            self.btn_chev = QW.QPushButton(">>")
+            self.btn_chev.setToolTip("Show or hide the Results pane")
+            self.btn_chev.setMaximumWidth(34)
+            self.btn_chev.clicked.connect(self._toggle_results)
+            row.addWidget(self.btn_chev)
+            self.btn_msg = QW.QPushButton("v")
+            self.btn_msg.setToolTip("Show or hide the Summary of Messages")
+            self.btn_msg.setMaximumWidth(34)
+            self.btn_msg.clicked.connect(self._toggle_messages)
+            row.addWidget(self.btn_msg)
+            bq = QW.QPushButton("Calculate")
+            bq.setToolTip("Solve the belt, fit the standard length, run "
+                          "the strength check and fill the Results pane")
+            bq.clicked.connect(self.calculate)
+            row.addWidget(bq)
+            row.addStretch(1)
+            ok = QW.QPushButton("OK")
+            ok.setToolTip("Build the pulleys and the belt, and write the "
+                          "calculation to the document")
+            ok.clicked.connect(self._ok)
+            row.addWidget(ok)
+            ca = QW.QPushButton("Cancel")
+            ca.clicked.connect(self._cancel)
+            row.addWidget(ca)
+            lay.addLayout(row)
+            self.results.setVisible(False)
+            self.messages.setVisible(False)
+            return root
+
+        # ---- Design tab ---------------------------------------------
+        def _design_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            top = QW.QHBoxLayout()
+            bb = QW.QGroupBox("Belt")
+            bf = QW.QFormLayout(bb)
+            self.cb_sec = QW.QComboBox()
+            for s in V.SECTION_ORDER:
+                S = V.SECTIONS[s]
+                self.cb_sec.addItem(
+                    "%s - %s%s, %.0f x %.0f mm"
+                    % (s, S["family"], " cogged" if S["cogged"] else "",
+                       S["bo"], S["h"]), s)
+            self.cb_sec.setCurrentIndex(
+                list(V.SECTION_ORDER).index(m["section"]))
+            self.cb_sec.setToolTip(
+                "The belt section. It decides the groove, the minimum "
+                "pulley, the standard lengths and the rating tables - "
+                "everything else on this panel follows from it.")
+            self.cb_sec.currentIndexChanged.connect(self._sec_changed)
+            bf.addRow("Section", self.cb_sec)
+
+            self.cb_len = QW.QComboBox()
+            self.cb_len.setToolTip(
+                "The standard datum lengths published for this section. "
+                "Leave Lock belts length off and the generator picks the "
+                "nearest one to the geometry and slides a pulley to meet "
+                "it exactly; lock it and the pulley is solved for the "
+                "length you chose.")
+            self.cb_len.currentIndexChanged.connect(self._len_changed)
+            bf.addRow("Belt datum length", self.cb_len)
+
+            self.chk_lock = QW.QCheckBox("Lock belts length")
+            self.chk_lock.setChecked(bool(m.get("lock_length")))
+            self.chk_lock.setToolTip(
+                "Hold the length and solve for the pulley position, "
+                "rather than hold the positions and pick a length.")
+            self.chk_lock.toggled.connect(self._lock_changed)
+            bf.addRow("", self.chk_lock)
+
+            self.sp_z = QW.QSpinBox()
+            self.sp_z.setRange(1, 20)
+            self.sp_z.setValue(int(m.get("z") or 1))
+            self.sp_z.setToolTip(
+                "How many belts run side by side. More belts share the "
+                "load, and the c4 factor says each one carries a little "
+                "less than it would alone.")
+            self.sp_z.valueChanged.connect(self._z_changed)
+            bf.addRow("Number of belts", self.sp_z)
+
+            bprops = QW.QPushButton("Belt Properties...")
+            bprops.setToolTip("What is known about this section, and what "
+                              "is not")
+            bprops.clicked.connect(self._belt_props)
+            bf.addRow("", bprops)
+            top.addWidget(bb, 1)
+
+            pb = QW.QGroupBox("Belt Mid Plane")
+            pf = QW.QFormLayout(pb)
+            self.cb_axis = QW.QComboBox()
+            self.cb_axis.addItems(["Z", "Y", "X"])
+            self.cb_axis.setCurrentIndex(
+                {"Z": 0, "Y": 1, "X": 2}.get(m.get("axis", "Z"), 0))
+            self.cb_axis.setToolTip(
+                "The pulley axes are parallel, so the belt is planar. "
+                "This is the normal of the plane it lives in.")
+            self.cb_axis.currentIndexChanged.connect(self._axis_changed)
+            pf.addRow("Normal", self.cb_axis)
+            self.sp_off = _dsp(-10000.0, 10000.0,
+                               float(m.get("offset") or 0.0), 2, 1.0)
+            self.sp_off.setToolTip(
+                "Offset of the mid plane along its normal, which is how "
+                "the drive is placed against a face already in the "
+                "document.")
+            self.sp_off.valueChanged.connect(self._off_changed)
+            pf.addRow("Offset (mm)", self.sp_off)
+            self.cb_belt_as = QW.QComboBox()
+            self.cb_belt_as.addItems([V.BELT_SOLID, V.BELT_SKETCH])
+            self.cb_belt_as.setCurrentIndex(
+                0 if m.get("belt_as") == V.BELT_SOLID else 1)
+            self.cb_belt_as.setToolTip(
+                "Create Belt as. Solid sweeps the belt section round the "
+                "trajectory, one sweep per belt. Sketch builds the "
+                "trajectory itself - the closed path at the datum line.")
+            self.cb_belt_as.currentIndexChanged.connect(self._belt_as_changed)
+            pf.addRow("Create belt as", self.cb_belt_as)
+            top.addWidget(pb, 1)
+            lay.addLayout(top)
+
+            # the pulleys
+            box = QW.QGroupBox("Pulleys")
+            bv = QW.QVBoxLayout(box)
+            self.plist = QW.QTreeWidget()
+            self.plist.setColumnCount(len(self.COLS))
+            self.plist.setHeaderLabels(self.COLS)
+            for i, wd in enumerate((28, 70, 70, 70, 70, 150, 90, 80, 74)):
+                try:
+                    self.plist.setColumnWidth(i, wd)
+                except Exception:
+                    pass
+            self.plist.setMinimumHeight(140)
+            self.plist.currentItemChanged.connect(self._sel_changed)
+            self.plist.itemDoubleClicked.connect(lambda *_a: self._props())
+            bv.addWidget(self.plist)
+            br = QW.QHBoxLayout()
+            for txt, tip, fn in (
+                ("Add Pulley", "Add a pulley to the end of the loop",
+                 self._add),
+                ("Pulley Properties...",
+                 "Diameter, position, placement and which side the belt "
+                 "wraps from", self._props),
+                ("Browse...",
+                 "Pick a standard datum diameter for this section",
+                 self._browse),
+                ("Delete", "Remove the selected pulley", self._del),
+                ("Move Up", "Earlier in the loop", lambda: self._move(-1)),
+                ("Move Down", "Later in the loop",
+                 lambda: self._move(1))):
+                b = QW.QPushButton(txt)
+                b.setToolTip(tip)
+                b.clicked.connect(fn)
+                br.addWidget(b)
+            br.addStretch(1)
+            bv.addLayout(br)
+            note = QW.QLabel(
+                "The order of this list is the order the belt visits the "
+                "pulleys, and it is part of the drive: the same centres "
+                "in a different order are a different belt. Pulley 1 is "
+                "the driver.")
+            note.setWordWrap(True)
+            bv.addWidget(note)
+            lay.addWidget(box)
+
+            self.canvas = _VCanvas(self, "drive")
+            self.canvases.append(self.canvas)
+            lay.addWidget(self.canvas)
+            return page
+
+        # ---- Calculation tab ----------------------------------------
+        def _calc_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            f = QW.QFormLayout()
+            self.cb_calc = QW.QComboBox()
+            self.cb_calc.addItems(list(V.CALC_TYPES))
+            self.cb_calc.setCurrentIndex(
+                list(V.CALC_TYPES).index(m.get("calc", V.CALC_CHECK)))
+            self.cb_calc.setToolTip(
+                "Strength Check judges the drive as entered. Design "
+                "Number of Belts works the other way and says how many "
+                "belts the duty needs.")
+            self.cb_calc.currentIndexChanged.connect(self._calc_changed)
+            f.addRow("Type of calculation", self.cb_calc)
+
+            self.cb_load = QW.QComboBox()
+            self.cb_load.addItems(list(V.LOAD_TYPES))
+            self.cb_load.setCurrentIndex(
+                list(V.LOAD_TYPES).index(m.get("load", V.LOAD_PST)))
+            self.cb_load.setToolTip(
+                "Which two of power, speed and torque you give. The "
+                "third is computed and its field goes grey - a panel "
+                "that lets all three be typed lets them disagree.")
+            self.cb_load.currentIndexChanged.connect(self._load_changed)
+            f.addRow("Load", self.cb_load)
+            lay.addLayout(f)
+
+            lb = QW.QGroupBox("Load")
+            lf = QW.QFormLayout(lb)
+            self.sp_P = _dsp(0.0, 10000.0, float(m.get("P") or 0.0), 3, 0.5)
+            self.sp_P.valueChanged.connect(self._load_edited)
+            lf.addRow("Power (kW)", self.sp_P)
+            self.sp_n = _dsp(0.0, 100000.0, float(m.get("n") or 0.0), 1,
+                             10.0)
+            self.sp_n.valueChanged.connect(self._load_edited)
+            lf.addRow("Driver speed (1/min)", self.sp_n)
+            self.sp_T = _dsp(0.0, 1000000.0, 0.0, 2, 1.0)
+            self.sp_T.valueChanged.connect(self._load_edited)
+            lf.addRow("Driver torque (N m)", self.sp_T)
+            lay.addWidget(lb)
+
+            fb = QW.QGroupBox("Factors and tensioning")
+            ff = QW.QFormLayout(fb)
+            self.ed_c2 = _grey(QW.QLineEdit(""), True)
+            ff.addRow("Service factor Ks", self.ed_c2)
+            bf = QW.QPushButton("Factors...")
+            bf.setToolTip("Machine class, hours, driver, idler and "
+                          "environment - the four choices Ks is built "
+                          "from")
+            bf.clicked.connect(self._factors)
+            ff.addRow("", bf)
+            self.ed_k1 = _grey(QW.QLineEdit(""), True)
+            ff.addRow("Tension factor k1", self.ed_k1)
+            bt = QW.QPushButton("Belt Tensioning...")
+            bt.setToolTip("What the tension factor does to the tight "
+                          "side, the slip and the shaft loads")
+            bt.clicked.connect(self._tension)
+            ff.addRow("", bt)
+            bm = QW.QPushButton("More...")
+            bm.setToolTip("Efficiency torque factor, and modifying the "
+                          "friction coefficient with belt speed")
+            bm.clicked.connect(self._more)
+            ff.addRow("", bm)
+            lay.addWidget(fb)
+
+            self.slipcanvas = _VCanvas(self, "slip")
+            self.canvases.append(self.slipcanvas)
+            lay.addWidget(self.slipcanvas)
+            note = QW.QLabel(V.SLIP_NOTE)
+            note.setWordWrap(True)
+            lay.addWidget(note)
+            lay.addStretch(1)
+            return page
+
+        # ---- Results / messages -------------------------------------
+        def _results_pane(self):
+            box = QW.QGroupBox("Results")
+            v = QW.QVBoxLayout(box)
+            self.res_tree = QW.QTreeWidget()
+            self.res_tree.setColumnCount(3)
+            self.res_tree.setHeaderLabels(["Quantity", "Value", "Unit"])
+            for i, wd in enumerate((230, 100, 54)):
+                try:
+                    self.res_tree.setColumnWidth(i, wd)
+                except Exception:
+                    pass
+            v.addWidget(self.res_tree)
+            self.res_verdict = QW.QLabel("")
+            self.res_verdict.setWordWrap(True)
+            v.addWidget(self.res_verdict)
+            try:
+                box.setMinimumWidth(420)
+            except Exception:
+                pass
+            return box
+
+        def _messages_pane(self):
+            box = QW.QGroupBox("Summary of Messages")
+            v = QW.QVBoxLayout(box)
+            self.msg_box = QW.QPlainTextEdit()
+            self.msg_box.setReadOnly(True)
+            self.msg_box.setMinimumHeight(110)
+            v.addWidget(self.msg_box)
+            return box
+
+        def _toggle_results(self):
+            on = not self.results.isVisible()
+            self.results.setVisible(on)
+            self.btn_chev.setText("<<" if on else ">>")
+
+        def _toggle_messages(self):
+            on = not self.messages.isVisible()
+            self.messages.setVisible(on)
+            self.btn_msg.setText("^" if on else "v")
+
+        def note(self, txt):
+            self.msgs.append(txt)
+            self._show_messages()
+            if not self.messages.isVisible():
+                self._toggle_messages()
+
+        # ---- handlers -----------------------------------------------
+        def _sec_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["section"] = self.cb_sec.itemData(
+                self.cb_sec.currentIndex())
+            # The length list belongs to the section, so the locked
+            # length cannot survive a change of section: an SPA 1282 is
+            # not an SPB length and holding it would solve the pulley
+            # position for a belt that is not made.
+            self.model["Ld"] = None
+            self.refresh_lengths()
+            self.calculate()
+
+        def refresh_lengths(self):
+            was = self._loading
+            self._loading = True
+            try:
+                self.cb_len.clear()
+                S = V.SECTIONS.get(self.model["section"]) or {}
+                lens = S.get("lengths") or ()
+                for L in lens:
+                    self.cb_len.addItem("%.0f" % L, float(L))
+                if not lens:
+                    self.cb_len.addItem("none published", None)
+                cur = self.model.get("Ld")
+                if cur is not None and lens:
+                    best = min(range(len(lens)),
+                               key=lambda i: abs(lens[i] - cur))
+                    self.cb_len.setCurrentIndex(best)
+                self.cb_len.setEnabled(bool(lens))
+                self.chk_lock.setEnabled(bool(lens))
+            finally:
+                self._loading = was
+
+        def _len_changed(self, *_a):
+            if self._loading:
+                return
+            d = self.cb_len.itemData(self.cb_len.currentIndex())
+            if d is None:
+                return
+            self.model["Ld"] = float(d)
+            # Choosing a length off the list is only meaningful if the
+            # length is then held, so saying which belt you want turns
+            # the lock on rather than being quietly overridden by the
+            # nearest-length search on the next Calculate.
+            if not self.chk_lock.isChecked():
+                self.chk_lock.setChecked(True)
+                return          # the toggle recalculates
+            self.calculate()
+
+        def _lock_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["lock_length"] = self.chk_lock.isChecked()
+            if self.model["lock_length"] and self.model.get("Ld") is None:
+                d = self.cb_len.itemData(self.cb_len.currentIndex())
+                if d is not None:
+                    self.model["Ld"] = float(d)
+            self.calculate()
+
+        def _z_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["z"] = int(self.sp_z.value())
+            self.calculate()
+
+        def _axis_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["axis"] = self.cb_axis.currentText()
+
+        def _off_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["offset"] = self.sp_off.value()
+
+        def _belt_as_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["belt_as"] = self.cb_belt_as.currentText()
+
+        def _calc_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["calc"] = self.cb_calc.currentText()
+            self.calculate()
+
+        def _load_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["load"] = self.cb_load.currentText()
+            self._load_fields()
+            self.calculate()
+
+        def _load_fields(self):
+            """Grey the field the load type computes. Inventor's own
+            convention, and here it is also read-only, so the computed
+            figure cannot be typed over and then disagree with the two
+            it came from."""
+            lt = self.model.get("load", V.LOAD_PST)
+            out = {V.LOAD_PST: self.sp_T, V.LOAD_PTS: self.sp_n,
+                   V.LOAD_TSP: self.sp_P}.get(lt)
+            for w in (self.sp_P, self.sp_n, self.sp_T):
+                _grey(w, w is out)
+                w.setEnabled(w is not out)
+
+        def _load_edited(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            lt = m.get("load", V.LOAD_PST)
+            if lt != V.LOAD_TSP:
+                m["P"] = self.sp_P.value()
+            if lt != V.LOAD_PTS:
+                m["n"] = self.sp_n.value()
+            if lt != V.LOAD_PST:
+                m["T"] = self.sp_T.value()
+            self.calculate()
+
+        def _sel_changed(self, *_a):
+            i = self._sel()
+            for c in self.canvases:
+                c.hilite = i
+                try:
+                    c.update()
+                except Exception:
+                    pass
+
+        def _sel(self):
+            it = self.plist.currentItem()
+            if it is None:
+                return None
+            try:
+                return self.plist.indexOfTopLevelItem(it)
+            except Exception:
+                return None
+
+        def _add(self):
+            pl = self.model["pulleys"]
+            # a new pulley goes somewhere it can actually be wrapped,
+            # clear of the others, rather than on top of pulley 1
+            xs = [p["x"] for p in pl]
+            ys = [p["y"] for p in pl]
+            dd = pl[0]["dd"] if pl else 100.0
+            pl.append(V.new_pulley(max(xs) + dd if xs else 0.0,
+                                   (sum(ys) / len(ys)) + dd if ys else 0.0,
+                                   dd, True, 0.0, V.PLACE_XY))
+            self.calculate()
+
+        # Each dialog has a maker and an opener. The maker returns the
+        # dialog without running it, which is the only way a test can
+        # drive one: a method that builds and exec_()s in one breath can
+        # be called but never inspected, so the dialogs end up the part
+        # of the panel nothing checks.
+        def _pulley_dlg(self, i=None):
+            i = self._sel() if i is None else i
+            if i is None:
+                self.note("Select a pulley first."); return None
+            return _VPulleyDlg(self, i)
+
+        def _props(self):
+            d = self._pulley_dlg()
+            if d is not None and d.exec_():
+                self.calculate()
+
+        def _browse_dlg(self, i=None):
+            i = self._sel() if i is None else i
+            if i is None:
+                self.note("Select a pulley first."); return None
+            return _VBrowseDlg(self, i)
+
+        def _browse(self):
+            d = self._browse_dlg()
+            if d is not None and d.exec_():
+                self.calculate()
+
+        def _del(self):
+            i = self._sel()
+            if i is None:
+                self.note("Select a pulley first."); return
+            if len(self.model["pulleys"]) <= 2:
+                self.note("A belt drive needs at least two pulleys, so "
+                          "this one cannot be deleted.")
+                return
+            del self.model["pulleys"][i]
+            self.calculate()
+
+        def _move(self, by):
+            i = self._sel()
+            if i is None:
+                self.note("Select a pulley first."); return
+            j = i + by
+            pl = self.model["pulleys"]
+            if j < 0 or j >= len(pl):
+                return
+            pl[i], pl[j] = pl[j], pl[i]
+            self.calculate()
+            try:
+                self.plist.setCurrentItem(self.plist.topLevelItem(j))
+            except Exception:
+                pass
+
+        def _belt_props_dlg(self):
+            return _VBeltPropsDlg(self)
+
+        def _belt_props(self):
+            if self._belt_props_dlg().exec_():
+                self.calculate()
+
+        def _factors_dlg(self):
+            return _VFactorsDlg(self)
+
+        def _factors(self):
+            if self._factors_dlg().exec_():
+                self.calculate()
+
+        def _tension_dlg(self):
+            return _VTensionDlg(self)
+
+        def _tension(self):
+            if self._tension_dlg().exec_():
+                self.calculate()
+
+        def _more_dlg(self):
+            return _VMoreDlg(self)
+
+        def _more(self):
+            if self._more_dlg().exec_():
+                self.calculate()
+
+        # ---- the calculation ----------------------------------------
+        def calculate(self, *_a):
+            if self._loading:
+                return
+            self._loading = True
+            try:
+                self._calculate()
+            finally:
+                self._loading = False
+
+        def _calculate(self):
+            m = self.model
+            try:
+                r, msgs = V.check(m)
+            except Exception as e:
+                self.res, self.msgs = None, [
+                    "The drive could not be solved: %s" % e]
+                self._show_results(None)
+                self._show_messages()
+                return
+            self.res, self.msgs = r, list(msgs)
+
+            # the fields the calculation owns
+            self.ed_c2.setText("%.3f" % (r.get("c2") or 0.0))
+            self.ed_k1.setText("%.3f" % float(m.get("k1") or 1.0))
+            self.sp_P.setValue(r.get("P") or 0.0)
+            self.sp_n.setValue(r.get("n") or 0.0)
+            self.sp_T.setValue(r.get("T") or 0.0)
+            self._load_fields()
+            # the length the fit settled on, so the list shows the belt
+            # the drive has and not the one it started from
+            if r.get("Ld") is not None:
+                m["Ld"] = float(r["Ld"])
+                S = V.SECTIONS.get(m["section"]) or {}
+                lens = S.get("lengths") or ()
+                if lens:
+                    best = min(range(len(lens)),
+                               key=lambda i: abs(lens[i] - r["Ld"]))
+                    self.cb_len.setCurrentIndex(best)
+
+            self._fill_pulleys(r)
+            self._show_results(r)
+            self._show_messages()
+            for c in self.canvases:
+                try:
+                    c.update()
+                except Exception:
+                    pass
+
+        def _fill_pulleys(self, r):
+            self.plist.clear()
+            fpl = r.get("pulleys") or []
+            path = r.get("path") or {}
+            wrap = path.get("wrap") or []
+            for i, p in enumerate(self.model["pulleys"]):
+                # the position shown is where the pulley ENDED UP, which
+                # for the sliding one is not where it was typed
+                if i < len(fpl):
+                    x, y = fpl[i][0], fpl[i][1]
+                else:
+                    x, y = p["x"], p["y"]
+                w = ("%.1f" % math.degrees(wrap[i])) if i < len(wrap) else "-"
+                it = QW.QTreeWidgetItem(self.plist, [
+                    "%d" % (i + 1), "%.1f" % p["dd"],
+                    p.get("type", V.GROOVED), "%.2f" % x, "%.2f" % y,
+                    p.get("place", V.PLACE_XY),
+                    p.get("kind", V.KIND_COMPONENT),
+                    "inside" if p.get("inside", True) else "outside", w])
+                if i == r.get("moved"):
+                    it.setToolTip(3, "Slid here by the generator to meet "
+                                     "the belt length")
+                    it.setToolTip(4, "Slid here by the generator to meet "
+                                     "the belt length")
+
+        def _show_results(self, r):
+            try:
+                self.res_tree.clear()
+            except Exception:
+                pass
+            if not r:
+                self.res_verdict.setText("")
+                return
+            for lab, txt, unit in V.result_values(r):
+                QW.QTreeWidgetItem(self.res_tree, [lab, txt, unit])
+            # A drive that stopped at the geometry has no verdict to
+            # give. Reading cPR out of it regardless is how a belt that
+            # will not go round turns into a traceback instead of the
+            # sentence that explains it.
+            if r.get("fit") == "too_short" or r.get("cPR") is None:
+                self.res_verdict.setText(
+                    "No verdict: the drive is not solved far enough to "
+                    "judge. The Summary of Messages says what is "
+                    "missing.")
+                return
+            parts = []
+            if self.model.get("calc") == V.CALC_DESIGN:
+                zr = r.get("z_req")
+                if zr is not None:
+                    parts.append("Needs %d belts (%.2f before rounding)."
+                                 % (int(math.ceil(zr)), zr))
+            ok = r["cPR"] >= r.get("c2", 0.0)
+            parts.append("Strength %s: resultant service factor %.3f "
+                         "against %.3f required."
+                         % ("OK" if ok else "FAILS", r["cPR"], r["c2"]))
+            if r.get("v") and r.get("v_max") and r["v"] > r["v_max"]:
+                parts.append("Belt speed %.1f m/s is over the %.0f m/s "
+                             "limit." % (r["v"], r["v_max"]))
+            if r.get("fb") and r["fb"] > V.FB_MAX:
+                parts.append("Flex frequency %.0f 1/s is over %d."
+                             % (r["fb"], V.FB_MAX))
+            self.res_verdict.setText("  ".join(parts))
+
+        def _show_messages(self):
+            if not self.msgs:
+                self.msg_box.setPlainText(
+                    "Nothing to report: the drive passes every check this "
+                    "generator makes.")
+                return
+            self.msg_box.setPlainText(
+                "\n\n".join("- " + m for m in self.msgs))
+
+        # ---- OK / Cancel --------------------------------------------
+        def _resolved(self):
+            """The model with the mid-plane offset folded into the
+            origin, which is what the builder places against."""
+            m = dict(self.model)
+            ax = _bearing_axis_dir(m.get("axis", "Z"))
+            o = m.get("origin") or (0.0, 0.0, 0.0)
+            off = float(m.get("offset") or 0.0)
+            m["origin"] = (o[0] + ax[0] * off, o[1] + ax[1] * off,
+                           o[2] + ax[2] * off)
+            return m
+
+        def _ok(self):
+            doc = FreeCAD.ActiveDocument
+            if self.res is None:
+                self.calculate()
+            r = self.res
+            if not r or not r.get("pulleys"):
+                self.note("There is no solved drive, so there is nothing "
+                          "to build.")
+                return
+            if r.get("fit") == "too_short" or r.get("clash"):
+                self.note("The drive is not buildable as it stands - see "
+                          "the messages above. Nothing was built.")
+                return
+            made, notes = _vbelt_build(doc, self._resolved(), r)
+            self.made = made
+            if doc is not None:
+                try:
+                    rows = [(lab, txt, unit)
+                            for lab, txt, unit in V.result_values(r)]
+                    _sheet_out(doc, "VBeltDrive",
+                               "V-BELT DRIVE %s, %d belt(s), Ld %.0f mm"
+                               % (r.get("section"), r.get("z") or 1,
+                                  r.get("Ld") or 0.0),
+                               ["Quantity", "Value", "Unit"], rows)
+                except Exception as e:
+                    notes.append("The results sheet could not be written: "
+                                 "%s" % e)
+                try:
+                    doc.recompute()
+                except Exception:
+                    pass
+            if notes:
+                self.msgs.extend(notes)
+                self._show_messages()
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+        def _cancel(self):
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+    class _VTask(object):
+        """Docked Task-panel host, beside the 3D view where it belongs."""
+
+        def __init__(self):
+            self.ui = _VUi(self._done)
+            self.form = self.ui.root
+
+        def _done(self):
+            _close_task_dialog()
+
+        def getStandardButtons(self):
+            return 0                  # the panel carries its own buttons
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def accept(self):
+            _close_task_dialog(); return True
+
+        def reject(self):
+            _close_task_dialog(); return True
+
+    class _VDialog(QW.QDialog):
+        """Floating fallback for when the Task panel is unavailable."""
+
+        def __init__(self):
+            super(_VDialog, self).__init__(_mw())
+            self.setWindowTitle("V-Belts Component Generator")
+            self.ui = _VUi(self.close)
+            v = QW.QVBoxLayout(self)
+            v.addWidget(self.ui.root)
+            try:
+                self.resize(1180, 880)
+            except Exception:
+                pass
+
+    return _VUi, _VTask, _VDialog
+
+
 class VBeltDrive:
+    """The V-Belts Component Generator: lay out any number of pulleys in
+    the belt plane, let the generator pick a standard belt and slide a
+    pulley to meet it exactly, then check the drive against the published
+    power ratings and the slip curve, or run it the other way and have it
+    say how many belts the duty needs."""
+
     def GetResources(self):
-        return {"Pixmap": _icon("vbelt"), "MenuText": "V-Belt Drive",
-                "ToolTip": "Belt length, wrap, speed and the tensions at the "
-                           "point of slipping, from the capstan equation.",
+        return {"Pixmap": _icon("vbelt"), "MenuText": "V-Belts",
+                "ToolTip": "V-Belts Component Generator - any number of "
+                           "pulleys, the standard belt lengths, the ISO "
+                           "5292 power ratings, the arc of contact and "
+                           "length factors, the tensions and the belt "
+                           "slip, with the pulleys and belt built in the "
+                           "document.",
                 "Accel": "M, V"}
 
     def IsActive(self):
         return True
 
     def Activated(self):
-        import math
-        doc = FreeCAD.ActiveDocument
-        vals = form_dialog("V-Belt Drive", [
-            {"key": "_i", "kind": "info", "default":
-             "The mechanics, not a rating table. A V-belt wedges into its "
-             "groove, so the capstan equation uses an effective friction "
-             "coefficient f/sin(beta/2) - that wedging is the entire reason "
-             "a V-belt beats a flat one:\n\n"
-             "   (T1 - Tc)/(T2 - Tc) = exp(f theta / sin(beta/2))\n"
-             "   P = (T1 - T2) v,   Tc = m' v^2\n\n"
-             "Centrifugal tension does no work but still has to be carried, "
-             "and at high belt speed it is what limits the drive. The belt "
-             "length is the exact open-belt geometry, with the series "
-             "formula shown beside it."},
-            {"key": "P", "label": "Power to transmit (kW)", "kind": "float",
-             "default": 15.0},
-            {"key": "n", "label": "Small pulley speed (rev/min)",
-             "kind": "float", "default": 1450.0},
-            {"key": "d", "label": "Small pulley pitch diameter (mm)",
-             "kind": "float", "default": 160.0},
-            {"key": "D", "label": "Large pulley pitch diameter (mm)",
-             "kind": "float", "default": 400.0},
-            {"key": "C", "label": "Centre distance (mm)", "kind": "float",
-             "default": 600.0},
-            {"key": "beta", "label": "Groove angle (degrees)",
-             "kind": "float", "default": 38.0},
-            {"key": "f", "label": "Friction coefficient", "kind": "float",
-             "default": 0.30, "decimals": 3},
-            {"key": "mp", "label": "Belt mass per metre, per belt (kg/m)",
-             "kind": "float", "default": 0.12, "decimals": 3},
-            {"key": "nb", "label": "Number of belts", "kind": "int",
-             "default": 1, "min": 1, "max": 12},
-            {"key": "Tmax", "label": "Permissible tension per belt (N)",
-             "kind": "float", "default": 700.0},
-        ])
-        if not vals:
+        if vbmod is None:
+            err("The V-belt module could not be loaded, so the generator "
+                "cannot open."); return
+        try:
+            _VUi, _VTask, _VDialog = _vbelt_classes()
+        except Exception as e:
+            err("The V-belt panel could not be built:\n\n%s" % e); return
+        if _cfd_dock(lambda: _VTask()):
             return
-        geo = _belt_geometry(vals["D"], vals["d"], vals["C"])
-        if geo is None:
-            err("The centre distance is smaller than the difference in "
-                "pulley radii - the belt cannot reach."); return
-        Lex, ths, thl, Lap = geo
-        v = math.pi * vals["d"] * 1e-3 * vals["n"] / 60.0        # m/s
-        nb = max(1, int(vals["nb"]))
-        Pb = vals["P"] * 1e3 / nb
-        res = _belt_tensions(Pb, v, ths, vals["f"], vals["beta"], vals["mp"])
-        if res is None:
-            err("No usable tension ratio - check the friction coefficient "
-                "and the groove angle."); return
-        T1, T2, Tc, k = res
-        ratio = vals["D"] / vals["d"]
-        u = T1 / max(vals["Tmax"], 1e-9)
-        msgs = []
-        if math.degrees(ths) < 120.0:
-            msgs.append("Wrap on the small pulley is only %.0f degrees; "
-                        "below about 120 the belt starts to slip before it "
-                        "is loaded." % math.degrees(ths))
-        if v > 30.0:
-            msgs.append("Belt speed %.1f m/s: centrifugal tension is %.0f N "
-                        "of the %.0f N in the tight side, so the belt is "
-                        "mostly holding itself on." % (v, Tc, T1))
-        if v < 5.0:
-            msgs.append("Belt speed %.1f m/s is low - a V-belt is most "
-                        "efficient around 20 to 25 m/s, and a slow one needs "
-                        "to be large." % v)
-        if u > 1.0:
-            msgs.append("Tight-side tension exceeds what one belt may carry: "
-                        "%d belts are not enough." % nb)
-        if doc is not None:
-            _sheet_out(doc, "VBeltDrive",
-                       "V-BELT DRIVE %.0f/%.0f at C = %.0f, %.1f kW, "
-                       "%d belt(s)" % (vals["d"], vals["D"], vals["C"],
-                                       vals["P"], nb),
-                       ["Quantity", "Value", "Unit"],
-                       [("Speed ratio", ratio, "-"),
-                        ("Belt speed", v, "m/s"),
-                        ("Wrap, small pulley", math.degrees(ths), "deg"),
-                        ("Wrap, large pulley", math.degrees(thl), "deg"),
-                        ("Belt length (exact)", Lex, "mm"),
-                        ("Belt length (series formula)", Lap, "mm"),
-                        ("Effective friction f/sin(beta/2)",
-                         vals["f"] / math.sin(math.radians(vals["beta"]) / 2.0),
-                         "-"),
-                        ("Tension ratio at slip", k, "-"),
-                        ("Tight side T1 per belt", T1, "N"),
-                        ("Slack side T2 per belt", T2, "N"),
-                        ("Centrifugal Tc", Tc, "N"),
-                        ("Shaft pull (approx T1+T2) x belts",
-                         (T1 + T2) * nb, "N"),
-                        ("Utilisation of permissible", u, "-")])
-            doc.recompute()
-        info("V-belt drive\n\n"
-             "Ratio %.3f, belt speed %.1f m/s, wrap %.0f deg on the small "
-             "pulley\n"
-             "Belt length %.1f mm exactly (the series formula gives %.1f, "
-             "%+.3f %%)\n\n"
-             "Wedging raises the effective friction from %.2f to %.2f, so "
-             "the tension ratio at slip is %.2f\n"
-             "Per belt: T1 = %.0f N, T2 = %.0f N, of which %.0f N is "
-             "centrifugal\n"
-             "Total pull on the shafts about %.0f N\n\n"
-             "%d belt(s) at %.0f N permissible -> utilisation %.2f%s"
-             % (ratio, v, math.degrees(ths), Lex, Lap,
-                100 * (Lap / Lex - 1), vals["f"],
-                vals["f"] / math.sin(math.radians(vals["beta"]) / 2.0), k,
-                T1, T2, Tc, (T1 + T2) * nb, nb, vals["Tmax"], u,
-                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+        _VDialog().show()
 
 
 class ORingGroove:

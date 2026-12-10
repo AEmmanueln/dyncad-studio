@@ -186,6 +186,17 @@ class Combo(W):
     def currentData(s):
         return s.items[s.idx][1] if 0 <= s.idx < len(s.items) else None
     def itemText(s, i): return s.items[i][0]
+    # itemData is as core to QComboBox as currentIndex, and it was
+    # absent: every combo.itemData(i) in a panel came back as an
+    # invented widget, so a panel reading the value it stored beside
+    # each label got an object instead. A panel that then wrapped it in
+    # float() and caught the TypeError silently fell back to a default,
+    # and the test could not tell the difference.
+    def itemData(s, i, role=None):
+        return s.items[i][1] if 0 <= i < len(s.items) else None
+    def setItemData(s, i, v, role=None):
+        if 0 <= i < len(s.items):
+            s.items[i] = (s.items[i][0], v)
     def setCurrentIndex(s, i):
         s.idx = i
         if not s._blocked:
@@ -514,6 +525,7 @@ class TreeItem(W):
         s.cols = [str(c) for c in (cols or [])]
         s.data_ = {}
         s.kids = []
+        s.tips = {}
         s.expanded = False
         if parent is not None:
             parent.addChild(s) if isinstance(parent, TreeItem) \
@@ -530,6 +542,17 @@ class TreeItem(W):
     def child(s, i): return s.kids[i]
     def childCount(s): return len(s.kids)
     def setExpanded(s, b): s.expanded = bool(b)
+    # A QTreeWidgetItem's tooltip is per column - setToolTip(col, text) -
+    # unlike a widget's, which takes the text alone. W's one-argument
+    # version inherited here made correct panel code raise a TypeError,
+    # so the stub modelled the wrong class and the panel was the thing
+    # that looked broken.
+    def setToolTip(s, col, t=None):
+        if t is None:
+            col, t = 0, col
+        s.tips[int(col)] = str(t)
+    def toolTip(s, col=0):
+        return s.tips.get(int(col), "")
 
 
 class Tree(W):

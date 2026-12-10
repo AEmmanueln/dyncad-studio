@@ -7972,6 +7972,283 @@ print("  outside the span of the published tables the rating is None, "
       "%d of the 21 sections have no standard length list yet (%s)."
       % (len(_nl), ", ".join(sorted(_nl)) if _nl else "none"))
 
+
+# ---- the trajectory stated twice -------------------------------------
+#
+# belt_path() gets its length from sqrt(L^2 - D^2) and r * wrap.
+# belt_outline() gets it from the distance between tangency points it
+# computed from the tangency condition. The two share the run directions
+# and nothing else, so they are two statements of the same curve: if a
+# sign is wrong the segments stop meeting end to end AND the lengths stop
+# agreeing. Neither can be arranged by accident.
+_lay = (
+    ("two, both CCW", [(0., 0., 60., _VB.CCW), (300., 0., 40., _VB.CCW)]),
+    ("two, both CW", [(0., 0., 60., _VB.CW), (300., 0., 40., _VB.CW)]),
+    ("three, all CCW", [(0., 0., 60., _VB.CCW), (300., 0., 40., _VB.CCW),
+                        (150., 120., 25., _VB.CCW)]),
+    ("three, reversing idler", [(0., 0., 60., _VB.CCW),
+                                (300., 0., 40., _VB.CCW),
+                                (150., -30., 25., _VB.CW)]),
+    ("four, all CCW", [(0., 0., 60., _VB.CCW), (300., 0., 40., _VB.CCW),
+                       (320., 200., 30., _VB.CCW),
+                       (-20., 180., 35., _VB.CCW)]),
+)
+_wgap, _wdl = 0.0, 0.0
+for _nm, _pl in _lay:
+    _p = _VB.belt_path(_pl)
+    _sg = _VB.belt_outline(_pl, _p)
+    assert len(_sg) == 2 * len(_pl)
+    _wgap = max(_wgap, _VB.outline_closes(_sg))
+    _wdl = max(_wdl, abs(sum(s["length"] for s in _sg) - _p["length"]))
+    # and the straight runs, segment by segment, are the solver's own
+    for _a, _b in zip([s["length"] for s in _sg if s["kind"] == "line"],
+                      _p["runs"]):
+        assert abs(_a - _b) < 1e-9, (_nm, _a, _b)
+print("  the trajectory is stated twice and agrees twice: over %d layouts "
+      "the belt outline's segments meet end to end to %.1e mm and sum to "
+      "the solved length to %.1e mm, run by run. One construction works "
+      "from sqrt(L^2 - D^2) and r*wrap, the other from the distance "
+      "between tangency points, and they share only the run directions."
+      % (len(_lay), _wgap, _wdl))
+
+# ---- the figure of eight ---------------------------------------------
+# The same three centres with the third pulley wrapped from the wrong
+# side still solve. The tangents are real, the loop closes, the lengths
+# agree - and the figure is a figure of eight, which turns through zero
+# instead of 2 pi. This is the one check that catches it.
+_f8 = [(0., 0., 60., _VB.CCW), (300., 0., 40., _VB.CCW),
+       (150., 120., 25., _VB.CW)]
+_p8 = _VB.belt_path(_f8)
+assert _p8 is not None
+_s8 = _VB.belt_outline(_f8, _p8)
+assert _VB.outline_closes(_s8) < 1e-9
+assert abs(sum(s["length"] for s in _s8) - _p8["length"]) < 1e-9
+_t8 = _VB.total_turning(_f8, _p8["wrap"])
+assert abs(_t8) < 1e-9, _t8
+_m8 = _VB.new_model()
+_m8["pulleys"] = [_VB.new_pulley(0., 0., 120., True, 1., _VB.PLACE_XY),
+                  _VB.new_pulley(300., 0., 80., True, 1., _VB.PLACE_XY),
+                  _VB.new_pulley(150., 120., 50., True, 0., _VB.PLACE_XY,
+                                 inside=False)]
+_r8, _g8 = _VB.check(_m8)
+assert abs(_r8["turns"]) < 1e-9, _r8["turns"]
+assert any("crosses itself" in x for x in _g8), _g8
+assert "cPR" not in _r8        # nothing is rated off a curve that is not a belt
+print("  a pulley wrapped from the wrong side still solves - real "
+      "tangents, the loop closes to %.1e mm, the lengths agree - and what "
+      "it closes into is a figure of eight. The turning comes out %.1e "
+      "revolutions instead of one, check() says 'it crosses itself', and "
+      "stops: nothing below the geometry is reported for a curve that is "
+      "not a belt."
+      % (_VB.outline_closes(_s8), _t8 / (2.0 * _mtb.pi)))
+
+# ---- the condition the solver cannot know about ----------------------
+# belt_path() asks only whether a common tangent exists, which it does
+# whenever neither circle CONTAINS the other. That is weaker than the
+# pulleys fitting in the same machine.
+_bad = [(0., 0., 50., _VB.CCW), (51., 0., 100., _VB.CCW)]
+_pb = _VB.belt_path(_bad)
+assert _pb is not None
+assert abs(abs(_VB.total_turning(_bad, _pb["wrap"])) - 2.0 * _mtb.pi) < 1e-9
+assert _VB.outline_closes(_VB.belt_outline(_bad, _pb)) < 1e-9
+_cl = _VB.interference(_bad)
+assert len(_cl) == 1 and abs(_cl[0][3] - 150.0) < 1e-12
+assert _VB.interference([(0., 0., 50., _VB.CCW),
+                         (150., 0., 100., _VB.CCW)]) == []
+print("  a 50 and a 100 mm-radius pulley at 51 mm centres pass every "
+      "test the trajectory can make: the tangents exist, the loop closes, "
+      "the turning is exactly one revolution. The small pulley is inside "
+      "the big one. interference() is a separate check because no care in "
+      "the solver would catch it - nothing is wrong with the curve - and "
+      "it passes two pulleys that just touch rather than rejecting them "
+      "too.")
+
+# ---- the innermost belt, against the closed form ---------------------
+_r1, _r2 = 50.0, 100.0
+_inner = _VB.slide_inner([(0., 0., _r1, _VB.CCW), (400., 0., _r2, _VB.CCW)],
+                         1, (0., 0.), (1., 0.), reach=1200.0)
+_Cc = _r1 + _r2
+_bb = _mtb.pi - 2.0 * _mtb.asin((_r2 - _r1) / _Cc)
+_Lmin = 2.0 * _mtb.sqrt(_Cc ** 2 - (_r2 - _r1) ** 2) \
+    + _r1 * _bb + _r2 * (2.0 * _mtb.pi - _bb)
+assert abs(_inner[0] - _Cc) < 1e-6, _inner[0]
+assert abs(_inner[1]["length"] - _Lmin) < 1e-6
+# with a rim allowance the centres have to open up by twice it
+_al = _VB.rim_allowance("SPA")
+_inner2 = _VB.slide_inner([(0., 0., _r1, _VB.CCW), (400., 0., _r2, _VB.CCW)],
+                          1, (0., 0.), (1., 0.), reach=1200.0, allow=_al)
+assert abs(_inner2[0] - (_Cc + 2.0 * _al)) < 1e-6, _inner2[0]
+print("  the shortest belt the drive can be given is bisected for, and it "
+      "lands on the closed form for two pulleys that just touch to %.1e "
+      "mm (%.4f mm). Add the %.2f mm the SPA rim stands proud of its "
+      "datum circle and the centres open by exactly twice it, because it "
+      "is the rims that collide and not the diameters the ratings are "
+      "quoted on."
+      % (abs(_inner[1]["length"] - _Lmin), _Lmin, _al))
+
+# ---- the three outcomes of fitting a standard length -----------------
+_mf = _VB.new_model()
+_f1 = _VB.fit_standard_length(_mf)
+assert _f1["fit"] == "exact" and _f1["moved"] == 1
+assert abs(_VB.belt_path(_f1["pulleys"])["length"] - _f1["Ld"]) < 1e-6
+_mf2 = _VB.new_model()
+for _q in _mf2["pulleys"]:
+    _q["place"] = _VB.PLACE_XY
+_f2 = _VB.fit_standard_length(_mf2)
+assert _f2["fit"] == "no_slide" and _f2["moved"] is None
+_mf3 = _VB.new_model()
+_mf3["lock_length"] = True
+_mf3["Ld"] = 300.0
+_f3 = _VB.fit_standard_length(_mf3)
+assert _f3["fit"] == "too_short" and _f3["L_min"] > 700.0
+_r3, _g3 = _VB.check(_mf3)
+assert any("will not go round" in x for x in _g3), _g3
+assert "cPR" not in _r3
+print("  fitting a standard length has three outcomes and they are "
+      "different: exact (a pulley slid, belt %.0f mm, length hit to "
+      "%.1e mm), no_slide (every pulley fixed, so the geometry keeps "
+      "%.1f mm and the %.0f mm belt is only the nearest on the shelf), "
+      "and too_short (a 300 mm belt refused, with %.0f mm quoted as the "
+      "shortest that fits). The third stops the check rather than rating "
+      "a drive that cannot exist."
+      % (_f1["Ld"], abs(_VB.belt_path(_f1["pulleys"])["length"] - _f1["Ld"]),
+         _f2["path"]["length"], _f2["Ld"], _f3["L_min"]))
+
+# ---- the load triple -------------------------------------------------
+_P0, _n0, _T0 = 7.5, 1450.0, 9550.0 * 7.5 / 1450.0
+for _lt in _VB.LOAD_TYPES:
+    _got = _VB.resolve_load(_lt, _P0, _n0, _T0)
+    assert _got is not None
+    assert abs(_got[0] - _P0) < 1e-9 and abs(_got[1] - _n0) < 1e-9 \
+        and abs(_got[2] - _T0) < 1e-9, (_lt, _got)
+# and each one refuses when the two it is named for are not both there
+assert _VB.resolve_load(_VB.LOAD_PST, 7.5, 0.0, 49.4) is None
+assert _VB.resolve_load(_VB.LOAD_PTS, 7.5, 1450.0, 0.0) is None
+assert _VB.resolve_load(_VB.LOAD_TSP, 7.5, 0.0, 49.4) is None
+_ml = _VB.new_model(); _ml["load"] = _VB.LOAD_PTS; _ml["T"] = None
+_rl, _gl = _VB.check(_ml)
+assert any("not determined" in x for x in _gl), _gl
+print("  all three load types resolve the same triple to 1e-9 - P %.3f "
+      "kW, n %.1f 1/min, T %.4f N m through T = 9550 P / n - and each "
+      "refuses rather than assuming when the two figures it is named for "
+      "are not both given." % (_P0, _n0, _T0))
+
+# ---- the groove angle is per section, not one number -----------------
+assert _VB.groove_angle("A") == 34.0
+assert _VB.groove_angle("SPA") == 36.0
+assert _VB.groove_angle("3V") == 38.0
+assert _VB.groove_angle("AX") == 34.0        # a cogged variant follows its base
+assert _VB.groove_angle("SPBX") == 36.0
+_k34 = _mtb.exp(0.16 * _mtb.pi / _mtb.sin(_mtb.radians(34.0) / 2.0))
+_k38 = _mtb.exp(0.16 * _mtb.pi / _mtb.sin(_mtb.radians(38.0) / 2.0))
+print("  the groove angle is carried per section (34 classical, 36 narrow, "
+      "38 wedge) and a cogged variant follows the section it is cut from. "
+      "It is not cosmetic: the capstan relation divides the friction "
+      "coefficient by sin(beta/2), so at 180 degrees of wrap the tension "
+      "ratio is %.2f behind 34 degrees against %.2f behind 38 - taking "
+      "one number for every section would be a %.0f percent error "
+      "carried silently." % (_k34, _k38, 100.0 * (_k34 / _k38 - 1.0)))
+
+# ---- friction modified with belt speed -------------------------------
+assert abs(_VB.friction_at_speed(0.2, 0.0, 25.0) - 0.2) < 1e-15
+assert abs(_VB.friction_at_speed(0.2, -0.004, 10.0) - 0.16) < 1e-15
+assert _VB.friction_at_speed(0.2, -1.0, 100.0) > 0.0   # floored, not negative
+_mv = _VB.new_model(); _mv["f_mod"] = -0.004
+_rv, _gv = _VB.check(_mv)
+assert abs(_rv["f"] - _VB.friction_at_speed(_VB.F_DEFAULT, -0.004,
+                                            _rv["v"])) < 1e-12
+assert any("modified with belt speed" in x for x in _gv), _gv
+print("  modifying the friction coefficient with belt speed is applied "
+      "and declared: %.4f becomes %.4f at %.2f m/s, and the engine says "
+      "so rather than changing it quietly. A coefficient driven negative "
+      "is floored above zero, because the capstan relation would "
+      "otherwise return a ratio below one - a belt that drives better "
+      "the harder it is pulled backwards."
+      % (_VB.F_DEFAULT, _rv["f"], _rv["v"]))
+
+# ---- against the two helpers written before this module --------------
+# _belt_geometry and _belt_tensions were written independently, with a
+# different parameterisation, before any of the above existed. They are
+# the outside check on the new engine: nothing in either calls the other.
+_wg, _wt = 0.0, 0.0
+for (_D, _d, _Ca) in ((400., 160., 600.), (200., 100., 402.2692),
+                      (630., 63., 800.), (250., 250., 500.)):
+    _g = C._belt_geometry(_D, _d, _Ca)
+    _s = _VB.belt_path([(0., 0., _d / 2.0, _VB.CCW),
+                        (_Ca, 0., _D / 2.0, _VB.CCW)])
+    _wg = max(_wg, abs(_g[0] - _s["length"]), abs(_g[1] - _s["wrap"][0]),
+              abs(_g[2] - _s["wrap"][1]))
+for (_Pw, _vv, _th, _ff, _be, _mp) in (
+        (15000., 20., _mtb.radians(165.), 0.30, 38., 0.12),
+        (7500., 7.59, _mtb.radians(165.64), _VB.F_DEFAULT, 36., 0.0),
+        (3000., 12., _mtb.radians(140.), 0.25, 34., 0.08)):
+    _a = C._belt_tensions(_Pw, _vv, _th, _ff, _be, _mp)
+    _b = _VB.tensions(_Pw, _vv, _th, _ff, _be, _mp, 1.0)
+    _wt = max(_wt, abs(_a[0] - _b[0]), abs(_a[1] - _b[1]),
+              abs(_a[2] - _b[3]), abs(_a[3] - _b[4]))
+assert _wg < 1e-9 and _wt < 1e-9
+print("  the multi-pulley solver and the new tension routine agree with "
+      "_belt_geometry and _belt_tensions - written earlier, "
+      "independently, in a different parameterisation - to %.1e mm and "
+      "%.1e N over seven cases. At k1 = 1 the new tensions ARE the "
+      "capstan tensions at the point of slipping, which is what k1 = 1 "
+      "is defined to mean." % (_wg, _wt))
+
+# ---- F1 - F2 = Fp, which k1 must not break ---------------------------
+# The first version of tensions() multiplied BOTH sides by k1, which
+# keeps the ratio and breaks the difference - so the drive quietly
+# transmitted k1 times the power it was given.
+for _k1 in (1.0, 1.2, 1.5, 2.0, 3.0):
+    _t = _VB.tensions(7500.0, 7.59, _mtb.radians(165.0), _VB.F_DEFAULT,
+                      36.0, 0.12, _k1)
+    _F1, _F2, _Fp, _Fc, _kk = _t
+    assert abs((_F1 - _F2) - _Fp) < 1e-9, (_k1, _F1 - _F2, _Fp)
+    assert abs(_Fp - 7500.0 / 7.59) < 1e-9
+    if _k1 == 1.0:
+        # at k1 = 1 the slack side sits exactly at the point of slipping
+        assert abs((_F2 - _Fc) * _kk - (_F1 - _Fc)) < 1e-6
+    else:
+        # above it the belt is pulled harder than slipping needs, so the
+        # ratio across it FALLS below the limit - the belt has grip in
+        # hand, which is what tensioning buys
+        assert (_F1 - _Fc) / (_F2 - _Fc) < _kk
+print("  F1 - F2 = Fp = P/v holds for every tension factor from 1.0 to "
+      "3.0 to 1e-9 N: raising the installed tension raises both sides "
+      "together and leaves the power alone. Multiplying both by k1 "
+      "instead keeps the RATIO and breaks the difference, and a drive "
+      "built that way transmits k1 times the power it was asked for "
+      "without saying anything.")
+
+# ---- and the panel's result rows are the engine's --------------------
+_rr, _ = _VB.check(_VB.new_model())
+_rv2 = _VB.result_values(_rr)
+assert len(_rv2) >= 30
+assert all(len(_row) == 3 for _row in _rv2)
+_keys = [k for (k, _l, _f, _u) in _VB.RESULT_ROWS]
+assert len(set(_keys)) == len(_keys)
+# and a drive the rating tables do not reach must drop those rows, not
+# show them as zero. Asserting the rule on a drive where nothing is
+# missing asserts nothing.
+_mo = _VB.new_model()
+_mo["pulleys"][0]["dd"] = 90.0
+_mo["pulleys"][1]["dd"] = 180.0
+_mo["n"] = 60.0                      # below the published speed range
+_ro, _go = _VB.check(_mo)
+_rvo = _VB.result_values(_ro)
+_shown = set(lab for (lab, _t, _u) in _rvo)
+for _lab in ("Basic power rating, one belt", "Belt power rating",
+             "Resultant service factor"):
+    assert _lab not in _shown, _lab
+assert any("no power rating" in x for x in _go), _go
+assert "Belt speed" in _shown and "Centre distance" in _shown
+print("  the Results pane is RESULT_ROWS applied to the check's own "
+      "dict, and a row with no value is left out rather than shown as "
+      "zero: a default drive fills %d of the %d rows, and the same drive "
+      "at 60 1/min - under the published speed range - fills %d, with "
+      "the rating rows gone and the geometry still there. Nothing in the "
+      "panel computes a result of its own."
+      % (len(_rv2), len(_keys), len(_rvo)))
+
 print("vbelt engine OK")
 
 

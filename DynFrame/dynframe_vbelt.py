@@ -135,16 +135,95 @@ def belt_path(pulleys):
 
 
 def total_turning(pulleys, wrap):
-    """The signed turning of the closed belt, which must be 2 pi.
+    """The signed turning of the closed belt: plus or minus 2 pi.
 
     This is the check that does not care about the layout. A closed plane
-    curve that does not cross itself turns through exactly one revolution,
-    so sum(sigma_j * wrap_j) = 2 pi for every valid belt, whatever the
-    number of pulleys and whichever side each is wrapped from. A sign
-    error anywhere in the solver moves this off 2 pi, and a two-pulley
-    test will not notice.
+    curve that does not cross itself turns through exactly one
+    revolution, so sum(sigma_j * wrap_j) = 2 pi for every valid belt,
+    whatever the number of pulleys and whichever side each is wrapped
+    from. The sign is which way the whole drive runs - all clockwise
+    gives -2 pi - so it is the magnitude that is the invariant.
+
+    A sign error anywhere in the solver moves this off a revolution, and
+    a two-pulley test will not notice. Nor is it only a test: a layout
+    that wraps a pulley from the wrong side still solves, because the
+    tangents are real and the loop closes, but what it closes into is a
+    figure of eight, and a figure of eight turns through zero. check()
+    reads this before it reports anything about the drive.
     """
     return sum(p[3] * w for p, w in zip(pulleys, wrap))
+
+
+def belt_outline(pulleys, path=None):
+    """The belt as a list of plane segments, in order round the loop.
+
+    Returns a list of dicts, one per segment, alternating a wrap and the
+    run that leaves it:
+
+      {"kind": "arc",  "c": (x, y), "r": r, "sign": sigma,
+       "p0": (x, y), "pm": (x, y), "p1": (x, y), "length": l}
+      {"kind": "line", "p0": (x, y), "p1": (x, y), "length": l}
+
+    This exists for two reasons. The builder needs real points to draw
+    the belt with, and the points are a second, independent statement of
+    the same trajectory: belt_path() gets its length from
+    sqrt(L^2 - D^2) and r * wrap, while the length of a segment here is
+    the distance between two points it computed from the tangency
+    condition. If the solver has a sign wrong, the segments stop meeting
+    - the end of one is not the start of the next - and the two lengths
+    stop agreeing. Neither of those can be arranged by accident.
+
+    The tangency point where the belt leaves pulley i is
+
+        p = c_i - sigma_i * r_i * n_i,   n_i = (-sin th_i, cos th_i)
+
+    with th_i the run direction out of belt_path(). That follows from the
+    direction of travel: for a pulley turning counter-clockwise the
+    centre lies to the left of the departing belt, and for one turning
+    clockwise it lies to the right, which is exactly the sign flip.
+    """
+    if path is None:
+        path = belt_path(pulleys)
+    if path is None:
+        return None
+    n = len(pulleys)
+    th = path["dirs"]
+    nrm = [(-math.sin(t), math.cos(t)) for t in th]
+
+    def tangent_point(i, k):
+        """Where the line of direction th[k] touches pulley i."""
+        x, y, r, s = pulleys[i]
+        nx, ny = nrm[k]
+        return (x - s * r * nx, y - s * r * ny)
+
+    segs = []
+    for i in range(n):
+        x, y, r, s = pulleys[i]
+        a = tangent_point(i, (i - 1) % n)     # where the belt arrived
+        b = tangent_point(i, i)               # where it leaves again
+        w = path["wrap"][i]
+        ha = math.atan2(a[1] - y, a[0] - x) + s * 0.5 * w
+        pm = (x + r * math.cos(ha), y + r * math.sin(ha))
+        segs.append({"kind": "arc", "c": (x, y), "r": r, "sign": s,
+                     "p0": a, "pm": pm, "p1": b, "length": r * w})
+        j = (i + 1) % n
+        e = tangent_point(j, i)
+        segs.append({"kind": "line", "p0": b, "p1": e,
+                     "length": math.hypot(e[0] - b[0], e[1] - b[1])})
+    return segs
+
+
+def outline_closes(segs):
+    """The largest gap between the end of a segment and the start of the
+    next, all the way round. Zero for a belt; anything else is a bug."""
+    if not segs:
+        return None
+    worst = 0.0
+    for k, s in enumerate(segs):
+        t = segs[(k + 1) % len(segs)]
+        worst = max(worst, math.hypot(t["p0"][0] - s["p1"][0],
+                                      t["p0"][1] - s["p1"][1]))
+    return worst
 
 
 # ------------------------------------------------- the two-pulley closed form
@@ -251,14 +330,42 @@ def centre_range(Dd1, Dd2):
 # unit vector, the belt length rises monotonically with how far out it
 # goes, and the position wanted is the one that hits the standard length.
 
-def slide_to_length(pulleys, idx, origin, direction, target,
-                    lo=0.0, hi=None, tol=1e-9, iters=300):
-    """Move pulley idx along `direction` from `origin` until the belt is
-    `target` long. Returns (t, path) or None.
+def interference(pulleys, allow=0.0):
+    """Pairs of pulleys that occupy the same space.
 
-    t is the distance along the unit direction. The length is monotonic in
-    t for a pulley being pushed away from the loop, so this bisects.
+    belt_path() asks only whether a common tangent exists, which it does
+    whenever neither circle contains the other: L > |sigma_j r_j -
+    sigma_i r_i|. That is a weaker condition than the pulleys fitting in
+    the same machine. Two pulleys of 50 and 100 mm radius at 51 mm
+    centres pass it - the small one pokes out of the big one, so the
+    tangents are real - and the solver returns a perfectly good belt
+    wrapped 360 degrees round the big pulley with the small one buried
+    inside it. The length is right, the loop closes, the turning is 2 pi,
+    and the drive cannot be built.
+
+    So this is a separate check, and it has to be: no amount of care in
+    the solver would catch it, because nothing is wrong with the curve.
+    Returns a list of (i, j, L, needed) for every pair closer than the
+    sum of their radii plus `allow` either side - `allow` being how far
+    the rim stands proud of the datum line, which is what actually
+    collides.
     """
+    out = []
+    n = len(pulleys)
+    for i in range(n):
+        for j in range(i + 1, n):
+            xi, yi, ri, _ = pulleys[i]
+            xj, yj, rj, _ = pulleys[j]
+            L = math.hypot(xj - xi, yj - yi)
+            need = ri + rj + 2.0 * allow
+            if L < need:
+                out.append((i, j, L, need))
+    return out
+
+
+def _slide_at(pulleys, idx, origin, direction):
+    """A function of t: where pulley idx sits when slid t along a unit
+    direction from origin, and the belt that results."""
     ux, uy = direction
     m = math.hypot(ux, uy)
     if m <= 0.0:
@@ -270,19 +377,103 @@ def slide_to_length(pulleys, idx, origin, direction, target,
         p = list(pulleys)
         p[idx] = (origin[0] + ux * t, origin[1] + uy * t, r, sg)
         return belt_path(p), p
+    return at
 
+
+def slide_inner(pulleys, idx, origin, direction, tol=1e-9, iters=300,
+                reach=None, allow=0.0):
+    """The innermost position on the slide that still has a belt.
+
+    This is the shortest belt the drive can be given, and it is the
+    number to quote when a chosen length will not go round: "no" is
+    worth little without "the shortest that fits is this". The position
+    has to clear the other pulleys as well as be wrappable, or the
+    number quoted is a belt round a pulley with another one inside it -
+    see interference(). Returns (t, path, pulleys) or None if no
+    position on the line can be wrapped at all.
+    """
+    at = _slide_at(pulleys, idx, origin, direction)
+    if at is None:
+        return None
+
+    def ok(t):
+        res, p = at(t)
+        if res is None:
+            return None
+        if interference(p, allow):
+            return None
+        return res, p
+
+    if ok(0.0) is not None:
+        res, p = ok(0.0)
+        return 0.0, res, p
+    far = max(1.0, reach or 0.0)
+    for _ in range(200):
+        if ok(far) is not None:
+            break
+        far *= 2.0
+    else:
+        return None
+    a, b = 0.0, far
+    for _ in range(iters):
+        mid = 0.5 * (a + b)
+        if ok(mid) is None:
+            a = mid
+        else:
+            b = mid
+        if b - a < tol:
+            break
+    r = ok(b)
+    if r is None:
+        return None
+    return b, r[0], r[1]
+
+
+def slide_to_length(pulleys, idx, origin, direction, target,
+                    lo=0.0, hi=None, tol=1e-9, iters=300, allow=0.0):
+    """Move pulley idx along `direction` from `origin` until the belt is
+    `target` long. Returns (t, path, pulleys) or None.
+
+    t is the distance along the unit direction, and `direction` must
+    point away from the rest of the drive. Two things then hold, and the
+    search rests on both: the pulley's distance to every other pulley
+    rises with t, so once a position is far enough out to be wrappable
+    it stays wrappable; and the belt length rises with t, so the
+    position wanted can be bisected for.
+
+    t = lo is normally not wrappable at all - at the centroid of the
+    others the pulley is inside one of them and there is no belt - so
+    the lower end of the bracket is found before it is used, rather
+    than assumed. Returning None means one of two things, and they are
+    different: no position on the line can be wrapped, or the shortest
+    belt that can be is already longer than the target. The second is
+    the one that matters in practice, and it means the standard length
+    picked is too short for these pulleys.
+    """
+    at = _slide_at(pulleys, idx, origin, direction)
+    if at is None:
+        return None
+    # the lower end of the bracket: the first t that has a belt at all
+    if at(lo)[0] is None or interference(at(lo)[1], allow):
+        inner = slide_inner(pulleys, idx, origin, direction, tol, iters,
+                            reach=target, allow=allow)
+        if inner is None:
+            return None
+        lo = inner[0]
+    lo_res = at(lo)[0]
+    if lo_res is None:
+        return None
+    if lo_res["length"] > target:
+        return None
     if hi is None:
-        hi = max(1.0, target)
-        for _ in range(100):
+        hi = max(lo + 1.0, target)
+        for _ in range(200):
             res = at(hi)[0]
             if res is not None and res["length"] >= target:
                 break
             hi *= 2.0
         else:
             return None
-    lo_res = at(lo)[0]
-    if lo_res is None or lo_res["length"] > target:
-        return None
     for _ in range(iters):
         mid = 0.5 * (lo + hi)
         res = at(mid)[0]
@@ -500,11 +691,14 @@ def tensions(P, v, wrap_rad, f, beta_deg, mprime, k1=1.0):
     if k <= 1.0:
         return None
     Fp = P / v
-    F2 = Fp / (k - 1.0) + Fc
+    # At k1 = 1 this is the drive at the point of slipping: the least
+    # slack tension that will carry Fp. The installer does not fit it
+    # that way - k1 is how much more slack tension than the minimum goes
+    # in, Autodesk's "commonly 1.0 up to 1.5". It multiplies the
+    # INSTALLED part only. Multiplying F1 as well, which is the obvious
+    # thing to write, breaks F1 - F2 = Fp and quietly invents power.
+    F2 = (k1 if k1 else 1.0) * Fp / (k - 1.0) + Fc
     F1 = F2 + Fp
-    if k1 and k1 != 1.0:
-        F1 *= k1
-        F2 *= k1
     return F1, F2, Fp, Fc, k
 
 
@@ -1280,8 +1474,611 @@ def belts_required(c2, P, PR):
     return c2 * P / PR
 
 
-def max_tension(PR, v):
-    """Fmax = PR / v, the over-tensioning limit."""
+def max_tension(PR_kW, v):
+    """Fmax = PR / v, the over-tensioning limit, in newtons.
+
+    PR comes in as kilowatts because that is how every rating table
+    prints it, so the conversion lives here rather than at each call -
+    which is where it was missed first time, and produced a maximum
+    allowable tension of 0.4 N.
+    """
     if v <= 0.0:
         return None
-    return PR / v
+    return PR_kW * 1000.0 / v
+
+
+# ------------------------------------------------------------ the model
+#
+# One plain dict the panel edits and this module reads. Same arrangement
+# as the gear and bearing generators: no Qt anywhere near the arithmetic,
+# and the whole state of a drive is something you can print.
+
+CALC_CHECK = "Strength Check"
+CALC_DESIGN = "Design Number of Belts"
+CALC_TYPES = (CALC_CHECK, CALC_DESIGN)
+
+LOAD_PST = "Power, Speed -> Torque"
+LOAD_PTS = "Power, Torque -> Speed"
+LOAD_TSP = "Torque, Speed -> Power"
+LOAD_TYPES = (LOAD_PST, LOAD_PTS, LOAD_TSP)
+
+BELT_SKETCH = "Sketch"
+BELT_SOLID = "Solid"
+
+PLACE_XY = "Fixed position by coordinates"
+PLACE_GEOM = "Fixed position by selected geometry"
+PLACE_FREE = "Free sliding position"
+PLACE_CTRL = "Controlled sliding position"
+PLACE_ROT = "Rotation driven sliding position"
+PLACEMENTS = (PLACE_XY, PLACE_GEOM, PLACE_FREE, PLACE_CTRL, PLACE_ROT)
+SLIDING = (PLACE_FREE, PLACE_CTRL, PLACE_ROT)
+
+KIND_COMPONENT = "Component"
+KIND_EXISTING = "Existing"
+KIND_VIRTUAL = "Virtual"
+KINDS = (KIND_COMPONENT, KIND_EXISTING, KIND_VIRTUAL)
+
+GROOVED = "Grooved"
+FLAT = "Flat"
+
+
+# The bare friction coefficient behind a 38 degree groove that makes
+# the published slip curve's runaway point come out where it does. It is
+# not a guess and it is not 0.5: taking 0.5 here puts the effective
+# coefficient at 1.5, the tension ratio at 85, and the exploitation
+# factor at 0.98 for every drive ever checked.
+F_DEFAULT = PHI_RUNAWAY_F_EFF * math.sin(math.radians(38.0) / 2.0)
+
+
+def new_pulley(x=0.0, y=0.0, dd=100.0, grooved=True, ratio=0.0,
+               place=PLACE_XY, kind=KIND_COMPONENT, f=None, inside=True):
+    if f is None:
+        f = F_DEFAULT
+    return {"x": float(x), "y": float(y), "dd": float(dd),
+            "type": GROOVED if grooved else FLAT,
+            "ratio": float(ratio), "place": place, "kind": kind,
+            "f": float(f), "inside": bool(inside), "width": None}
+
+
+def new_model():
+    return {
+        "section": "SPA",
+        "Ld": None,                # the standard length chosen, mm
+        "lock_length": False,
+        "belt_as": BELT_SOLID,
+        "z": 2,                    # number of belts
+        "pulleys": [new_pulley(0.0, 0.0, 100.0, True, 1.0, PLACE_XY),
+                    new_pulley(400.0, 0.0, 200.0, True, 1.0, PLACE_FREE)],
+        "calc": CALC_CHECK,
+        "load": LOAD_PST,
+        "P": 7.5,                  # kW
+        "n": 1450.0,               # rev/min, driver
+        "T": None,                 # N m
+        "machine": 1, "hours": 1, "driver_hard": False,
+        "ki": 0.0, "ke": 0.0,
+        "custom_c2": False, "c2": 1.3,
+        "k1": 1.0,                 # tension factor
+        "eta_t": 0.98,
+        "f_mod": 0.0,
+        "mprime": None,            # kg/m - not carried, see SECTIONS_NOTE
+        "axis": "Z", "origin": (0.0, 0.0, 0.0), "offset": 0.0,
+    }
+
+
+def _radii(m):
+    """The pulleys as the trajectory solver wants them: (x, y, r, sigma).
+
+    A pulley inside the belt loop is wrapped one way and one outside it
+    the other, which is the whole reason the solver takes a sign.
+    """
+    out = []
+    for p in m["pulleys"]:
+        sg = CCW if p.get("inside", True) else CW
+        out.append((p["x"], p["y"], p["dd"] / 2.0, sg))
+    return out
+
+
+def nearest_length(section, L):
+    """The standard datum length nearest L, or None if the section has
+    no published list here."""
+    s = SECTIONS.get(section)
+    if not s or not s.get("lengths"):
+        return None
+    return min(s["lengths"], key=lambda x: abs(x - L))
+
+
+# The groove angle of each section. There is more than one because a
+# small pulley bends the belt hard enough that its flanks splay, so the
+# groove is cut narrower to meet them square. The published tables give
+# a diameter threshold per section as well; this carries the common
+# value and the threshold is a refinement the module does not claim.
+#
+# It matters more than it looks: the capstan relation divides the
+# friction coefficient by sin(beta/2), so 34 degrees instead of 38 is a
+# twelve percent change in grip. Taking one number for every section
+# would be a twelve percent error carried silently.
+GROOVE_ANGLE = {"Z": 34.0, "A": 34.0, "B": 34.0, "C": 34.0,
+                "D": 36.0, "E": 36.0,
+                "SPZ": 36.0, "SPA": 36.0, "SPB": 36.0, "SPC": 36.0,
+                "3V": 38.0, "5V": 38.0, "8V": 38.0}
+GROOVE_ANGLE_DEFAULT = 38.0
+
+
+def groove_angle(section):
+    """The groove angle of a section in degrees, following a cogged
+    variant back to the section it is cut from."""
+    s = SECTIONS.get(section) or {}
+    base = s.get("base") or section
+    return float(GROOVE_ANGLE.get(section,
+                 GROOVE_ANGLE.get(base, GROOVE_ANGLE_DEFAULT)))
+
+
+def resolve_load(load, P, n, T):
+    """The load triple, from whichever two of it are given.
+
+    T = 9550 P / n with P in kW, n in rev/min and T in N m. Returns
+    (P, n, T) or None if the two that were given do not determine the
+    third. Inventor's Load group offers the same three choices, and the
+    point of carrying the choice is that the third field is then output,
+    not input: a panel that lets all three be typed lets them disagree.
+    """
+    try:
+        P = float(P or 0.0)
+        n = float(n or 0.0)
+        T = float(T or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if load == LOAD_PTS:
+        if P <= 0.0 or T <= 0.0:
+            return None
+        return P, 9550.0 * P / T, T
+    if load == LOAD_TSP:
+        if T <= 0.0 or n <= 0.0:
+            return None
+        return T * n / 9550.0, n, T
+    if P <= 0.0 or n <= 0.0:
+        return None
+    return P, n, 9550.0 * P / n
+
+
+def friction_at_speed(f, f_mod, v):
+    """The friction coefficient at belt speed v.
+
+        f(v) = f + f_mod v
+
+    Autodesk's Calculation tab carries "Modify friction with belt
+    speed"; this is what it modifies. Zero f_mod leaves the coefficient
+    alone, which is what the published slip curve assumes. The result is
+    floored just above zero: a coefficient driven negative by a large
+    f_mod and a fast belt would make the capstan relation return a
+    tension ratio below one, which reads as a belt that drives better
+    the harder it is pulled backwards.
+    """
+    return max(1e-4, float(f) + float(f_mod or 0.0) * float(v))
+
+
+def rim_allowance(section):
+    """How far a pulley's rim stands proud of its datum circle, mm.
+
+    _groove_profile cuts the rim to dd/2 + hd, so hd is what sticks out
+    past the diameter every other number is quoted on, and it is hd that
+    two pulleys collide on - not the datum diameter.
+    """
+    s = SECTIONS.get(section) or {}
+    h = s.get("h") or 10.0
+    return float(s.get("hd") or 0.3 * h)
+
+
+def fit_standard_length(m, idx=None):
+    """Pick the nearest standard length and slide a pulley to meet it.
+
+    Inventor: "The generator automatically selects the closest belt
+    length and calculates exact center pulley position to accomplish the
+    belt length condition."
+
+    Returns None if the pulleys as placed cannot be wrapped at all,
+    otherwise a dict:
+
+      Ld       the standard datum length chosen, or the locked one
+      moved    index of the pulley that was slid, or None
+      path     the trajectory of the fitted layout
+      pulleys  the fitted layout, as (x, y, r, sigma) tuples
+      fit      "exact", "no_slide" or "too_short"
+
+    The pulleys come back because the slide moved one of them: the centre
+    distance, and the belt the builder draws, belong to where the pulley
+    ended up and not to where the user typed it.
+
+    `fit` is the part a caller must not ignore. "exact" means the belt on
+    the drive is the belt that was chosen. "no_slide" means no pulley was
+    free to move, so the geometry keeps whatever length it had and the
+    standard length is only the nearest one on the shelf. "too_short"
+    means the chosen length is shorter than the shortest belt that can
+    go round these pulleys at any position on the slide - there is no
+    drive, and saying so is the only honest answer.
+    """
+    pl = _radii(m)
+    path = belt_path(pl)
+    if path is None:
+        return None
+    allow = rim_allowance(m.get("section"))
+    if m.get("lock_length") and m.get("Ld"):
+        Ld = float(m["Ld"])
+    else:
+        Ld = nearest_length(m["section"], path["length"])
+        if Ld is None:
+            return None
+    if idx is None:
+        idx = next((i for i, p in enumerate(m["pulleys"])
+                    if p.get("place") in SLIDING), None)
+    if idx is None:
+        return {"Ld": Ld, "moved": None, "path": path, "pulleys": pl,
+                "fit": "exact" if abs(path["length"] - Ld) < 1e-6
+                else "no_slide",
+                "clash": interference(pl, allow)}
+    p = m["pulleys"][idx]
+    # the slide vector: away from the centroid of the others, which is
+    # the direction that lengthens the belt, so the length is monotonic
+    # along it and the solve cannot pick the wrong root
+    k = max(1, len(m["pulleys"]) - 1)
+    ox = sum(q["x"] for j, q in enumerate(m["pulleys"]) if j != idx) / k
+    oy = sum(q["y"] for j, q in enumerate(m["pulleys"]) if j != idx) / k
+    dx, dy = p["x"] - ox, p["y"] - oy
+    if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+        dx, dy = 1.0, 0.0
+    nn = math.hypot(dx, dy)
+    dx, dy = dx / nn, dy / nn
+    # The slide runs outwards from the centroid of the other pulleys,
+    # because that is the one direction in which both the clearance and
+    # the belt length rise without turning round. Starting at the
+    # centroid itself means t = 0 is inside the drive and has no belt,
+    # which slide_to_length expects and handles; starting instead from
+    # somewhere behind the pulley would put t = 0 on the far side of
+    # the others, where the belt is long again and the bracket lies.
+    r = slide_to_length(pl, idx, (ox, oy), (dx, dy), Ld, allow=allow)
+    if r is None:
+        inner = slide_inner(pl, idx, (ox, oy), (dx, dy), reach=Ld,
+                            allow=allow)
+        return {"Ld": Ld, "moved": None, "path": path, "pulleys": pl,
+                "fit": "too_short",
+                "L_min": inner[1]["length"] if inner else None,
+                "clash": interference(pl, allow)}
+    t, res, pp = r
+    return {"Ld": Ld, "moved": idx, "path": res, "pulleys": pp,
+            "fit": "exact", "clash": interference(pp, allow)}
+
+
+def transmission(m, path):
+    """Speeds, ratios and torques round the drive.
+
+    The first pulley is the driver; the rest are driven or idlers. Slip
+    happens at the driver, so every driven pulley sees the same slip -
+    that is Autodesk's stated assumption and it is why one number does
+    for the whole drive.
+    """
+    pl = m["pulleys"]
+    d1 = pl[0]["dd"]
+    n1 = float(m.get("n") or 0.0)
+    v = belt_speed(d1, n1)
+    out = []
+    for i, p in enumerate(pl):
+        iT = p["dd"] / d1 if d1 > 0 else None
+        out.append({"i": i, "dd": p["dd"], "iT": iT,
+                    "ratio": p.get("ratio", 0.0),
+                    "wrap": math.degrees(path["wrap"][i])})
+    return {"v": v, "n1": n1, "rows": out}
+
+
+RESULT_ROWS = (
+    ("section", "Belt section", "%s", "-"),
+    ("Ld", "Belt datum length", "%.0f", "mm"),
+    ("npul", "Number of pulleys", "%d", "-"),
+    ("z", "Number of belts", "%d", "-"),
+    ("C", "Centre distance", "%.2f", "mm"),
+    ("L_geom", "Belt length from geometry", "%.2f", "mm"),
+    ("turns", "Turning of the belt", "%+.6f", "rev"),
+    ("beta", "Arc of contact, small pulley", "%.1f", "deg"),
+    ("v", "Belt speed", "%.2f", "m/s"),
+    ("v_max", "Maximum belt speed", "%.0f", "m/s"),
+    ("fb", "Belt flex frequency", "%.1f", "1/s"),
+    ("i", "Transmission ratio", "%.4f", "-"),
+    ("iT", "Ideal transmission ratio", "%.4f", "-"),
+    ("P", "Power to transmit", "%.3f", "kW"),
+    ("n", "Driver speed", "%.1f", "1/min"),
+    ("T", "Torque, driver", "%.2f", "N m"),
+    ("f", "Friction coefficient used", "%.4f", "-"),
+    ("beta_groove", "Groove angle", "%.0f", "deg"),
+    ("n2", "Driven pulley speed", "%.1f", "1/min"),
+    ("c2", "Service factor", "%.3f", "-"),
+    ("Pd", "Design power", "%.3f", "kW"),
+    ("Ps", "Basic power rating, one belt", "%.3f", "kW"),
+    ("Pa", "Additional power for ratio", "%.3f", "kW"),
+    ("c1", "Arc of contact factor", "%.4f", "-"),
+    ("c3", "Belt length factor", "%.4f", "-"),
+    ("c4", "Number of belts factor", "%.4f", "-"),
+    ("c5", "Number of pulleys factor", "%.4f", "-"),
+    ("PR", "Belt power rating", "%.3f", "kW"),
+    ("cPR", "Resultant service factor", "%.3f", "-"),
+    ("z_req", "Number of belts required", "%.2f", "-"),
+    ("F1", "Tight side tension", "%.1f", "N"),
+    ("F2", "Slack side tension", "%.1f", "N"),
+    ("Fp", "Effective pull", "%.1f", "N"),
+    ("Fc", "Centrifugal tension", "%.1f", "N"),
+    ("Fmax", "Maximum allowable tension", "%.1f", "N"),
+    ("phi", "Drive exploitation factor", "%.4f", "-"),
+    ("slip", "Belt slip", "%.3f", "%"),
+    ("eta", "Total drive efficiency", "%.4f", "-"),
+)
+
+
+def result_values(r):
+    """RESULT_ROWS turned into (label, text, unit) triples, skipping rows
+    with no value.
+
+    A row that cannot be computed is left out rather than shown as zero.
+    Nothing here substitutes a default: if the rating tables do not reach
+    the drive, there is no Ps row at all, and the Summary of Messages
+    says why.
+    """
+    out = []
+    for key, label, fmt, unit in RESULT_ROWS:
+        v = r.get(key)
+        if v is None:
+            continue
+        if isinstance(v, float):
+            if v != v or v in (float("inf"), float("-inf")):
+                out.append((label, "-", unit))
+                continue
+        try:
+            out.append((label, fmt % v, unit))
+        except (TypeError, ValueError):
+            out.append((label, str(v), unit))
+    return out
+
+
+def check(m):
+    """Run the drive. Returns (results dict, list of messages).
+
+    Anything that cannot be computed from what is carried comes back
+    absent rather than guessed: no section data means no rating, and the
+    messages say which.
+    """
+    r, msgs = {}, []
+    sec = m.get("section")
+    s = SECTIONS.get(sec)
+    if s is None:
+        return r, ["No belt section is selected."]
+    r["section"] = sec
+    pl = m["pulleys"]
+    r["npul"] = len(pl)
+    r["z"] = int(m.get("z") or 1)
+    if len(pl) < 2:
+        return r, ["A belt drive needs at least two pulleys."]
+
+    fit = fit_standard_length(m)
+    if fit is None:
+        msgs.append("The pulleys as placed cannot be wrapped by one belt: "
+                    "one of them reaches inside another. Move them apart "
+                    "or make one smaller.")
+        return r, msgs
+    Ld = fit["Ld"]
+    moved, path, fpl = fit["moved"], fit["path"], fit["pulleys"]
+    r["Ld"] = Ld
+    r["moved"] = moved
+    r["pulleys"] = fpl
+    r["fit"] = fit["fit"]
+    r["L_geom"] = path["length"]
+    r["path"] = path
+    r["clash"] = fit.get("clash") or []
+    for (i, j, L, need) in r["clash"]:
+        msgs.append(
+            "Pulleys %d and %d are %.1f mm apart and their rims need "
+            "%.1f mm: they are inside one another. The belt below is a "
+            "real curve round them, which is exactly why this has to be "
+            "said separately - the trajectory is fine and the machine is "
+            "not." % (i + 1, j + 1, L, need))
+    if fit["fit"] == "too_short":
+        r["L_min"] = fit.get("L_min")
+        if fit.get("L_min"):
+            msgs.append(
+                "A %.0f mm belt will not go round these pulleys. With the "
+                "sliding pulley run all the way in, the shortest belt "
+                "that fits is %.0f mm. Unlock the length, or move a "
+                "pulley, or fit a smaller one."
+                % (Ld, fit["L_min"]))
+        else:
+            msgs.append(
+                "A %.0f mm belt will not go round these pulleys, and no "
+                "position on the slide can be wrapped either. The pulleys "
+                "overlap: move them apart or make one smaller." % Ld)
+        return r, msgs
+    if fit["fit"] == "no_slide":
+        msgs.append(
+            "The pulleys are all fixed, so the belt is %.1f mm long by "
+            "geometry and the nearest standard length is %.0f mm - a "
+            "difference of %+.1f mm that the take-up has to absorb. Set "
+            "one pulley to a sliding position to have that solved "
+            "instead of accommodated."
+            % (path["length"], Ld, Ld - path["length"]))
+    r["C"] = math.hypot(fpl[1][0] - fpl[0][0], fpl[1][1] - fpl[0][1])
+    r["beta"] = math.degrees(path["wrap"][0])
+
+    # The turning invariant as a guard, not just as a test. See
+    # total_turning: a wrong-side pulley gives a figure of eight, which
+    # solves perfectly and is not a belt.
+    turn = total_turning(fpl, path["wrap"]) / (2.0 * math.pi)
+    r["turns"] = turn
+    if abs(abs(turn) - 1.0) > 1e-6:
+        msgs.append(
+            "The belt as laid out turns through %.3f of a revolution "
+            "instead of one, which means it crosses itself: at least one "
+            "pulley is wrapped from the wrong side. Nothing below is a "
+            "real drive until that is fixed." % turn)
+        return r, msgs
+
+    # --- speeds -------------------------------------------------------
+    lt = resolve_load(m.get("load", LOAD_PST), m.get("P"), m.get("n"),
+                      m.get("T"))
+    if lt is None:
+        msgs.append(
+            "The load is not determined: \"%s\" needs both of the two "
+            "figures it is named for. Nothing below the geometry can be "
+            "worked out without them."
+            % m.get("load", LOAD_PST))
+        return r, msgs
+    P, n1, T = lt
+    r["load"] = m.get("load", LOAD_PST)
+    v = belt_speed(pl[0]["dd"], n1)
+    r["v"] = v
+    r["v_max"] = s["v_max"]
+    r["fb"] = flex_frequency(v, Ld, len(pl))
+    r["iT"] = pl[1]["dd"] / pl[0]["dd"] if pl[0]["dd"] else None
+    r["P"] = P
+    r["n"] = n1
+    r["T"] = T
+
+    # --- the rating ---------------------------------------------------
+    dsmall = min(p["dd"] for p in pl if p.get("type", GROOVED) == GROOVED)
+    Ps = basic_power_rating(sec, dsmall, n1)
+    if Ps is None:
+        msgs.append(
+            "The published rating tables for %s run from %d to %d mm and "
+            "%d to %d rev/min; this drive is outside that, so there is no "
+            "power rating. The term in (d n) is cubed, so extrapolating "
+            "it would not go gently wrong - the number is withheld rather "
+            "than invented."
+            % (sec, s["PRB_dia"][0], s["PRB_dia"][-1],
+               s["PRB_n"][0], s["PRB_n"][1]))
+    else:
+        Pa = additional_power_rating(sec, n1, r["iT"])
+        c1 = c1_arc_of_contact(r["beta"])
+        c3 = c3_belt_length(sec, Ld)
+        c4 = c4_number_of_belts(r["z"])
+        c5 = c5_number_of_pulleys(len(pl))
+        r["Ps"], r["Pa"] = Ps, Pa
+        r["c1"], r["c4"], r["c5"] = c1, c4, c5
+        if c3 is None:
+            c3 = 1.0
+            msgs.append(
+                "The belt length factor c3 is not published for a %s belt "
+                "of %.0f mm, so it has been taken as 1.0. That is the "
+                "factor at the base length, not a safe default: a belt "
+                "well away from the base length is worth noticeably more "
+                "or less than this says." % (sec, Ld))
+        r["c3"] = c3
+        PR = (Ps + Pa) * c1 * c3 * c4 * c5
+        r["PR"] = PR
+        if P > 0:
+            r["cPR"] = r["z"] * PR / P
+        if v > 0:
+            r["Fmax"] = max_tension(PR, v)
+
+    # --- the service factor and the belts needed ----------------------
+    if m.get("custom_c2"):
+        c2 = float(m.get("c2") or 1.0)
+    else:
+        c2 = service_factor(int(m.get("machine", 0)), int(m.get("hours", 0)),
+                            bool(m.get("driver_hard")),
+                            float(m.get("ki") or 0.0),
+                            float(m.get("ke") or 0.0))
+    r["c2"] = c2
+    r["Pd"] = c2 * P
+    if r.get("PR"):
+        r["z_req"] = c2 * P / r["PR"]
+
+    # --- forces, exploitation, slip -----------------------------------
+    f0 = pl[0].get("f", F_DEFAULT)
+    f = friction_at_speed(f0, m.get("f_mod"), v)
+    beta_g = groove_angle(sec)
+    r["f"] = f
+    r["beta_groove"] = beta_g
+    if abs(f - f0) > 1e-9:
+        msgs.append(
+            "The friction coefficient is being modified with belt speed: "
+            "%.4f at rest becomes %.4f at %.1f m/s. Behind a %.0f degree "
+            "groove that is an effective %.3f."
+            % (f0, f, v, beta_g, f / math.sin(math.radians(beta_g) / 2.0)))
+    mp = m.get("mprime")
+    if v > 0 and P > 0:
+        t = tensions(P * 1000.0 / max(1, r["z"]), v, path["wrap"][0],
+                     f, beta_g, float(mp or 0.0),
+                     float(m.get("k1") or 1.0))
+        if t:
+            F1, F2, Fp, Fc, _k = t
+            r["F1"], r["F2"], r["Fp"], r["Fc"] = F1, F2, Fp, Fc
+            phi = exploitation(Fp, F1, F2)
+            r["phi"] = phi
+            sl = slip(phi)
+            if sl is None:
+                msgs.append(
+                    "The drive is asking for more than the belt can hold: "
+                    "the exploitation factor is %.3f, past the %.3f where "
+                    "the published slip curve runs away. The belt would "
+                    "slip rather than drive. More wrap, more belts or a "
+                    "larger section." % (phi, PHI_RUNAWAY))
+            else:
+                r["slip"] = sl * 100.0
+                r["eta"] = efficiency(float(m.get("eta_t") or 1.0), sl)
+                if r["iT"]:
+                    r["i"] = r["iT"] / (1.0 - sl)
+                    r["n2"] = driven_speed(n1, r["i"], 0.0)
+    # Autodesk's over-tensioning inspection: the belt may not be pulled
+    # harder than the power it is rated to carry implies.
+    if r.get("Fmax") and r.get("F1") and r["F1"] > r["Fmax"]:
+        msgs.append(
+            "Over-tensioned: the tight side is %.0f N against the %.0f N "
+            "the rating allows. A belt pulled this hard will not slip, it "
+            "will fail in the cords, and it will load the shafts and "
+            "bearings with it. Lower the tension factor or add a belt."
+            % (r["F1"], r["Fmax"]))
+    if mp is None:
+        msgs.append(
+            "Belt mass per metre is not carried for any section here, so "
+            "the centrifugal tension is being taken as zero. At %.1f m/s "
+            "that understates the tight side; put the figure from your "
+            "maker's table in to get it right." % v)
+
+    # --- the verdict ---------------------------------------------------
+    if m.get("calc") == CALC_DESIGN:
+        if r.get("z_req"):
+            need = int(math.ceil(r["z_req"] - 1e-9))
+            msgs.append("%d belts are needed (%.2f before rounding up)."
+                        % (need, r["z_req"]))
+            r["z_design"] = need
+    else:
+        if r.get("cPR") is not None:
+            r["pass"] = r["cPR"] >= c2
+            if not r["pass"]:
+                msgs.append(
+                    "Strength check FAILS: the resultant service factor is "
+                    "%.3f against the %.3f this duty needs. %d belts carry "
+                    "%.2f kW and the drive asks %.2f kW."
+                    % (r["cPR"], c2, r["z"], r["z"] * r["PR"], P))
+
+    # --- the things that fail on their own ------------------------------
+    if v > s["v_max"]:
+        msgs.append("Belt speed is %.1f m/s, over the %d m/s this section "
+                    "is rated for." % (v, s["v_max"]))
+    if r.get("fb") and r["fb"] > FB_MAX:
+        msgs.append("The belt flexes %.0f times a second, over the %d that "
+                    "is usually taken as the limit; it will heat and fail "
+                    "early however good the power check looks."
+                    % (r["fb"], FB_MAX))
+    dmin = s["dd_min"]
+    small = min(p["dd"] for p in pl if p.get("type", GROOVED) == GROOVED)
+    if small < dmin:
+        msgs.append("The smallest grooved pulley is %.0f mm, under the %d "
+                    "mm recommended for %s. The belt is being bent tighter "
+                    "than its section likes." % (small, dmin, sec))
+    lo, hi = centre_range(pl[0]["dd"], pl[1]["dd"])
+    if not (lo <= r["C"] <= hi):
+        msgs.append("The centre distance %.0f mm is outside the "
+                    "recommended %.0f to %.0f mm. %s"
+                    % (r["C"], lo, hi, C_RANGE_NOTE.split(". ", 1)[-1]))
+    if sum(1 for p in pl if p.get("type", GROOVED) == GROOVED) == 0:
+        msgs.append("At least one pulley has to be grooved; a belt cannot "
+                    "be driven by flat pulleys alone.")
+    return r, msgs
+
+
+FB_MAX = 100

@@ -437,6 +437,130 @@ the length and the cost becomes near-linear:
     impossible in words — along with a tip circle inside its own base circle
     and a tip shortening of whole modules — rather than printed as a contact
     ratio of −8.8181. A sane internal pair raises nothing.
+- **V-belt generator** — the engine behind the component generator. The
+  rating side is table data, so the question is whether the tables were
+  read correctly; the geometry side is computed, so the question is whether
+  it is right. Both are answered by a second construction rather than by
+  inspection:
+  - **The published rating tables are a closed form, and the fit was the
+    audit.** The ISO 5292 form
+    `Ps = (C₁ − C₂/d_p − C₃(d_p n)² − C₄·lg(d_p n))·d_p n` is linear in
+    C₁…C₄ once you write v = d_p n, so fitting it is least squares. Four
+    coefficients a section reproduce **14,106 published values across 21
+    sections to a worst error of 0.0060 kW**, against tables printed to
+    0.01 kW. That is also how the extraction was checked: a misread cell
+    shows up as a 70 kW residual, not a plausible one, and that is how
+    three pages of split-digit damage — `11.07` laid down as two touching
+    text runs `11.` and `07` — were found. Residuals fell from 77 kW to
+    0.005 kW when the runs were merged.
+  - **3V, 5V and 8V would not join, and they are exactly the three quoted
+    on effective rather than datum diameters.** A fixed offset of 1.2, 2.6
+    and 5.0 mm collapses them onto the same form at 0.005 kW. The tables
+    hand back the effective-to-pitch difference they were built with
+    (0.6, 1.3, 2.5 mm a side) — the misfit was information, not noise.
+  - **A CAD vendor's formula and a belt maker's measured table are the
+    same function.** Autodesk's `c₁ = 5/4(1 − 5^(−β/180))` reproduces the
+    maker's published arc-of-contact table at **all 16 rows to 0.0051**,
+    which is the table's own two decimals, and is exactly 1 at β = 180° —
+    the formula carries its own reference condition instead of relying on
+    a table being normalised. The table's own β column is the **exact**
+    `180 − 2·asin((D_d−d_d)/2C)` to 0.49°, while the small-angle form the
+    same manual uses on another page is out by **11.1°**, so the exact one
+    is what the module computes.
+  - **The trajectory is stated twice and agrees twice.** `belt_path` takes
+    its length from `sqrt(L² − D²)` and `r·wrap`; `belt_outline` takes it
+    from the distance between tangency points it derives from the tangency
+    condition. Over five layouts — two pulleys each way round, three with
+    an outside idler, three with a reversing idler, four — the outline's
+    segments **meet end to end to 0.0e+00 mm** and **sum to the solved
+    length to 0.0e+00 mm**, run by run. The two share the run directions
+    and nothing else. This is also what the builder draws from, so the
+    picture and the solid cannot flatter a trajectory the engine got
+    wrong.
+  - **The turning invariant is a guard, not a test.** A closed plane curve
+    that does not cross itself turns through exactly one revolution, so
+    Σσ_j·wrap_j = ±2π for every valid belt. A pulley wrapped from the
+    wrong side still solves — the tangents are real, the loop closes to
+    0.0e+00 mm, the two length constructions still agree — and what it
+    closes into is a **figure of eight**, whose turning comes out
+    **−7.1e-17 revolutions** instead of one. `check` reads this before it
+    reports anything and stops there, so nothing below the geometry is
+    quoted for a curve that is not a belt. A two-pulley test cannot give
+    you this.
+  - **Non-interference is a separate condition, because the solver cannot
+    know about it.** `belt_path` asks only whether a common tangent
+    exists, which it does whenever neither circle *contains* the other. A
+    50 and a 100 mm-radius pulley at **51 mm centres** passes every test
+    the trajectory can make — real tangents, a loop that closes, exactly
+    one revolution of turning — and the small pulley is inside the big
+    one. So `interference` is checked separately, on the **rim** radius
+    (d/2 + h_d) rather than the datum diameter the ratings are quoted on,
+    and it passes two pulleys that just touch rather than rejecting them
+    too.
+  - **The shortest belt that fits is computed, not estimated.** Bisecting
+    for the innermost wrappable slide position lands on the closed form
+    for two pulleys that just touch to **0.0e+00 mm** (788.0653 mm for
+    r = 50 and 100), and adding the 2.80 mm the SPA rim stands proud of
+    its datum circle opens the centres by **exactly twice it**. That is
+    the number quoted when a chosen belt will not go round: "no" is worth
+    little without "the shortest that fits is this".
+  - **Fitting a standard length has three outcomes and they are kept
+    distinct.** *Exact* — a pulley slid, the 1282 mm belt hit to
+    **2.2e-10 mm**. *no_slide* — every pulley fixed, so the geometry keeps
+    its 1277.5 mm and the standard length is only the nearest on the
+    shelf, which the panel says. *too_short* — refused, with the real
+    minimum quoted, and the check **stops** rather than rating a drive
+    that cannot exist.
+  - **The groove angle is per section, and it is not cosmetic.** 34°
+    classical, 36° narrow, 38° wedge, with a cogged variant following the
+    section it is cut from. The capstan relation divides the friction
+    coefficient by sin(β/2), so at 180° of wrap the tension ratio is
+    **5.58 behind 34° against 4.68 behind 38°** — a 19 % difference that
+    one number for every section would carry silently.
+  - **F₁ − F₂ = F_p = P/v holds for every tension factor from 1.0 to
+    3.0, to 1e-9 N.** The first version multiplied *both* sides by k₁,
+    which keeps the ratio and breaks the difference: a drive built that
+    way transmits k₁ times the power it was asked for and says nothing.
+    At k₁ = 1 the slack side sits exactly at the point of slipping; above
+    it the ratio across the belt falls **below** the capstan limit, which
+    is the grip in hand that tensioning buys.
+  - **The slip curve was measured off the source image, not recalled.**
+    Frame rows [7, 249] and columns [58, 447]; one pixel is 0.00206 in φ
+    and 0.0248 in slip; 317 blue columns resampled at 0.05 intervals. The
+    curve goes vertical at **φ = 0.652**. Through the capstan relation
+    that is an effective coefficient of 0.496 at 180° of wrap, so 0.161
+    behind a 38° groove — rubber on cast iron. The chart is *consistent*
+    with the mechanics; it is not derived from them, and this is a sanity
+    check, **not a proof**.
+  - **The source's own worked example, every step.** Compressor, 3.75 kW
+    at 1750 rev/min, 8 h/day, 2:1: Ks 1.30 (1.3), Pd 4.88 (4.88 kW),
+    L_d′ 1047.5 (1047.5 mm), C 295.3 (295.4 mm), Ps 2.15 (2.16), Pa 0.37
+    (0.37), c₁ 0.955 (0.96), c₃ 0.89 (0.89), Kc 0.850 (0.85), Pc 2.14
+    (2.15 kW), **3 belts as printed**. The centre distance is 0.1 mm off
+    because the manual solves a quadratic approximation there and this
+    inverts the exact length.
+  - **All three load types resolve the same triple to 1e-9**, and each
+    refuses rather than assuming when the two figures it is named for are
+    not both given.
+  - **Against two routines written earlier, independently, in a different
+    parameterisation.** `_belt_geometry` and `_belt_tensions` predate this
+    module and neither calls the other. The multi-pulley solver agrees
+    with the first to **4.5e-13 mm** on length and wrap over four
+    geometries, and the new tension routine agrees with the second to
+    **0.0e+00 N** on T₁, T₂, T_c and the ratio over three load cases.
+  - **The 21 rating pages were assigned by data, not by reading
+    headers.** Each was verified against the minimum pulley diameter
+    published *separately* in another table — Z at 45 and ZX at 40, A at
+    71 and AX at 63, B at 112/BX 90, C at 180/CX 140, D 315, E 450, SPZ
+    63/SPZX 56, SPA 90/SPAX 71, SPB 140/SPBX 112, SPC 224/SPCX 180, 3V 63,
+    5V 140, 8V 315. **21 of 21 verified.**
+  - **The standard lengths identify their own column.** Narrow sections
+    through `L_a − L_d = 2π·h_d` (13/18/22/30 mm), classical through
+    `L_d − L_i` (22/30/43/52/75/82 mm). 1,420 lengths in all, and every
+    one passes `L_d ≥ π·d_min` — zero physically impossible entries. Two
+    earlier extraction attempts produced SPB starting at 515 mm and SPC at
+    508 mm, which is impossible on its face (π × 224 = 704 for SPC), and
+    that check is what caught them.
 - **Bearing generator** — the engine behind the component generator. The
   question with a bearing calculation is never the arithmetic, it is where
   the numbers came from, so each item below is either derived from a
@@ -600,7 +724,10 @@ the length and the cost becomes near-linear:
   tight centre distance), the two wrap angles summing to 2π, P = (T1−T2)v and
   T_c = m′v² to 1e-6, and the capstan ratio exp(fθ/sin(β/2)) exactly — with a
   flat belt of the same friction and wrap needing 1344 N where the V-belt
-  needs 855. **O-ring**: the 85 % fill the groove width was solved for comes
+  needs 855. These two routines predate the V-belt generator and are kept,
+  because they are now its outside check: the multi-pulley solver and the
+  generator's tension routine are asserted against them, and nothing in
+  either calls the other. **O-ring**: the 85 % fill the groove width was solved for comes
   back out of it.
 - **Tolerance stack-up** — worst case ±0.300 exactly on three ±0.1
   contributors; RSS σ equals 0.1√3/3 to 1e-12; 400k Monte Carlo samples land
@@ -747,6 +874,60 @@ Said here rather than left to be discovered:
 - **The teeth-mesh and rack animations are kinematic pictures**, drawn from
   the geometry at a sequence of angles. They are not a contact analysis and
   show no load, deflection or transmission error.
+
+### What the V-belt generator does *not* do
+
+- **Belt mass per metre is not carried for any section.** It is a maker's
+  figure and the sections carry none, so the centrifugal tension F_c = m′v²
+  takes it as an argument. Left blank, F_c is **taken as zero and the panel
+  says so** — the tight side is understated by that much. The field is white
+  and empty for exactly that reason.
+- **4 of the 21 sections have no standard length list yet** — 3V, 5V, 8V and
+  E. Their ratings, widths and minimum pulleys are all carried; what is
+  missing is the published length table, so a drive on one of them cannot be
+  fitted to a standard belt and the panel offers "none published" rather
+  than a plausible series.
+- **The rating is withheld outside the published span, not extrapolated.**
+  The tables for a section run over a fixed diameter and speed range; past
+  either end `basic_power_rating` returns `None` and the Summary of Messages
+  names the span. The (d_p·n) term is cubed, so extrapolating it would not
+  go gently wrong.
+- **c₃ falls back to 1.0 for a length the table does not cover, and says
+  so.** 1.0 is the factor *at the base length*, not a safe default: a belt
+  well away from the base length is worth noticeably more or less than that.
+  The message says which belt and which length.
+- **The groove angle carries the common value per section, not the diameter
+  threshold.** The published tables narrow the groove below a stated
+  diameter, because a small pulley splays the belt's flanks. This module
+  carries one angle a section and does not claim the refinement.
+- **The pulley solid is a drawing of a pulley, not a rated one.** The rim
+  stands h_d proud of the datum and the groove is revolved to the datum line
+  — so the datum diameter is right by construction — but the hub, the web,
+  the keyway, the balance and the rim stress are not there. Nothing in the
+  calculation is read off the solid.
+- **The slip curve is read, and the exploitation factor with it.** The slip
+  comes off the published curve by interpolation between measured points,
+  not from a creep model of the cords. Past φ = 0.652 the curve is vertical
+  and the engine returns no slip at all rather than a number off the end of
+  it.
+- **A reversing idler bends the belt backwards and that cost is not
+  modelled.** The geometry handles it — a pulley wrapped from outside the
+  loop is solved correctly and the turning invariant confirms the result is
+  still a belt — and the service factor's idler addition is the only place
+  it is paid for. The extra flex fatigue in the cords is not computed.
+- **Belt flex frequency is reported against a flat limit.** `f_b = kv/L_d`
+  against 100 s⁻¹, which is the usual figure; it is not a fatigue
+  calculation and it does not vary with section or construction.
+- **The friction coefficient is one number per pulley.** Its default,
+  0.1614, is the value that puts the published slip curve's runaway point
+  where it is — it is not a round number because it is not a guess — and
+  "Modify friction with belt speed" applies a linear change you supply. It
+  is not derived from the belt's compound, the pulley's finish or the
+  temperature.
+- **Fixed position by selected geometry is a placement mode, not a
+  constraint.** Choosing it records the intent and the pulley stays where
+  its coordinates put it; this workbench does not read a face out of the
+  document and attach the pulley to it.
 
 ### What the bearing generator does *not* do
 

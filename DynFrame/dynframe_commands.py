@@ -42,6 +42,11 @@ try:
     import dynframe_spline as splmod  # straight-sided spline sections
 except Exception:
     splmod = None
+
+try:
+    import dynframe_involute as invmod  # involute spline geometry + methods
+except Exception:
+    invmod = None
 try:
     import dynframe_cfd as cfd            # OpenFOAM case driver (pure, testable)
 except Exception:                         # keep the workbench loading if absent
@@ -29582,6 +29587,2648 @@ class SplineCheck:
         _SDialog().show()
 
 
+def _inv_frame(axis):
+    """(ax, u, v): the shaft axis and two directions across it, worked out
+    together so they are orthonormal and right-handed by construction (u
+    x v = ax), the same frame the parallel spline builder uses."""
+    import math
+    ax = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0),
+          "Z": (0.0, 0.0, 1.0)}.get(str(axis).upper(), (0.0, 0.0, 1.0))
+    u0 = (0.0, 0.0, 1.0) if abs(ax[2]) < 0.9 else (1.0, 0.0, 0.0)
+    v0 = (ax[1] * u0[2] - ax[2] * u0[1],
+          ax[2] * u0[0] - ax[0] * u0[2],
+          ax[0] * u0[1] - ax[1] * u0[0])
+    ln = math.sqrt(v0[0] ** 2 + v0[1] ** 2 + v0[2] ** 2)
+    v0 = (v0[0] / ln, v0[1] / ln, v0[2] / ln)
+    u0 = (v0[1] * ax[2] - v0[2] * ax[1],
+          v0[2] * ax[0] - v0[0] * ax[2],
+          v0[0] * ax[1] - v0[1] * ax[0])
+    return ax, u0, v0
+
+
+def _inv_runout_keep(g, R, lr, length, base, ax, u0):
+    """What a cutter of radius R leaves standing where the shaft groove
+    runs out, as a solid of revolution about the shaft axis.
+
+    The cutter's centre stops R above the root at axial position l - L_r;
+    past it the cutter's edge rises along its own circle, r(x) = r_root +
+    R - sqrt(R^2 - (x - x_c)^2), and reaches the major diameter at l.
+    Everything under that curve is shaft the cutter never reached, so it
+    is taken back out of the groove tool. The profile starts at half the
+    root radius rather than on the axis - nothing of the tool is in there
+    to remove, and a profile that touches its own axis of revolution is a
+    degenerate solid in any kernel - and it overshoots the end of the
+    spline by a millimetre so no face of it lies on the tool's end face.
+    """
+    import math
+    r_root = 0.5 * g["D_ie"]
+    r_c = r_root + R
+    r_in = 0.5 * r_root
+    x_c = length - lr
+    prof = [(x_c, r_in), (x_c, r_root)]
+    k = 24
+    for j in range(1, k + 1):
+        s = lr * j / float(k)
+        prof.append((x_c + s, r_c - math.sqrt(max(0.0, R * R - s * s))))
+    prof.append((length + 1.0, prof[-1][1]))
+    prof.append((length + 1.0, r_in))
+    pts = [FreeCAD.Vector(base[0] + ax[0] * x + u0[0] * r,
+                          base[1] + ax[1] * x + u0[1] * r,
+                          base[2] + ax[2] * x + u0[2] * r)
+           for (x, r) in prof]
+    pts.append(pts[0])
+    face = Part.Face(Part.makePolygon(pts))
+    return face.revolve(FreeCAD.Vector(base[0], base[1], base[2]),
+                        FreeCAD.Vector(ax[0], ax[1], ax[2]), 360.0)
+
+
+def _inv_solid(m, g, axis="Z", base=(0.0, 0.0, 0.0)):
+    """The shaft groove tool and the hub groove tool of an involute
+    spline, as a list of (label, shape).
+
+    Both are TOOL solids, as in the key and the parallel spline
+    generators and for the same reason: there is no shaft and no hub in
+    this document to cut, and a generator that invented one would put a
+    part here nobody asked for.
+
+    The shaft groove tool is everything the external spline is NOT
+    inside a cylinder a millimetre past its major diameter: the cylinder
+    with the spline's own end-on outline - one closed polygon, the teeth
+    and the root circle together - cut out of it. With a cutter radius,
+    the cutter's run-out is then taken back out of it at the far end.
+
+    The hub groove tool is the hole the internal spline leaves: the hub
+    outline of the engine, spaces shaped like external teeth, extruded
+    over the spline length. Cut that out of a solid hub and the internal
+    spline is there with its bore, which is what the generator's own
+    note recommends ("a hub groove without an inside hole").
+
+    Each outline is a single prism - no fusing of tooth after tooth - so
+    there is one boolean per tool, not one per tooth.
+    """
+    I = invmod
+    length = float(m.get("l", 0.0))
+    if length <= 0:
+        return []
+    ax, u0, v0 = _inv_frame(axis)
+    out = []
+    if m.get("gen_shaft", True):
+        male = _key_prism(I.outline(g, "shaft"), axis, base, u0, v0, ax,
+                          length)
+        blank = Part.makeCylinder(
+            0.5 * g["D_ee"] + 1.0, length,
+            FreeCAD.Vector(base[0], base[1], base[2]),
+            FreeCAD.Vector(ax[0], ax[1], ax[2]))
+        tool = blank.cut(male)
+        R = float(m.get("cutter_r", 0.0) or 0.0)
+        if R > 0:
+            lr = I.cutter_runout(g, R)
+            if isinstance(lr, str):
+                raise ValueError(lr)
+            if lr >= length - 1e-9:
+                raise ValueError(
+                    "the %.4g mm cutter runs out over %.4g mm, which is "
+                    "the whole %.4g mm spline and more - nothing would be "
+                    "cut to full depth. Lengthen the spline or use a "
+                    "smaller cutter." % (R, lr, length))
+            tool = tool.cut(_inv_runout_keep(g, R, lr, length, base, ax,
+                                             u0))
+        out.append(("ShaftGrooveTool", tool))
+    if m.get("gen_hub", True):
+        out.append(("HubGrooveTool",
+                    _key_prism(I.outline(g, "hub"), axis, base, u0, v0, ax,
+                               length)))
+    return out
+
+
+def _inv_build(doc, m, r):
+    """Place the involute spline connection in the document.
+
+    Returns (made, notes). `notes` is never empty: a tool solid is not a
+    groove until it is cut with, and the user has to be told that."""
+    I = invmod
+    notes = []
+    made = []
+    if doc is None:
+        return made, ["There is no active document, so nothing was built."]
+    want = [x for x, on in (("shaft groove", m.get("gen_shaft", True)),
+                            ("hub groove", m.get("gen_hub", True))) if on]
+    if not want:
+        return made, ["Nothing was selected to generate, so the "
+                      "calculation stands on its own and no solid was "
+                      "made."]
+    g = I.geometry(m)
+    if isinstance(g, str):
+        return made, ["The spline geometry could not be built: %s" % g]
+    try:
+        shapes = _inv_solid(m, g, m.get("axis", "Z"),
+                            m.get("origin") or (0.0, 0.0, 0.0))
+    except Exception as e:
+        return made, ["The spline geometry could not be built: %s" % e]
+    if not shapes:
+        return made, ["The spline geometry came out empty - check the "
+                      "length."]
+    for label, shape in shapes:
+        try:
+            o = doc.addObject("Part::Feature", label)
+            o.Shape = shape
+            made.append(o)
+        except Exception as e:
+            notes.append("%s could not be added: %s" % (label, e))
+    notes.append(
+        "Built %d object(s): %s. They are TOOL solids, not cuts: there is "
+        "no shaft and no hub in this document to cut. Boolean the shaft "
+        "groove tool out of a %.4g mm shaft blank (the external major "
+        "diameter) to get the splined shaft, and the hub groove tool out "
+        "of a solid hub to get the internal spline - that tool carries "
+        "the %.4g mm bore (the internal minor diameter) with it, so the "
+        "hub wants no hole in it beforehand."
+        % (len(made), ", ".join(want), g["D_ee"], g["D_ii"]))
+    notes.append(
+        "The flanks are the involute itself at nine radii plus the base "
+        "and pitch circles, joined by straight lines - the 'close "
+        "approximation' Inventor's own note admits to. The teeth are at "
+        "the fit's basic size, tooth thickness S %.4g mm against space "
+        "width E %.4g mm at the pitch circle; the tolerance class is "
+        "carried by the designation, not taken off the solids."
+        % (g["S"], g["E"]))
+    if g.get("hub_cut"):
+        notes.append(
+            "The hub's spaces close to a point before its %.4g mm major "
+            "diameter, so the hub groove tool stops at %.4g mm, just short "
+            "of the point. A fillet-root major is a clearance diameter, "
+            "not a working one." % (g["D_ei"], g["hub_cut"]))
+    R = float(m.get("cutter_r", 0.0) or 0.0)
+    if R > 0 and m.get("gen_shaft", True):
+        lr = I.cutter_runout(g, R)
+        notes.append(
+            "The shaft groove ends in the %.4g mm cutter's own arc: full "
+            "depth for %.4g mm, then running out over %.4g mm. It is that "
+            "arc swept round the axis, which is exact along the root of "
+            "every space; the shape further up the flanks depends on "
+            "whether a hob or a disc cutter makes it, and is not modelled."
+            % (R, float(m.get("l", 0.0)) - lr, lr))
+    if m.get("shaft_source") == I.EXISTING_GROOVE:
+        notes.append(
+            "The shaft groove is marked as an existing one, so its type "
+            "and its placement are yours and not this panel's. That is "
+            "recorded, not measured: nothing here goes and reads the "
+            "groove in the document.")
+    return made, notes
+
+
+def _inv_classes():
+    """The Involute Splines Component Generator panel, built the way
+    Inventor builds it: a Design tab carrying the spline type, its size,
+    the length with its Tolerances button, the shaft groove, the hub
+    groove and what to generate; a Calculation tab carrying the strength
+    calculation (method and type), the loads, the dimensions, the joint
+    properties and the two materials; a Results pane on the right-hand
+    chevron and a Summary of Messages on the bottom one.
+
+    Built in a factory so the Qt classes only exist when a panel is asked
+    for - the module has to import under a test harness with no Qt."""
+    import math
+    from PySide import QtCore
+
+    I = invmod
+
+    def _qt(name, fallback):
+        try:
+            v = getattr(QtCore.Qt, name)
+        except Exception:
+            return fallback
+        return v if isinstance(v, int) or hasattr(v, "__int__") else fallback
+
+    PEN_SHAFT = (150, 158, 170)
+    PEN_FILL = (78, 84, 94)
+    PEN_TOOTH = (225, 170, 90)
+    PEN_HUB = (120, 200, 255)
+    PEN_AXIS = (140, 140, 150)
+    PEN_DIM = (150, 220, 140)
+    PEN_WARN = (190, 110, 90)
+
+    def _dsp(lo, hi, val, dec=3, step=0.5):
+        s = QW.QDoubleSpinBox()
+        s.setDecimals(dec); s.setRange(lo, hi)
+        s.setSingleStep(step); s.setValue(val)
+        return s
+
+    def _isp(lo, hi, val):
+        s = QW.QSpinBox()
+        s.setRange(lo, hi); s.setValue(int(val))
+        return s
+
+    def _grey(w, from_catalogue):
+        """Inventor's convention: a field carrying database data is grey
+        and a field you must fill is white. Grey also means read-only
+        here - a database figure quietly edited is how a wrong allowable
+        gets believed."""
+        try:
+            w.setStyleSheet("background:#4a4e57;" if from_catalogue
+                            else "background:#2b2f36;")
+            w.setReadOnly(bool(from_catalogue))
+        except Exception:
+            pass
+        return w
+
+    def _ok_cancel(dlg, on_ok):
+        row = QW.QHBoxLayout()
+        row.addStretch(1)
+        ok = QW.QPushButton("OK")
+        ok.clicked.connect(on_ok)
+        row.addWidget(ok)
+        ca = QW.QPushButton("Cancel")
+        ca.clicked.connect(dlg.reject)
+        row.addWidget(ca)
+        return row
+
+    def _pick(cb, items, want):
+        """Fill a combo with `items` and select `want` when it is one of
+        them. The caller guards the change signal."""
+        cb.clear()
+        labels = [str(x) for x in items]
+        for s_ in labels:
+            cb.addItem(s_)
+        if str(want) in labels:
+            cb.setCurrentIndex(labels.index(str(want)))
+        return labels
+
+    # ================================================= the preview
+    class _ICanvas(QW.QWidget):
+        """The spline end-on, or along the shaft.
+
+        End-on is drawn from the engine's own outline - the same polygon
+        the solids are built from - so what the preview shows is what OK
+        builds: the shaft's teeth filled, the hub's hole dotted round
+        them, the pitch and base circles for reference. Along the shaft
+        it shows the bearing length and the run-out, with the cutter's
+        arc when the groove has a radius."""
+
+        def __init__(self, ui, mode="section"):
+            super(_ICanvas, self).__init__()
+            self.ui = ui
+            self.mode = mode
+            self.setMinimumHeight(200)
+            ui.canvases.append(self)
+
+        def paintEvent(self, ev):
+            try:
+                p = QtGui.QPainter(self)
+                self._paint(p)
+                p.end()
+            except Exception as e:
+                try:
+                    FreeCAD.Console.PrintError(
+                        "involute spline preview: %s\n" % e)
+                except Exception:
+                    pass
+
+        def _paint(self, p):
+            w = max(60, self.width())
+            hgt = max(60, self.height())
+            try:
+                p.fillRect(0, 0, w, hgt, QtGui.QColor(34, 36, 40))
+            except Exception:
+                pass
+            g = I.geometry(self.ui.model)
+            if isinstance(g, str):
+                self._pen(p, PEN_WARN, 1.0)
+                try:
+                    p.drawText(6, 14, "no spline - see the Summary of "
+                                      "Messages")
+                except Exception:
+                    pass
+                return
+            if self.mode == "section":
+                self._section(p, w, hgt, g)
+            else:
+                self._side(p, w, hgt, g)
+
+        def _pen(self, p, rgb, width=1.0, dotted=False):
+            try:
+                pen = QtGui.QPen(QtGui.QColor(*rgb))
+                pen.setWidthF(width)
+                if dotted:
+                    pen.setStyle(_qt("DotLine", 3))
+                p.setPen(pen)
+            except Exception:
+                pass
+
+        def _poly(self, p, pts, P):
+            try:
+                poly = QtGui.QPolygonF(
+                    [QtCore.QPointF(*P(x, y)) for (x, y) in pts])
+                p.drawPolygon(poly)
+            except Exception:
+                pass
+
+        def _circle(self, p, cx, cy, rad):
+            try:
+                p.drawEllipse(int(cx - rad), int(cy - rad),
+                              int(2.0 * rad), int(2.0 * rad))
+            except Exception:
+                pass
+
+        def _section(self, p, w, hgt, g):
+            cx, cy = w * 0.5, hgt * 0.5
+            rmax = 0.5 * max(g["D_ei"], g["D_ee"])
+            k = min(w, hgt) * 0.42 / max(1e-9, rmax)
+
+            def P(x, y):
+                return (cx + x * k, cy - y * k)
+
+            self._pen(p, PEN_HUB, 1.0, True)
+            self._poly(p, I.outline(g, "hub", 6, 2), P)
+            self._pen(p, PEN_TOOTH, 1.4)
+            try:
+                p.setBrush(QtGui.QColor(*PEN_FILL))
+            except Exception:
+                pass
+            self._poly(p, I.outline(g, "shaft", 6, 2), P)
+            try:
+                p.setBrush(QtGui.QBrush())
+            except Exception:
+                pass
+            self._pen(p, PEN_DIM, 1.0, True)
+            self._circle(p, cx, cy, 0.5 * g["D"] * k)
+            self._pen(p, PEN_AXIS, 1.0, True)
+            self._circle(p, cx, cy, 0.5 * g["Db"] * k)
+            self._pen(p, PEN_DIM, 1.0)
+            try:
+                p.drawText(6, 14, g["designation"])
+                p.drawText(6, 28, "z %d, pitch D %.4g mm, base D_b %.4g mm, "
+                                  "%g deg" % (g["z"], g["D"], g["Db"],
+                                              g["alpha_deg"]))
+            except Exception:
+                pass
+
+        def _side(self, p, w, hgt, g):
+            m = self.ui.model
+            length = float(m.get("l", 0.0))
+            run = I.runout_length(m, g)
+            if isinstance(run, str):
+                run = 0.0
+            R = float(m.get("cutter_r", 0.0) or 0.0)
+            lf = max(0.0, length - run)
+            span = max(length, 1.0)
+            k = w * 0.78 / span
+            kv = hgt * 0.34 / max(1e-9, 0.5 * g["D_ei"])
+            x0 = w * 0.11
+            cy = hgt * 0.5
+
+            def P(x, y):
+                return int(x0 + x * k), int(cy - y * kv)
+
+            self._pen(p, PEN_AXIS, 1.0, True)
+            try:
+                p.drawLine(int(x0 - 10), int(cy),
+                           int(x0 + span * k + 10), int(cy))
+            except Exception:
+                pass
+            r_root = 0.5 * g["D_ie"]
+            r_tip = 0.5 * g["D_ee"]
+            for sgn in (1.0, -1.0):
+                self._pen(p, PEN_SHAFT, 1.4)
+                a = P(0.0, sgn * r_root)
+                c = P(length, sgn * r_root)
+                try:
+                    p.drawLine(a[0], a[1], c[0], c[1])
+                except Exception:
+                    pass
+                self._pen(p, PEN_TOOTH, 1.8)
+                a = P(0.0, sgn * r_tip)
+                c = P(lf, sgn * r_tip)
+                try:
+                    p.drawLine(a[0], a[1], c[0], c[1])
+                    e = P(0.0, sgn * r_root)
+                    p.drawLine(a[0], a[1], e[0], e[1])
+                except Exception:
+                    pass
+                if run > 0 and R > 0:
+                    # the cutter's arc: on the root at l_f, up to the
+                    # major diameter at the end of the spline
+                    self._pen(p, PEN_WARN, 1.4)
+                    last = P(lf, sgn * r_root)
+                    for j in range(1, 17):
+                        s_ = run * j / 16.0
+                        rr = r_root + R - math.sqrt(max(0.0, R * R
+                                                        - s_ * s_))
+                        q = P(lf + s_, sgn * rr)
+                        try:
+                            p.drawLine(last[0], last[1], q[0], q[1])
+                        except Exception:
+                            pass
+                        last = q
+                elif run > 0:
+                    self._pen(p, PEN_WARN, 1.2, True)
+                    a = P(lf, sgn * r_tip)
+                    c = P(length, sgn * r_root)
+                    try:
+                        p.drawLine(a[0], a[1], c[0], c[1])
+                    except Exception:
+                        pass
+                self._pen(p, PEN_HUB, 1.0, True)
+                a = P(0.0, sgn * 0.5 * g["D_ii"])
+                c = P(length, sgn * 0.5 * g["D_ii"])
+                try:
+                    p.drawLine(a[0], a[1], c[0], c[1])
+                except Exception:
+                    pass
+            self._pen(p, PEN_DIM, 1.0)
+            try:
+                p.drawText(6, 14, "length %.4g mm, bearing %.4g mm%s"
+                           % (length, lf,
+                              "" if run <= 0 else
+                              (", cutter R %.4g mm runs out over %.4g mm"
+                               % (R, run)) if R > 0 else
+                              ", run-out %.4g mm" % run))
+            except Exception:
+                pass
+
+    # ================================================= Splines Type
+    class _ITypeDlg(QW.QDialog):
+        """The dialog behind the arrow next to Splines Type: the standards
+        on the left and the chosen standard's involute spline types on
+        the right - pressure angle, root form and, for ANSI B92.1, the
+        fit."""
+
+        def __init__(self, ui):
+            super(_ITypeDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Splines Type")
+            t = I.type_info(ui.model.get("itype")) or I.TYPES[0]
+            lay = QW.QVBoxLayout(self)
+            row = QW.QHBoxLayout()
+
+            sb = QW.QGroupBox("Standard")
+            sv = QW.QVBoxLayout(sb)
+            self.lst_std = QW.QListWidget()
+            for nm in I.STANDARDS:
+                self.lst_std.addItem(nm)
+            try:
+                self.lst_std.setCurrentRow(list(I.STANDARDS).index(t["std"]))
+            except Exception:
+                pass
+            self.lst_std.currentRowChanged.connect(self._std_changed)
+            sv.addWidget(self.lst_std)
+            row.addWidget(sb, 1)
+
+            tb = QW.QGroupBox("Splines Type")
+            tv = QW.QVBoxLayout(tb)
+            self.lst_type = QW.QListWidget()
+            self.lst_type.currentRowChanged.connect(self._type_changed)
+            tv.addWidget(self.lst_type)
+            row.addWidget(tb, 2)
+            lay.addLayout(row)
+
+            self.lbl_note = QW.QLabel("")
+            self.lbl_note.setWordWrap(True)
+            lay.addWidget(self.lbl_note)
+            lay.addLayout(_ok_cancel(self, self._accept))
+            self._std_changed()
+
+        def _std(self):
+            it = self.lst_std.currentItem()
+            return it.text() if it is not None else I.STANDARDS[0]
+
+        def _type(self):
+            it = self.lst_type.currentItem()
+            return I.type_info(it.text()) if it is not None else None
+
+        def _std_changed(self, *_a):
+            names = list(I.types_for(self._std()))
+            self.lst_type.clear()
+            for nm in names:
+                self.lst_type.addItem(nm)
+            want = self.ui.model.get("itype")
+            try:
+                self.lst_type.setCurrentRow(
+                    names.index(want) if want in names else 0)
+            except Exception:
+                pass
+            self._type_changed()
+
+        def _type_changed(self, *_a):
+            t = self._type()
+            if t is None:
+                self.lbl_note.setText("")
+                return
+            size = {I.FAMILY_MODULE: "sized by module and number of "
+                                     "teeth, with no profile shift",
+                    I.FAMILY_SHIFT: "sized by nominal diameter, module and "
+                                    "number of teeth; the profile shift "
+                                    "follows from the three",
+                    I.FAMILY_PITCH: "sized by diametral pitch and number "
+                                    "of teeth, in inches"}[t["family"]]
+            self.lbl_note.setText(
+                "%g deg pressure angle, %s, %s. %s units, %s. Strength "
+                "methods offered: %s."
+                % (t["alpha"], t["root"], t["fit"], t["unit"], size,
+                   ", ".join(I.methods_for(t["name"]))))
+
+        def _accept(self):
+            t = self._type()
+            self.accept()
+            if t is None:
+                return
+            try:
+                self.ui.set_type(t["name"])
+            except Exception as e:
+                self.ui.note("The spline type could not be changed: %s" % e)
+
+    # ================================================= Tolerances
+    class _ITolDlg(QW.QDialog):
+        """The Tolerances dialog behind the button next to Length. It is a
+        different dialog for each standard, as the help has it: tolerance
+        class and fit class for ISO 4156 and ANSI B92.2M; spline type and
+        tolerance class for ANSI B92.1; centring and the grades of shaft
+        and groove for CSN 01 4952 and GOST 6033; and for DIN 5480 the
+        grades with the test dimension over pins."""
+
+        def __init__(self, ui):
+            super(_ITolDlg, self).__init__(_mw())
+            self.ui = ui
+            m = ui.model
+            t = I.type_info(m.get("itype")) or I.TYPES[0]
+            self.t = t
+            self.setWindowTitle("Tolerances")
+            lay = QW.QVBoxLayout(self)
+            self.cb_cls = self.cb_fit = None
+            self.cb_dev = self.cb_gs = self.cb_gh = None
+            self.rb_spl = []
+            self.rb_cen = []
+            self.ck_user = self.sp_pin = self.lbl_m = None
+            if t["family"] == I.FAMILY_MODULE:
+                box = QW.QGroupBox("Tolerance")
+                f = QW.QFormLayout(box)
+                self.cb_cls = QW.QComboBox()
+                _pick(self.cb_cls, I.TOL_CLASSES, int(m.get("tol_class", 5)))
+                self.cb_cls.setToolTip(
+                    "Class 4 = 0.71 x the tabulated tolerance, class 5 as "
+                    "tabulated, class 6 = 1.40 x, class 7 = 2.00 x. Every "
+                    "class has the same minimum effective space width and "
+                    "maximum effective tooth thickness, so classes can be "
+                    "mixed between mating parts.")
+                self.cb_cls.currentIndexChanged.connect(self._live)
+                f.addRow("Tolerance class", self.cb_cls)
+                self.cb_fit = QW.QComboBox()
+                _pick(self.cb_fit, I.FITS_ISO, m.get("fit", "H/h"))
+                self.cb_fit.setToolTip(
+                    "H/h has no minimum effective clearance; H/f, H/e and "
+                    "H/d thin the external tooth by the ISO 286 "
+                    "fundamental deviation f, e or d at the pitch "
+                    "diameter, which also takes es / tan a off its major "
+                    "and minor diameters.")
+                self.cb_fit.currentIndexChanged.connect(self._live)
+                f.addRow("Fit class", self.cb_fit)
+                lay.addWidget(box)
+            elif t["family"] == I.FAMILY_PITCH:
+                sb = QW.QGroupBox("Spline Type")
+                sl = QW.QVBoxLayout(sb)
+                for nm, tip in (
+                        (I.SPLINE_STRAIGHT,
+                         "Toothed splines for small angle inaccuracy "
+                         "(maximum 1 degree)."),
+                        (I.SPLINE_CROWNED,
+                         "External splines with crowned teeth for "
+                         "misalignment up to five degrees. This is the "
+                         "same choice as the Crowned joint type in "
+                         "Loading Conditions; the two are kept in step.")):
+                    rb = QW.QRadioButton(nm)
+                    rb.setToolTip(tip)
+                    sl.addWidget(rb)
+                    self.rb_spl.append(rb)
+                crowned = (m.get("joint") == I.JOINT_CROWNED)
+                self.rb_spl[1 if crowned else 0].setChecked(True)
+                for rb in self.rb_spl:
+                    rb.toggled.connect(self._live)
+                lay.addWidget(sb)
+                box = QW.QGroupBox("Tolerance")
+                f = QW.QFormLayout(box)
+                self.cb_cls = QW.QComboBox()
+                major = (t["fit"] == I.FIT_MAJOR)
+                _pick(self.cb_cls, I.TOL_CLASSES,
+                      5 if major else int(m.get("tol_class", 5)))
+                self.cb_cls.setEnabled(not major)
+                self.cb_cls.setToolTip(
+                    "The major diameter fit has only one space width and "
+                    "tooth thickness tolerance, the same as side fit "
+                    "class 5, so the class is fixed at 5 for it."
+                    if major else
+                    "Class 4 = 0.71 x the tabulated tolerance, class 5 as "
+                    "tabulated, class 6 = 1.40 x, class 7 = 2.00 x.")
+                self.cb_cls.currentIndexChanged.connect(self._live)
+                f.addRow("Tolerance class", self.cb_cls)
+                lay.addWidget(box)
+            else:
+                cb = QW.QGroupBox("Centering")
+                cl = QW.QVBoxLayout(cb)
+                if t["std"] == I.STD_DIN:
+                    lab = QW.QLabel("Centering to Groove Sides - DIN 5480 "
+                                    "centres on the flanks only.")
+                    lab.setWordWrap(True)
+                    cl.addWidget(lab)
+                else:
+                    for nm, tip in (
+                            (I.CENTER_SIDES,
+                             "Centre on the sides of the groove; the "
+                             "shaft's major diameter stands 0.2 m clear of "
+                             "the hub's root."),
+                            (I.CENTER_OUTSIDE,
+                             "Centre on the outside diameter; the shaft's "
+                             "major diameter is the nominal diameter and "
+                             "locates in the hub's root.")):
+                        rb = QW.QRadioButton(nm)
+                        rb.setToolTip(tip)
+                        cl.addWidget(rb)
+                        self.rb_cen.append(rb)
+                    out = (m.get("centering") == I.CENTER_OUTSIDE)
+                    self.rb_cen[1 if out else 0].setChecked(True)
+                    for rb in self.rb_cen:
+                        rb.toggled.connect(self._live)
+                lay.addWidget(cb)
+                gb = QW.QGroupBox("Tolerance grades")
+                gf = QW.QFormLayout(gb)
+                self.cb_gh = QW.QComboBox()
+                _pick(self.cb_gh, ["%dH" % x for x in I.GRADES],
+                      "%dH" % int(m.get("grade_hub", 9)))
+                self.cb_gh.currentIndexChanged.connect(self._live)
+                gf.addRow("Groove (hub)", self.cb_gh)
+                self.cb_gs = QW.QComboBox()
+                _pick(self.cb_gs, I.GRADES, int(m.get("grade_shaft", 8)))
+                self.cb_gs.currentIndexChanged.connect(self._live)
+                gf.addRow("Shaft grade", self.cb_gs)
+                self.cb_dev = QW.QComboBox()
+                _pick(self.cb_dev, I.DEVIATIONS_SHIFT,
+                      m.get("dev_shaft", "h"))
+                self.cb_dev.setToolTip(
+                    "The shaft's ISO 286 deviation at the pitch diameter. "
+                    "It thins the tooth by es and takes es / tan a off the "
+                    "shaft's major and minor diameters; h is the zero "
+                    "line.")
+                self.cb_dev.currentIndexChanged.connect(self._live)
+                gf.addRow("Shaft deviation", self.cb_dev)
+                lay.addWidget(gb)
+                if t["std"] == I.STD_DIN:
+                    tb = QW.QGroupBox("Test Dimensions Settings")
+                    tf = QW.QFormLayout(tb)
+                    self.ck_user = QW.QCheckBox("User")
+                    self.ck_user.setChecked(bool(m.get("pin_user")))
+                    self.ck_user.setToolTip(
+                        "Ticked, the pin diameter is yours. Clear, it is "
+                        "the pin that touches the flanks on the pitch "
+                        "circle, worked out for this spline.")
+                    self.ck_user.toggled.connect(self._user_changed)
+                    tf.addRow("", self.ck_user)
+                    self.sp_pin = _dsp(0.05, 100.0,
+                                       float(m.get("pin_d", 0.0) or 1.0),
+                                       4, 0.05)
+                    self.sp_pin.valueChanged.connect(self._live)
+                    tf.addRow("Pin Diameter, Shaft [mm]", self.sp_pin)
+                    self.lbl_m = QW.QLabel("")
+                    tf.addRow("Dimension over pins M", self.lbl_m)
+                    lay.addWidget(tb)
+            self.lbl_live = QW.QLabel("")
+            self.lbl_live.setWordWrap(True)
+            lay.addWidget(self.lbl_live)
+            lay.addLayout(_ok_cancel(self, self._accept))
+            self._user_changed()
+
+        def _trial(self):
+            """The model as it would be with this dialog's choices."""
+            m = dict(self.ui.model)
+            if self.cb_cls is not None and self.cb_cls.currentText():
+                m["tol_class"] = int(self.cb_cls.currentText())
+            if self.cb_fit is not None and self.cb_fit.currentText():
+                m["fit"] = self.cb_fit.currentText()
+            if self.rb_spl:
+                if self.rb_spl[1].isChecked():
+                    m["ansi_spline"] = I.SPLINE_CROWNED
+                    m["joint"] = I.JOINT_CROWNED
+                else:
+                    m["ansi_spline"] = I.SPLINE_STRAIGHT
+                    if m.get("joint") == I.JOINT_CROWNED:
+                        m["joint"] = I.JOINT_FLEXIBLE
+            if self.rb_cen:
+                m["centering"] = (I.CENTER_OUTSIDE
+                                  if self.rb_cen[1].isChecked()
+                                  else I.CENTER_SIDES)
+            if self.cb_gh is not None and self.cb_gh.currentText():
+                m["grade_hub"] = int(self.cb_gh.currentText().rstrip("H"))
+            if self.cb_gs is not None and self.cb_gs.currentText():
+                m["grade_shaft"] = int(self.cb_gs.currentText())
+            if self.cb_dev is not None and self.cb_dev.currentText():
+                m["dev_shaft"] = self.cb_dev.currentText()
+            if self.ck_user is not None:
+                m["pin_user"] = bool(self.ck_user.isChecked())
+                m["pin_d"] = self.sp_pin.value()
+            return m
+
+        def _user_changed(self, *_a):
+            if self.ck_user is not None:
+                user = bool(self.ck_user.isChecked())
+                _grey(self.sp_pin, not user)
+                if not user:
+                    g = I.geometry(self._trial())
+                    if not isinstance(g, str):
+                        self.sp_pin.setValue(I.ideal_pin(g))
+            self._live()
+
+        def _live(self, *_a):
+            m = self._trial()
+            g = I.geometry(m)
+            if isinstance(g, str):
+                self.lbl_live.setText(g)
+                if self.lbl_m is not None:
+                    self.lbl_m.setText("-")
+                return
+            txt = g["designation"] + "."
+            if g["family"] == I.FAMILY_MODULE:
+                txt += (" Tooth thickness modification es %.4g mm - the "
+                        "ISO 286 deviation %s at the %.4g mm pitch "
+                        "diameter." % (g["es"], m["fit"].split("/")[1],
+                                       g["D"]))
+            elif g["family"] == I.FAMILY_SHIFT:
+                txt += (" Tooth thickness modification es %.4g mm - the "
+                        "ISO 286 deviation %s at the %.4g mm pitch "
+                        "diameter. The grades are carried by the "
+                        "designation." % (g["es"], m["dev_shaft"], g["D"]))
+            else:
+                txt += (" The class changes the tolerance, not the "
+                        "maximum-material size, so the solids are the "
+                        "same for every class; it is carried by the "
+                        "designation.")
+            self.lbl_live.setText(txt)
+            if self.lbl_m is not None:
+                d_pin = (m["pin_d"] if m.get("pin_user") else I.ideal_pin(g))
+                got = I.over_pins(g, d_pin)
+                self.lbl_m.setText(
+                    "%.4f mm" % got[0] if got else
+                    "the pin does not touch the flanks - %s"
+                    % ("too small, it sits on the root"
+                       if d_pin < I.ideal_pin(g) else
+                       "too large, it stands on the tooth tips"))
+
+        def _accept(self):
+            m = self._trial()
+            ui = self.ui
+            was_crowned = (ui.model.get("joint") == I.JOINT_CROWNED)
+            for k_ in ("tol_class", "fit", "ansi_spline", "joint",
+                       "centering", "grade_hub", "grade_shaft", "dev_shaft",
+                       "pin_user", "pin_d"):
+                if k_ in m:
+                    ui.model[k_] = m[k_]
+            self.accept()
+            if was_crowned != (ui.model.get("joint") == I.JOINT_CROWNED):
+                ui.joint_changed()
+            g = I.geometry(ui.model)
+            ui.pending.append(
+                "Tolerances: %s." % (g["designation"]
+                                     if not isinstance(g, str) else
+                                     "the spline cannot be made with these "
+                                     "settings"))
+            ui.calculate()
+
+    # ================================================= Loading Conditions
+    class _ILoadDlg(QW.QDialog):
+        """The Loading Conditions dialog - Inventor's own dialog shared
+        with the key and the parallel splines, so its tables are the key
+        module's. For involute splines it adds the Crowned joint (ANSI
+        B92.1 only, as the dialog's note says) and the Factor of Tooth
+        Side Contact."""
+
+        def __init__(self, ui):
+            super(_ILoadDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Loading Conditions")
+            m = ui.model
+            t = I.type_info(m.get("itype")) or I.TYPES[0]
+            inch = (t["std"] == I.STD_ANSI)
+            method = ui.method()
+            lay = QW.QVBoxLayout(self)
+
+            jb = QW.QGroupBox("Joint Type")
+            jf = QW.QFormLayout(jb)
+            self.joints = (list(I.JOINTS) if inch
+                           else [I.JOINT_FIXED, I.JOINT_FLEXIBLE])
+            self.cb_joint = QW.QComboBox()
+            _pick(self.cb_joint, self.joints,
+                  m.get("joint") if m.get("joint") in self.joints
+                  else I.JOINT_FIXED)
+            self.cb_joint.setToolTip(
+                "Fixed: pressed or ringed, no axial movement, life factor "
+                "Kf. Flexible: free to slide, life factor Kw. Crowned: "
+                "external teeth crowned for misalignment up to 5 degrees - "
+                "a flexible joint whose flanks bear in Hertzian contact.")
+            self.cb_joint.currentIndexChanged.connect(self._joint_changed)
+            jf.addRow("Joint type", self.cb_joint)
+            self.sp_A = _dsp(0.001, 5.0,
+                             float(m.get("crown_A", I.CROWN_A_DEFAULT)),
+                             4, 0.01)
+            self.sp_A.setToolTip(
+                "Crown relief A: how far the crowned tooth falls away at "
+                "each end. It sets the crowning radius r2 = F^2 / (8 A) the "
+                "ANSI contact stress uses. The help pages use it but give "
+                "it no field, so it is here, beside Crowned.")
+            jf.addRow("Crown relief A [mm]", self.sp_A)
+            if not inch:
+                lab = QW.QLabel(
+                    "Crowned is for Involute Splines on the ANSI standard "
+                    "(ANSI B92.1) only, as the dialog's note has it, so it "
+                    "is not offered for %s." % t["std"])
+                lab.setWordWrap(True)
+                jf.addRow("", lab)
+            lay.addWidget(jb)
+
+            ab = QW.QGroupBox("Ka - Application factor")
+            af = QW.QFormLayout(ab)
+            self.cb_drive = QW.QComboBox()
+            _pick(self.cb_drive, I.KA_DRIVES,
+                  m.get("drive", I.KA_DRIVES[0]))
+            self.cb_drive.currentIndexChanged.connect(self._ka_changed)
+            af.addRow("Drive", self.cb_drive)
+            self.cb_driven = QW.QComboBox()
+            _pick(self.cb_driven, I.KA_LOADS,
+                  m.get("driven", I.KA_LOADS[0]))
+            self.cb_driven.currentIndexChanged.connect(self._ka_changed)
+            af.addRow("Type of loading", self.cb_driven)
+            self.sp_ka = _dsp(0.1, 10.0, float(m.get("Ka", 1.0)), 3, 0.1)
+            _grey(self.sp_ka, True)
+            af.addRow("Ka", self.sp_ka)
+            lay.addWidget(ab)
+
+            fb = QW.QGroupBox("Kf - Fatigue-life factor")
+            ff = QW.QFormLayout(fb)
+            self.sp_cyc = _dsp(1.0, 1e12, float(m.get("cycles", 1e6)), 0,
+                               10000.0)
+            self.sp_cyc.setToolTip(
+                "Number of torque cycles over the service life. The table "
+                "runs 10^4 to 10^7 and is read between the decades in "
+                "logs; outside it the end value is held.")
+            self.sp_cyc.valueChanged.connect(self._kf_changed)
+            ff.addRow("No. of torque cycles", self.sp_cyc)
+            self.cb_dir = QW.QComboBox()
+            _pick(self.cb_dir, I.KF_DIRECTIONS,
+                  m.get("direction", I.KF_DIRECTIONS[0]))
+            self.cb_dir.currentIndexChanged.connect(self._kf_changed)
+            ff.addRow("Direction", self.cb_dir)
+            self.sp_kf = _dsp(0.01, 2.0, float(m.get("Kf", 1.0)), 4, 0.05)
+            _grey(self.sp_kf, True)
+            ff.addRow("Kf", self.sp_kf)
+            lay.addWidget(fb)
+
+            wb = QW.QGroupBox("Kw - Wear-life factor (flexible joints)")
+            wf = QW.QFormLayout(wb)
+            self.sp_rev = _dsp(1e-4, 1e6, float(m.get("revs", 1.0)), 4, 1.0)
+            self.sp_rev.setToolTip(
+                "Total revolutions over the service life, in millions. "
+                "Only for flexible joints, so it is live only when the "
+                "joint is flexible or crowned.")
+            self.sp_rev.valueChanged.connect(self._kw_changed)
+            wf.addRow("Total revolutions [millions]", self.sp_rev)
+            self.sp_kw = _dsp(0.1, 10.0, float(m.get("Kw", 1.0)), 4, 0.1)
+            _grey(self.sp_kw, True)
+            wf.addRow("Kw", self.sp_kw)
+            self.wb = wb
+            lay.addWidget(wb)
+
+            mb = QW.QGroupBox("Km - Load distribution factor")
+            mf = QW.QFormLayout(mb)
+            self.sp_km = _dsp(0.1, 1.0, float(m.get("Km", I.KM_DEFAULT)),
+                              3, 0.05)
+            self.sp_km.setToolTip(
+                "The share of the theoretical bearing surface that really "
+                "bears, 0.6 to 0.8; 0.75 for common accuracy. It divides "
+                "the load in every formula here - the ANSI pages print it "
+                "multiplying, which would make a worse fit carry more.")
+            mf.addRow("Km", self.sp_km)
+            lay.addWidget(mb)
+
+            sb = QW.QGroupBox("Factor of Tooth Side Contact")
+            sf = QW.QFormLayout(sb)
+            self.cb_ks = QW.QComboBox()
+            for v_, lab_ in I.KS_CHOICES:
+                self.cb_ks.addItem(lab_, v_)
+            ks = float(m.get("Ks", I.KS_COMMON))
+            self.cb_ks.setCurrentIndex(
+                0 if abs(ks - I.KS_CHOICES[0][0]) < 1e-9 else 1)
+            common = (method == I.METHOD_COMMON)
+            self.cb_ks.setEnabled(not common)
+            self.cb_ks.setToolTip(
+                "The Common Method does not use it - its formula is the "
+                "parallel spline's, with Km for the uneven share - so it "
+                "is dark while that method is chosen."
+                if common else
+                "The share of the teeth that carry the load: one half at "
+                "common and higher mounting accuracy, one third with "
+                "larger production errors.")
+            sf.addRow("Ks", self.cb_ks)
+            lay.addWidget(sb)
+
+            lay.addLayout(_ok_cancel(self, self._accept))
+            self._joint_changed()
+            self._ka_changed()
+            self._kf_changed()
+            self._kw_changed()
+
+        def _joint_changed(self, *_a):
+            j = self.cb_joint.currentText()
+            try:
+                self.wb.setEnabled(j != I.JOINT_FIXED)
+                self.sp_A.setEnabled(j == I.JOINT_CROWNED)
+            except Exception:
+                pass
+
+        def _ka_changed(self, *_a):
+            self.sp_ka.setValue(I.ka(self.cb_drive.currentText(),
+                                     self.cb_driven.currentText()))
+
+        def _kf_changed(self, *_a):
+            self.sp_kf.setValue(I.kf(self.sp_cyc.value(),
+                                     self.cb_dir.currentText()))
+
+        def _kw_changed(self, *_a):
+            self.sp_kw.setValue(I.kw(self.sp_rev.value()))
+
+        def _accept(self):
+            m = self.ui.model
+            was = m.get("joint")
+            m["joint"] = self.cb_joint.currentText()
+            m["ansi_spline"] = (I.SPLINE_CROWNED
+                                if m["joint"] == I.JOINT_CROWNED
+                                else I.SPLINE_STRAIGHT)
+            m["crown_A"] = self.sp_A.value()
+            m["drive"] = self.cb_drive.currentText()
+            m["driven"] = self.cb_driven.currentText()
+            m["Ka"] = self.sp_ka.value()
+            m["cycles"] = self.sp_cyc.value()
+            m["direction"] = self.cb_dir.currentText()
+            m["Kf"] = self.sp_kf.value()
+            m["revs"] = self.sp_rev.value()
+            m["Kw"] = self.sp_kw.value()
+            m["Km"] = self.sp_km.value()
+            if self.cb_ks.isEnabled():
+                v_ = self.cb_ks.currentData()
+                m["Ks"] = float(v_) if v_ is not None else I.KS_COMMON
+            self.accept()
+            if (was == I.JOINT_CROWNED) != (m["joint"] == I.JOINT_CROWNED):
+                self.ui.joint_changed()
+            try:
+                self.ui.calculate()
+            except Exception:
+                pass
+
+    class _IMetLoadDlg(QW.QDialog):
+        """Loading Conditions - Metric: the dialog the Calculation tab
+        opens instead when the Metric Method is chosen. Joint type,
+        working conditions and tooth side pick a row of the allowable
+        pressure table; the allowable pressure the method checks against
+        is chosen inside that row's range."""
+
+        def __init__(self, ui):
+            super(_IMetLoadDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Loading Conditions - Metric")
+            m = ui.model
+            lay = QW.QVBoxLayout(self)
+            b = QW.QGroupBox("Allowable pressure on the tooth sides")
+            f = QW.QFormLayout(b)
+            self.cb_mj = QW.QComboBox()
+            _pick(self.cb_mj, I.MJOINTS, m.get("mjoint", I.MJ_FIXED))
+            self.cb_mj.currentIndexChanged.connect(self._row_changed)
+            f.addRow("Joint type", self.cb_mj)
+            self.cb_mc = QW.QComboBox()
+            _pick(self.cb_mc, I.MCOND, m.get("mcond", "Medium"))
+            self.cb_mc.currentIndexChanged.connect(self._row_changed)
+            f.addRow("Working Conditions", self.cb_mc)
+            self.cb_mf = QW.QComboBox()
+            _pick(self.cb_mf, I.MFLANK, m.get("mflank", "Non-hardened"))
+            self.cb_mf.currentIndexChanged.connect(self._row_changed)
+            f.addRow("Tooth Side", self.cb_mf)
+            self.lbl_rng = QW.QLabel("")
+            self.lbl_rng.setWordWrap(True)
+            f.addRow("Recommended", self.lbl_rng)
+            self.sp_pd = _dsp(0.0, 1000.0,
+                              float(m.get("pD_metric") or 0.0), 2, 5.0)
+            self.sp_pd.setToolTip(
+                "The allowable pressure p_D the Metric Method checks "
+                "against. Choosing a row sets it to the low end of the "
+                "row's range; move it inside the range as your conditions "
+                "deserve.")
+            f.addRow("Allowable pressure p_D [MPa]", self.sp_pd)
+            lay.addWidget(b)
+            sb = QW.QGroupBox("Factor of Tooth Side Contact")
+            sf = QW.QFormLayout(sb)
+            self.cb_ks = QW.QComboBox()
+            for v_, lab_ in I.KS_CHOICES:
+                self.cb_ks.addItem(lab_, v_)
+            ks = float(m.get("Ks", I.KS_COMMON))
+            self.cb_ks.setCurrentIndex(
+                0 if abs(ks - I.KS_CHOICES[0][0]) < 1e-9 else 1)
+            self.cb_ks.setToolTip(
+                "phi in the CSN 01 4950 formulas: the share of the teeth "
+                "that carry the load.")
+            sf.addRow("Ks", self.cb_ks)
+            lay.addWidget(sb)
+            lay.addLayout(_ok_cancel(self, self._accept))
+            self._first = True
+            self._row_changed()
+            self._first = False
+
+        def _row_changed(self, *_a):
+            rng = I.metric_pd_range(self.cb_mj.currentText(),
+                                    self.cb_mc.currentText(),
+                                    self.cb_mf.currentText())
+            if rng is None:
+                self.lbl_rng.setText(
+                    "none - the table has a dash here: non-hardened tooth "
+                    "sides must not slide under load.")
+                self.sp_pd.setEnabled(False)
+                self.sp_pd.setValue(0.0)
+                return
+            self.sp_pd.setEnabled(True)
+            self.lbl_rng.setText("%g to %g MPa" % rng)
+            cur = self.sp_pd.value()
+            # Opening the dialog keeps a value already inside the row; a
+            # new row starts at its low end.
+            if not (self._first and rng[0] <= cur <= rng[1]):
+                self.sp_pd.setValue(rng[0])
+
+        def _accept(self):
+            m = self.ui.model
+            m["mjoint"] = self.cb_mj.currentText()
+            m["mcond"] = self.cb_mc.currentText()
+            m["mflank"] = self.cb_mf.currentText()
+            m["pD_metric"] = (self.sp_pd.value()
+                              if self.sp_pd.isEnabled() else None)
+            v_ = self.cb_ks.currentData()
+            m["Ks"] = float(v_) if v_ is not None else I.KS_COMMON
+            if m["pD_metric"] is None:
+                self.ui.pending.append(
+                    "Non-hardened tooth sides must not slide under load: "
+                    "the table gives no allowable pressure for that, so "
+                    "the pressure is not checked. Harden the flanks or fix "
+                    "the joint.")
+            self.accept()
+            try:
+                self.ui.calculate()
+            except Exception:
+                pass
+
+    # ================================================= the panel
+    class _IUi(object):
+        """Everything the generator shows, on a plain QWidget so it can
+        be hosted in the Task panel or in a floating dialog."""
+
+        def __init__(self, on_done):
+            self.on_done = on_done
+            self.model = I.defaults()
+            self.res = None
+            self.msgs = []
+            # Notes the panel itself makes go here and the next
+            # calculation carries them into the Summary. Written straight
+            # into self.msgs they would be thrown away by the
+            # recalculation that follows every edit.
+            self.pending = []
+            self.made = []
+            self.canvases = []
+            self.mat_w = {}
+            self._suggest = None
+            self._loading = True
+            self.root = self._build()
+            self._loading = False
+            self._sync_widgets()
+            self.calculate()
+
+        def method(self):
+            """The method in force: the one chosen, or Common when the
+            chosen one is not offered for this spline type."""
+            m = self.model
+            meth = m.get("method", I.METHOD_COMMON)
+            return meth if meth in I.methods_for(m.get("itype")) \
+                else I.METHOD_COMMON
+
+        # ---- frame ---------------------------------------------------
+        def _build(self):
+            root = QW.QWidget()
+            lay = QW.QVBoxLayout(root)
+            self.tabs = QW.QTabWidget()
+            self.tabs.addTab(self._design_tab(), "Design")
+            self.tabs.addTab(self._calc_tab(), "Calculation")
+            try:
+                self.tabs.currentChanged.connect(self._tab_changed)
+            except Exception:
+                pass
+            split = QW.QHBoxLayout()
+            split.addWidget(self.tabs, 1)
+            self.results = self._results_pane()
+            split.addWidget(self.results)
+            lay.addLayout(split)
+            self.messages = self._messages_pane()
+            lay.addWidget(self.messages)
+
+            row = QW.QHBoxLayout()
+            self.btn_chev = QW.QPushButton(">>")
+            self.btn_chev.setToolTip("Show or hide the Results pane")
+            self.btn_chev.setMaximumWidth(34)
+            self.btn_chev.clicked.connect(self._toggle_results)
+            row.addWidget(self.btn_chev)
+            self.btn_msg = QW.QPushButton("v")
+            self.btn_msg.setToolTip("Show or hide the Summary of Messages")
+            self.btn_msg.setMaximumWidth(34)
+            self.btn_msg.clicked.connect(self._toggle_messages)
+            row.addWidget(self.btn_msg)
+            bq = QW.QPushButton("Calculate")
+            bq.setToolTip("Run the strength calculation and fill the "
+                          "Results pane")
+            bq.clicked.connect(self.calculate)
+            row.addWidget(bq)
+            row.addStretch(1)
+            ok = QW.QPushButton("OK")
+            ok.setToolTip("Build the spline groove tools and write the "
+                          "calculation to the document")
+            ok.clicked.connect(self._ok)
+            row.addWidget(ok)
+            ca = QW.QPushButton("Cancel")
+            ca.clicked.connect(self._cancel)
+            row.addWidget(ca)
+            lay.addLayout(row)
+            self.results.setVisible(False)
+            self.messages.setVisible(False)
+            return root
+
+        # ---- Design tab ---------------------------------------------
+        def _design_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            top = QW.QHBoxLayout()
+            db = QW.QGroupBox("Dimensions")
+            df = QW.QFormLayout(db)
+
+            trow = QW.QHBoxLayout()
+            self.lbl_type = QW.QLabel(m.get("itype", ""))
+            self.lbl_type.setWordWrap(True)
+            trow.addWidget(self.lbl_type, 1)
+            self.btn_type = QW.QPushButton("...")
+            self.btn_type.setMaximumWidth(34)
+            self.btn_type.setToolTip(
+                "Open the Splines Type dialog: the standard on the left "
+                "and its involute spline types on the right.")
+            self.btn_type.clicked.connect(self._type_dlg)
+            trow.addWidget(self.btn_type)
+            df.addRow("Splines Type", trow)
+
+            self.lbl_mod = QW.QLabel("Module [mm]")
+            self.cb_mod = QW.QComboBox()
+            self.cb_mod.setToolTip(
+                "The module of a metric spline, or the diametral pitch "
+                "P/Ps of an ANSI B92.1 one - only the values the chosen "
+                "type is defined for.")
+            self.cb_mod.currentIndexChanged.connect(self._mod_changed)
+            df.addRow(self.lbl_mod, self.cb_mod)
+
+            self.sp_z = _isp(I.Z_MIN, I.Z_MAX, int(m.get("z", 22)))
+            self.sp_z.setToolTip("Number of teeth, %d to %d."
+                                 % (I.Z_MIN, I.Z_MAX))
+            self.sp_z.valueChanged.connect(self._z_changed)
+            df.addRow("Number of Teeth", self.sp_z)
+
+            self.sp_dnom = _dsp(3.0, 1000.0, float(m.get("D_nom", 46.0)),
+                                3, 1.0)
+            self.sp_dnom.valueChanged.connect(self._dnom_changed)
+            df.addRow("Nominal Diameter [mm]", self.sp_dnom)
+
+            srow = QW.QHBoxLayout()
+            self.lbl_spl = QW.QLabel("")
+            self.lbl_spl.setWordWrap(True)
+            srow.addWidget(self.lbl_spl, 1)
+            self.btn_upd = QW.QPushButton("Update")
+            self.btn_upd.setEnabled(False)
+            self.btn_upd.setToolTip(
+                "Take the spline the generator found for the shaft face "
+                "you selected. Dark when there is nothing to take - a "
+                "button that does nothing is worse than no button.")
+            self.btn_upd.clicked.connect(self._take_suggestion)
+            srow.addWidget(self.btn_upd)
+            df.addRow("Spline", srow)
+
+            self.lbl_dims = QW.QLabel("")
+            self.lbl_dims.setWordWrap(True)
+            df.addRow("", self.lbl_dims)
+
+            lrow = QW.QHBoxLayout()
+            self.sp_len = _dsp(1.0, 2000.0, float(m.get("l", 32.0)), 3, 1.0)
+            self.sp_len.setToolTip("Spline length.")
+            self.sp_len.valueChanged.connect(self._len_edited)
+            lrow.addWidget(self.sp_len, 1)
+            self.btn_meas = QW.QPushButton("Measure")
+            self.btn_meas.setToolTip(
+                "Take the length from a selected edge or face in the 3D "
+                "view.")
+            self.btn_meas.clicked.connect(self._measure_len)
+            lrow.addWidget(self.btn_meas)
+            self.btn_tol = QW.QPushButton(">>")
+            self.btn_tol.setMaximumWidth(34)
+            self.btn_tol.setToolTip(
+                "Tolerances: the dialog for the chosen standard - "
+                "tolerance and fit class, spline type, centring and "
+                "grades, or the DIN test dimension over pins.")
+            self.btn_tol.clicked.connect(self._tol_dlg)
+            lrow.addWidget(self.btn_tol)
+            df.addRow("Length [mm]", lrow)
+
+            self.sp_run = _dsp(0.0, 500.0, float(m.get("runout", 0.0)), 3,
+                               0.5)
+            self.sp_run.setToolTip(
+                "Length at the end of the spline that does not bear - an "
+                "undercut or a lead-in. With a cutter Radius on the shaft "
+                "groove it is the cutter's run-out, worked out and grey.")
+            self.sp_run.valueChanged.connect(self._edited)
+            df.addRow("Run-out (not active) [mm]", self.sp_run)
+            top.addWidget(db, 1)
+
+            cv = QW.QVBoxLayout()
+            cv.addWidget(_ICanvas(self, "section"))
+            cv.addWidget(_ICanvas(self, "side"))
+            top.addLayout(cv, 1)
+            lay.addLayout(top)
+
+            mid = QW.QHBoxLayout()
+            sb = QW.QGroupBox("Shaft Groove")
+            sf = QW.QFormLayout(sb)
+            self.cb_src = QW.QComboBox()
+            self.cb_src.addItems(list(I.GROOVE_SOURCES))
+            self.cb_src.setToolTip(
+                "Create New cuts a fresh groove. Select Existing takes a "
+                "groove already on the shaft, finds the spline that fits "
+                "it, and does not modify it.")
+            self.cb_src.currentIndexChanged.connect(self._src_changed)
+            sf.addRow("", self.cb_src)
+            self.btn_sref1 = QW.QPushButton("Reference 1")
+            self.btn_sref1.setToolTip("Select a cylindrical face.")
+            self.btn_sref1.clicked.connect(self._pick_shaft_face)
+            sf.addRow("Cylindrical face", self.btn_sref1)
+            r2 = QW.QHBoxLayout()
+            self.btn_sref2 = QW.QPushButton("Reference 2")
+            self.btn_sref2.setToolTip("Select a start face or a work plane.")
+            self.btn_sref2.clicked.connect(self._pick_shaft_plane)
+            r2.addWidget(self.btn_sref2, 1)
+            self.ck_sflip = QW.QCheckBox("Flip")
+            self.ck_sflip.setEnabled(False)
+            self.ck_sflip.setToolTip(
+                "Live once a work plane is chosen, as the generator has "
+                "it: a planar face has a side, a work plane does not.")
+            r2.addWidget(self.ck_sflip)
+            sf.addRow("Start face / plane", r2)
+            self.btn_sorient = QW.QPushButton("Orientation plane")
+            self.btn_sorient.setToolTip(
+                "Normally worked out from the start reference. Press this "
+                "only if the generator could not.")
+            self.btn_sorient.clicked.connect(self._pick_orientation)
+            sf.addRow("Orientation", self.btn_sorient)
+            self.sp_rad = _dsp(0.0, 500.0, float(m.get("cutter_r", 0.0)), 3,
+                               1.0)
+            self.sp_rad.setToolTip(
+                "Radius of the cutter the groove is cut with. The groove "
+                "then ends in the cutter's own arc, running out over "
+                "sqrt(h (2R - h)) with h the tooth depth, and that length "
+                "does not bear. 0 is a groove that runs straight off the "
+                "end of the shaft.")
+            self.sp_rad.valueChanged.connect(self._edited)
+            sf.addRow("Radius [mm]", self.sp_rad)
+            mid.addWidget(sb, 1)
+
+            hb = QW.QGroupBox("Hub Groove")
+            hf = QW.QFormLayout(hb)
+            self.btn_href1 = QW.QPushButton("Reference 1")
+            self.btn_href1.setToolTip(
+                "Select the start or end planar face, or a work plane. "
+                "The generator finds the end face by itself unless it "
+                "cannot.")
+            self.btn_href1.clicked.connect(self._pick_hub_face)
+            hf.addRow("Start / end face", self.btn_href1)
+            r3 = QW.QHBoxLayout()
+            self.btn_href2 = QW.QPushButton("Reference 2")
+            self.btn_href2.setToolTip(
+                "Select a start point - a cylindrical edge or a work "
+                "point.")
+            self.btn_href2.clicked.connect(self._pick_hub_point)
+            r3.addWidget(self.btn_href2, 1)
+            self.ck_hflip = QW.QCheckBox("Flip")
+            self.ck_hflip.setEnabled(False)
+            r3.addWidget(self.ck_hflip)
+            hf.addRow("Start point", r3)
+            self.btn_horient = QW.QPushButton("Orientation plane")
+            self.btn_horient.clicked.connect(self._pick_orientation)
+            hf.addRow("Orientation", self.btn_horient)
+            self.lbl_hub = QW.QLabel(
+                "The hub groove tool carries the bore with it, so the hub "
+                "wants no hole in it beforehand - the generator recommends "
+                "the same. An internal spline is broached or shaped and "
+                "has no cutter run-out, so there is no hub radius to "
+                "enter.")
+            self.lbl_hub.setWordWrap(True)
+            hf.addRow("", self.lbl_hub)
+            mid.addWidget(hb, 1)
+            lay.addLayout(mid)
+
+            gb = QW.QGroupBox("Select Objects to Generate")
+            gl = QW.QHBoxLayout(gb)
+            self.ck_gen = {}
+            for tag, label, tip in (
+                    ("gen_shaft", "Shaft Groove",
+                     "Generate the shaft groove tool."),
+                    ("gen_hub", "Hub Groove",
+                     "Generate the hub groove tool.")):
+                btn = QW.QPushButton(label)
+                btn.setCheckable(True)
+                btn.setChecked(bool(m.get(tag, True)))
+                btn.setToolTip(tip)
+                btn.toggled.connect(self._gen_changed)
+                gl.addWidget(btn)
+                self.ck_gen[tag] = btn
+            gl.addStretch(1)
+            lay.addWidget(gb)
+            lay.addStretch(1)
+            return page
+
+        # ---- Calculation tab ----------------------------------------
+        def _calc_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            cb = QW.QGroupBox("Strength Calculation")
+            ch = QW.QHBoxLayout(cb)
+            mb = QW.QGroupBox("Method")
+            ml = QW.QVBoxLayout(mb)
+            self.rb_meth = []
+            for name, tip in (
+                    (I.METHOD_ANSI,
+                     "The ANSI calculation: shear under the roots and at "
+                     "the pitch line, compressive stress on the flanks "
+                     "and bursting of the hub. Only for ANSI splines."),
+                    (I.METHOD_COMMON,
+                     "The basic formula, pressure equals force on plane - "
+                     "the parallel spline's own, on the radial overlap of "
+                     "the two tooth forms."),
+                    (I.METHOD_METRIC,
+                     "CSN 01 4950: bending at the tooth root and pressure "
+                     "on the flanks. For 30-degree metric splines.")):
+                rb = QW.QRadioButton(name)
+                rb.setToolTip(tip)
+                rb.toggled.connect(self._meth_changed)
+                ml.addWidget(rb)
+                self.rb_meth.append(rb)
+            ch.addWidget(mb, 1)
+            tb = QW.QGroupBox("Type")
+            tl = QW.QVBoxLayout(tb)
+            self.rb_calc = []
+            for name, tip in (
+                    (I.CALC_CHECK,
+                     "Check the spline you have against the load you "
+                     "have."),
+                    (I.CALC_LENGTH,
+                     "Design the shortest spline length that carries the "
+                     "load, by the chosen method.")):
+                rb = QW.QRadioButton(name)
+                rb.setToolTip(tip)
+                rb.toggled.connect(self._calc_changed)
+                tl.addWidget(rb)
+                self.rb_calc.append(rb)
+            row = QW.QHBoxLayout()
+            self.btn_design = QW.QPushButton("Design")
+            self.btn_design.setToolTip(
+                "Run Length Design and take its length into the model.")
+            self.btn_design.clicked.connect(self._do_design)
+            row.addWidget(self.btn_design)
+            row.addStretch(1)
+            tl.addLayout(row)
+            ch.addWidget(tb, 1)
+            lay.addWidget(cb)
+
+            top = QW.QHBoxLayout()
+            lb = QW.QGroupBox("Loads")
+            lf = QW.QFormLayout(lb)
+            self.cb_load = QW.QComboBox()
+            self.cb_load.addItems(list(I.LOADS))
+            self.cb_load.setToolTip(
+                "Which two of power, speed and torque you supply. The "
+                "third is derived, goes grey and is written back with its "
+                "value.")
+            self.cb_load.currentIndexChanged.connect(self._load_changed)
+            lf.addRow("", self.cb_load)
+            self.sp_power = _dsp(0.0, 1e5, float(m.get("power", 0.0)), 4,
+                                 1.0)
+            self.sp_power.valueChanged.connect(self._load_edited)
+            lf.addRow("Power [kW]", self.sp_power)
+            self.sp_speed = _dsp(0.0, 1e6, float(m.get("speed", 0.0)), 3,
+                                 10.0)
+            self.sp_speed.valueChanged.connect(self._load_edited)
+            lf.addRow("Speed [rpm]", self.sp_speed)
+            self.sp_torque = _dsp(0.0, 1e7, float(m.get("torque", 0.0)), 4,
+                                  10.0)
+            self.sp_torque.valueChanged.connect(self._load_edited)
+            lf.addRow("Torque [N m]", self.sp_torque)
+            top.addWidget(lb, 1)
+
+            db = QW.QGroupBox("Dimensions")
+            dfm = QW.QFormLayout(db)
+            self.lbl_spl2 = QW.QLabel("")
+            self.lbl_spl2.setWordWrap(True)
+            self.lbl_spl2.setToolTip(
+                "The spline chosen on the Design tab - its type, module "
+                "or pitch and number of teeth.")
+            dfm.addRow("Spline", self.lbl_spl2)
+            self.sp_bore = _dsp(0.0, 1000.0, float(m.get("dh", 0.0)), 3, 1.0)
+            self.sp_bore.setToolTip(
+                "Inner diameter of a hollow shaft. It raises the minimum "
+                "shaft diameter, and the ANSI method takes it into the "
+                "shear under the roots.")
+            self.sp_bore.valueChanged.connect(self._edited)
+            dfm.addRow("Hollow Shaft Inner Diameter [mm]", self.sp_bore)
+            self.sp_doi = _dsp(0.0, 5000.0, float(m.get("Doi", 0.0)), 3, 1.0)
+            self.sp_doi.valueChanged.connect(self._edited)
+            dfm.addRow("Hub Outside Diameter [mm]", self.sp_doi)
+            self.sp_len2 = _dsp(1.0, 2000.0, float(m.get("l", 32.0)), 3, 1.0)
+            self.sp_len2.setToolTip(
+                "The same spline length as on the Design tab - one length, "
+                "shown twice, so moving it here moves it there.")
+            self.sp_len2.valueChanged.connect(self._len2_edited)
+            dfm.addRow("Spline Length [mm]", self.sp_len2)
+            lerow = QW.QHBoxLayout()
+            self.ck_le = QW.QCheckBox("Maximum effective length")
+            self.ck_le.setChecked(bool(m.get("Le_on")))
+            self.ck_le.toggled.connect(self._edited)
+            lerow.addWidget(self.ck_le)
+            self.sp_le = _dsp(0.0, 2000.0, float(m.get("Le", 0.0)), 3, 1.0)
+            self.sp_le.valueChanged.connect(self._edited)
+            lerow.addWidget(self.sp_le)
+            dfm.addRow("L_e [mm]", lerow)
+            top.addWidget(db, 1)
+            lay.addLayout(top)
+
+            jb = QW.QGroupBox("Joint Properties")
+            jf = QW.QFormLayout(jb)
+            self.sp_sv = _dsp(1.0, 10.0, float(m.get("Sv", 1.5)), 3, 0.1)
+            self.sp_sv.setToolTip(
+                "Desired safety: 1.3 to 1.5 for accurate inputs and "
+                "unimportant couplings, 1.5 to 1.8 for an unverified "
+                "calculation of lower importance, 1.8 to 2.5 where the "
+                "material or loading is only approximately known or "
+                "failure would cost a life. It sizes the minimum shaft "
+                "diameter for every method, and the Common Method checks "
+                "the flank pressure against it.")
+            self.sp_sv.valueChanged.connect(self._edited)
+            jf.addRow("Desired Safety", self.sp_sv)
+            self.btn_loading = QW.QPushButton("Loading Conditions")
+            self.btn_loading.clicked.connect(self._loading_dlg)
+            jf.addRow("", self.btn_loading)
+            self.lbl_fac = QW.QLabel("")
+            self.lbl_fac.setWordWrap(True)
+            jf.addRow("", self.lbl_fac)
+            lay.addWidget(jb)
+
+            mats = QW.QHBoxLayout()
+            mats.addWidget(self._mat_group("shaft", "Shaft Material"), 1)
+            mats.addWidget(self._mat_group("hub", "Hub Material"), 1)
+            lay.addLayout(mats)
+            lay.addStretch(1)
+            return page
+
+        def _mat_group(self, tag, title):
+            """One material group: the database list and the allowables
+            the methods read. Inventor's rule is followed exactly: a value
+            taken from the database locks its field and greys it, and
+            clearing the check box hands the field back. Which fields are
+            live depends on the method, because each method reads
+            different ones - a field no method in force reads is dark."""
+            box = QW.QGroupBox(title)
+            f = QW.QFormLayout(box)
+            cb = QW.QComboBox()
+            cb.currentIndexChanged.connect(
+                lambda *_a, t=tag: self._mat_changed(t))
+            f.addRow("Material Database", cb)
+            spp = _dsp(0.0, 2000.0, 0.0, 3, 5.0)
+            spp.valueChanged.connect(lambda *_a, t=tag: self._mat_edited(t))
+            f.addRow("Allowable Pressure [MPa]", spp)
+            sps = _dsp(0.0, 2000.0, 0.0, 3, 5.0)
+            sps.valueChanged.connect(lambda *_a, t=tag: self._mat_edited(t))
+            f.addRow("Allowable Shear Stress [MPa]", sps)
+            spc = _dsp(0.0, 2000.0, 0.0, 3, 5.0)
+            spc.valueChanged.connect(lambda *_a, t=tag: self._mat_edited(t))
+            f.addRow("Allowable Compressive Stress [MPa]", spc)
+            spx = _dsp(0.0, 3000.0, 0.0, 3, 5.0)
+            spx.valueChanged.connect(lambda *_a, t=tag: self._mat_edited(t))
+            f.addRow("Allowable Bending Stress [MPa]" if tag == "shaft"
+                     else "Allowable Tensile Stress [MPa]", spx)
+            ck = QW.QCheckBox("From database")
+            ck.setChecked(True)
+            ck.setToolTip(
+                "Ticked, the figures come from the database and their "
+                "fields are locked. Clear it to type your own.")
+            ck.toggled.connect(lambda *_a, t=tag: self._mat_db(t))
+            f.addRow("", ck)
+            self.mat_w[tag] = {"cb": cb, "ck": ck, "p": spp, "tau": sps,
+                               "sc": spc, "x": spx}
+            return box
+
+        # ---- panes ---------------------------------------------------
+        def _results_pane(self):
+            box = QW.QGroupBox("Results")
+            v = QW.QVBoxLayout(box)
+            self.res_tree = QW.QTreeWidget()
+            self.res_tree.setColumnCount(3)
+            self.res_tree.setHeaderLabels(["Quantity", "Value", "Unit"])
+            for i, wd in enumerate((280, 100, 54)):
+                try:
+                    self.res_tree.setColumnWidth(i, wd)
+                except Exception:
+                    pass
+            v.addWidget(self.res_tree)
+            self.res_verdict = QW.QLabel("")
+            self.res_verdict.setWordWrap(True)
+            v.addWidget(self.res_verdict)
+            try:
+                box.setMinimumWidth(460)
+            except Exception:
+                pass
+            return box
+
+        def _messages_pane(self):
+            box = QW.QGroupBox("Summary of Messages")
+            v = QW.QVBoxLayout(box)
+            self.msg_box = QW.QPlainTextEdit()
+            self.msg_box.setReadOnly(True)
+            self.msg_box.setMinimumHeight(110)
+            v.addWidget(self.msg_box)
+            return box
+
+        def _toggle_results(self):
+            self.results.setVisible(not self.results.isVisible())
+            self.btn_chev.setText("<<" if self.results.isVisible() else ">>")
+
+        def _toggle_messages(self):
+            self.messages.setVisible(not self.messages.isVisible())
+            self.btn_msg.setText("^" if self.messages.isVisible() else "v")
+
+        def note(self, txt):
+            self.msgs = [txt]
+            self._show_messages()
+
+        def say(self, txt):
+            """Put a line at the FRONT of the Summary and keep the rest."""
+            self.msgs = [txt] + list(self.msgs)
+            self._show_messages()
+            if not self.messages.isVisible():
+                self._toggle_messages()
+
+        def _tab_changed(self, *_a):
+            self._show_results(self.res)
+
+        # ---- model -> widgets ----------------------------------------
+        def fill_mods(self):
+            """The module (or pitch) list of the type in force, with the
+            model's own value selected - snapped to the nearest one the
+            type offers when it offers a different list."""
+            was = self._loading
+            self._loading = True
+            try:
+                m = self.model
+                t = I.type_info(m.get("itype")) or I.TYPES[0]
+                opts = list(I.modules_for(t["name"]))
+                pitch = (t["family"] == I.FAMILY_PITCH)
+                self.cb_mod.clear()
+                if pitch:
+                    want = m.get("pitch")
+                    if want not in opts:
+                        cur = I.pitch_value(want) or 12.0
+                        want = min(opts, key=lambda x: abs(
+                            I.pitch_value(x) - cur))
+                        m["pitch"] = want
+                    for x in opts:
+                        self.cb_mod.addItem(x)
+                    self.cb_mod.setCurrentIndex(opts.index(want))
+                else:
+                    cur = float(m.get("m", 0.0) or 0.0)
+                    best = min(opts, key=lambda v_: abs(v_ - cur))
+                    m["m"] = best
+                    for x in opts:
+                        self.cb_mod.addItem(I._num(x))
+                    self.cb_mod.setCurrentIndex(opts.index(best))
+                self.lbl_mod.setText("Diametral Pitch P/Ps" if pitch
+                                     else "Module [mm]")
+                shift = (t["family"] == I.FAMILY_SHIFT)
+                self.sp_dnom.setEnabled(shift)
+                self.sp_dnom.setToolTip(
+                    "The nominal diameter of %s. With the module and the "
+                    "number of teeth it fixes the profile shift." % t["std"]
+                    if shift else
+                    "Only the DIN 5480, CSN 01 4952 and GOST 6033 splines "
+                    "are sized by a nominal diameter; %s is sized by its "
+                    "%s and number of teeth, so this is dark."
+                    % (t["std"], "pitch" if pitch else "module"))
+            finally:
+                self._loading = was
+
+        def _sync_widgets(self):
+            """Push the whole model into the widgets, then the enabling
+            rules - the one place a model change (a type, a suggestion, a
+            reset) reaches the screen."""
+            was = self._loading
+            self._loading = True
+            try:
+                m = self.model
+                self.lbl_type.setText(m.get("itype", ""))
+                self.fill_mods()
+                self.sp_z.setValue(int(m.get("z", 22)))
+                self.sp_dnom.setValue(float(m.get("D_nom", 0.0) or 0.0))
+                self.sp_len.setValue(float(m.get("l", 0.0)))
+                self.sp_len2.setValue(float(m.get("l", 0.0)))
+                self.sp_run.setValue(float(m.get("runout", 0.0) or 0.0))
+                self.sp_rad.setValue(float(m.get("cutter_r", 0.0) or 0.0))
+                try:
+                    self.cb_src.setCurrentIndex(
+                        list(I.GROOVE_SOURCES).index(
+                            m.get("shaft_source", I.NEW_GROOVE)))
+                except Exception:
+                    pass
+                for tag, btn in self.ck_gen.items():
+                    btn.setChecked(bool(m.get(tag, True)))
+                meth = self.method()
+                for rb in self.rb_meth:
+                    rb.setChecked(rb.text() == meth)
+                for rb in self.rb_calc:
+                    rb.setChecked(rb.text() == m.get("calc", I.CALC_CHECK))
+                try:
+                    self.cb_load.setCurrentIndex(
+                        list(I.LOADS).index(m.get("load", I.LOADS[0])))
+                except Exception:
+                    pass
+                self.sp_power.setValue(float(m.get("power", 0.0)))
+                self.sp_speed.setValue(float(m.get("speed", 0.0)))
+                self.sp_torque.setValue(float(m.get("torque", 0.0)))
+                self.sp_bore.setValue(float(m.get("dh", 0.0) or 0.0))
+                self.sp_doi.setValue(float(m.get("Doi", 0.0) or 0.0))
+                self.ck_le.setChecked(bool(m.get("Le_on")))
+                self.sp_le.setValue(float(m.get("Le", 0.0) or 0.0))
+                self.sp_sv.setValue(float(m.get("Sv", 1.5)))
+                self._fill_mat_combos()
+            finally:
+                self._loading = was
+            self._refresh()
+
+        def _refresh(self):
+            """Every enabling rule, from the model."""
+            m = self.model
+            meth = self.method()
+            offered = I.methods_for(m.get("itype"))
+            for rb in self.rb_meth:
+                rb.setEnabled(rb.text() in offered)
+            check = (m.get("calc", I.CALC_CHECK) == I.CALC_CHECK)
+            self.btn_design.setEnabled(not check)
+            ansi = (meth == I.METHOD_ANSI)
+            self.sp_doi.setEnabled(ansi)
+            self.sp_doi.setToolTip(
+                "Outside diameter of the hub. The ANSI method's bursting "
+                "check needs the hub wall it gives; leave 0 and bursting "
+                "is not worked out."
+                if ansi else
+                "Only the ANSI method reads the hub outside diameter (for "
+                "bursting), so it is dark for the %s." % meth)
+            self.ck_le.setEnabled(ansi)
+            self.sp_le.setEnabled(ansi and bool(m.get("Le_on")))
+            self.ck_le.setToolTip(
+                "The ANSI method's maximum effective length: past it a "
+                "longer spline carries no more, because misalignment and "
+                "twist load the near end. The shear, compressive and "
+                "beam-loading stresses use the length capped at L_e."
+                if ansi else
+                "Only the ANSI method caps the length at an effective "
+                "length, so this is dark for the %s." % meth)
+            self.btn_loading.setToolTip(
+                "Loading Conditions - Metric: joint type, working "
+                "conditions and tooth side pick the allowable pressure, "
+                "and the factor of tooth side contact."
+                if meth == I.METHOD_METRIC else
+                "Joint type, the factors Ka, Kf, Kw and Km off the "
+                "generator's tables, and the factor of tooth side "
+                "contact.")
+            cutter = float(m.get("cutter_r", 0.0) or 0.0) > 0
+            _grey(self.sp_run, cutter)
+            existing = (m.get("shaft_source") == I.EXISTING_GROOVE)
+            for w in (self.sp_rad, self.btn_sref2, self.btn_sorient,
+                      self.ck_gen["gen_shaft"]):
+                try:
+                    w.setEnabled(not existing)
+                except Exception:
+                    pass
+            self._sync_mats()
+
+        def _fill_mat_combos(self):
+            """The database list of each material group: the ANSI
+            hardness classes for the ANSI method, the shared steels and
+            irons for the other two."""
+            m = self.model
+            ansi = (self.method() == I.METHOD_ANSI)
+            names = ([r[0] for r in I.ANSI_MATERIALS] if ansi
+                     else [r[0] for r in I.MATERIALS])
+            was = self._loading
+            self._loading = True
+            try:
+                for tag, w in self.mat_w.items():
+                    want = m.get(("ansi_" if ansi else "mat_") + tag)
+                    _pick(w["cb"], ["(none)"] + names,
+                          want if want in names else "(none)")
+                    w["cb"].setToolTip(I.ANSI_MATERIAL_NOTE if ansi
+                                       else I.MATERIAL_NOTE)
+            finally:
+                self._loading = was
+
+        def _sync_mats(self):
+            """The material fields from the model, live and grey by the
+            method in force."""
+            m = self.model
+            meth = self.method()
+            ansi = (meth == I.METHOD_ANSI)
+            metric = (meth == I.METHOD_METRIC)
+            common = (meth == I.METHOD_COMMON)
+            was = self._loading
+            self._loading = True
+            try:
+                for tag, w in self.mat_w.items():
+                    locked = bool(w["ck"].isChecked())
+                    shaft = (tag == "shaft")
+                    w["p"].setValue(float(m.get("pD_" + tag) or 0.0))
+                    if shaft:
+                        w["tau"].setValue(float(
+                            (m.get("ansi_tau_shaft") if ansi
+                             else m.get("tauA_shaft")) or 0.0))
+                        w["x"].setValue(float(m.get("sigmaD") or 0.0))
+                    else:
+                        w["tau"].setValue(float(m.get("tauA_hub") or 0.0))
+                        w["x"].setValue(float(m.get("ansi_st_hub") or 0.0))
+                    w["sc"].setValue(float(m.get("ansi_sc_" + tag) or 0.0))
+                    w["p"].setEnabled(common)
+                    _grey(w["p"], locked)
+                    w["p"].setToolTip(
+                        "Allowable pressure on the flanks. The lower of the "
+                        "two governs - the page calls it 'the material with "
+                        "the least quality'."
+                        if common else
+                        ("The Metric Method takes its allowable pressure "
+                         "from Loading Conditions - Metric"
+                         if metric else
+                         "The ANSI method checks a compressive stress "
+                         "instead") + ", so this is dark.")
+                    if shaft:
+                        w["tau"].setEnabled(True)
+                        _grey(w["tau"], locked)
+                        w["tau"].setToolTip(
+                            "Allowable shear stress of the shaft. It sizes "
+                            "the minimum shaft diameter%s."
+                            % (" and the ANSI shear checks under the roots "
+                               "and at the pitch line" if ansi else ""))
+                    else:
+                        w["tau"].setEnabled(False)
+                        _grey(w["tau"], True)
+                        w["tau"].setToolTip(
+                            "No method checks the hub in shear: the "
+                            "allowable shear stress sizes the minimum SHAFT "
+                            "diameter, so the hub's is dark.")
+                    w["sc"].setEnabled(ansi)
+                    _grey(w["sc"], locked)
+                    w["sc"].setToolTip(
+                        "Allowable compressive stress on the flanks, %s "
+                        "column - the lower of shaft and hub governs."
+                        % ("crowned" if m.get("joint") == I.JOINT_CROWNED
+                           else "straight")
+                        if ansi else
+                        "Only the ANSI method checks a compressive stress, "
+                        "so this is dark.")
+                    w["x"].setEnabled(metric if shaft else ansi)
+                    if shaft:
+                        _grey(w["x"], False)
+                        w["x"].setToolTip(
+                            "Allowable bending stress at the shaft's tooth "
+                            "root, sigma_D. CSN 01 4950 takes it from its "
+                            "own material tables, which are not on the "
+                            "help pages, so it is yours to enter; 0 leaves "
+                            "the bending check out."
+                            if metric else
+                            "Only the Metric Method checks bending, so "
+                            "this is dark.")
+                    else:
+                        _grey(w["x"], locked)
+                        w["x"].setToolTip(
+                            "Allowable tensile stress of the hub, for the "
+                            "ANSI bursting check."
+                            if ansi else
+                            "Only the ANSI method checks bursting, so this "
+                            "is dark.")
+            finally:
+                self._loading = was
+
+        def _sync_dims(self):
+            """The spline's own dimensions under its size, on both tabs."""
+            m = self.model
+            g = I.geometry(m)
+            if isinstance(g, str):
+                self.lbl_spl.setText("none")
+                self.lbl_spl2.setText("none - see the Summary of Messages")
+                self.lbl_dims.setText(g)
+                return
+            self.lbl_spl.setText(g["designation"])
+            self.lbl_spl2.setText(g["designation"])
+            self.lbl_dims.setText(
+                "pitch D %.4g mm, base D_b %.4g mm; shaft major %.4g, minor "
+                "%.4g mm; hub major %.4g, minor %.4g mm; S %.4g mm, E %.4g "
+                "mm; engagement %.4g mm%s"
+                % (g["D"], g["Db"], g["D_ee"], g["D_ie"], g["D_ei"],
+                   g["D_ii"], g["S"], g["E"], g["h_eng"],
+                   (", profile shift x %.4g" % g["x"])
+                   if g["family"] == I.FAMILY_SHIFT else ""))
+
+        # ---- Design tab handlers -------------------------------------
+        def _type_dlg(self):
+            d = self._type_dlg_make()
+            try:
+                d.exec_()
+            except Exception:
+                d.show()
+
+        def _type_dlg_make(self):
+            return _ITypeDlg(self)
+
+        def set_type(self, name):
+            """Called by the Splines Type dialog with the type picked."""
+            m = self.model
+            old = I.geometry(m)
+            m["itype"] = name
+            t = I.type_info(name)
+            notes = ["Splines type: %s." % name]
+            self.fill_mods()
+            if t["std"] != I.STD_ANSI and m.get("joint") == I.JOINT_CROWNED:
+                m["joint"] = I.JOINT_FLEXIBLE
+                m["ansi_spline"] = I.SPLINE_STRAIGHT
+                self.joint_changed()
+                notes.append("Crowned splines are ANSI B92.1 only, so the "
+                             "joint is now flexible.")
+            if m.get("method") not in I.methods_for(name):
+                notes.append("%s is not offered for this type, so the "
+                             "Common Method is used."
+                             % m.get("method"))
+                m["method"] = I.METHOD_COMMON
+            if isinstance(I.geometry(m), str) and not isinstance(old, str):
+                # Keep the size class: the spline of the new type that fits
+                # the old one's major diameter.
+                sug = I.suggest_for_face(m, round(old["D_ee"]))
+                if sug:
+                    m.update(sug)
+                    notes.append("The old size cannot be made in this type, "
+                                 "so the spline was refitted to the old "
+                                 "%.4g mm major diameter." % old["D_ee"])
+            self._sync_widgets()
+            self.pending.extend(notes)
+            self.calculate()
+
+        def _tol_dlg(self):
+            d = self._tol_dlg_make()
+            try:
+                d.exec_()
+            except Exception:
+                d.show()
+
+        def _tol_dlg_make(self):
+            return _ITolDlg(self)
+
+        def _mod_changed(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            t = I.type_info(m.get("itype")) or I.TYPES[0]
+            txt = self.cb_mod.currentText()
+            if t["family"] == I.FAMILY_PITCH:
+                m["pitch"] = txt
+            else:
+                try:
+                    m["m"] = float(txt)
+                except Exception:
+                    return
+            self.calculate()
+
+        def _z_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["z"] = int(self.sp_z.value())
+            self.calculate()
+
+        def _dnom_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["D_nom"] = float(self.sp_dnom.value())
+            self.calculate()
+
+        def _take_suggestion(self):
+            """Take the spline worked out from the selected shaft face.
+            The button goes dark again afterwards: there is nothing left
+            to take."""
+            sug = self._suggest
+            if not sug:
+                return
+            self.model.update(sug)
+            self._suggest = None
+            try:
+                self.btn_upd.setEnabled(False)
+            except Exception:
+                pass
+            self._sync_widgets()
+            g = I.geometry(self.model)
+            self.pending.append(
+                "%s taken from the shaft face."
+                % (g["designation"] if not isinstance(g, str)
+                   else "The spline"))
+            self.calculate()
+
+        def _len_edited(self, *_a):
+            if self._loading:
+                return
+            v = self.sp_len.value()
+            self.model["l"] = v
+            was = self._loading
+            self._loading = True
+            try:
+                self.sp_len2.setValue(v)
+            finally:
+                self._loading = was
+            self.calculate()
+
+        def _len2_edited(self, *_a):
+            if self._loading:
+                return
+            self.sp_len.setValue(self.sp_len2.value())
+
+        def _measure_len(self):
+            try:
+                sel = FreeCADGui.Selection.getSelectionEx()
+            except Exception:
+                sel = None
+            best = None
+            for s_ in sel or []:
+                for sub in (s_.SubObjects or []):
+                    try:
+                        best = max(best or 0.0, float(sub.Length))
+                    except Exception:
+                        continue
+            if not best:
+                self.note("Select an edge or a face in the 3D view and "
+                          "press Measure again. Nothing was changed.")
+                return
+            self.sp_len.setValue(best)
+            self.pending.append(
+                "The spline length %.4g mm was measured off the selection."
+                % best)
+            self.calculate()
+
+        def _src_changed(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            m["shaft_source"] = self.cb_src.currentText()
+            existing = (m["shaft_source"] == I.EXISTING_GROOVE)
+            if existing:
+                m["gen_shaft"] = False
+                was = self._loading
+                self._loading = True
+                try:
+                    self.ck_gen["gen_shaft"].setChecked(False)
+                finally:
+                    self._loading = was
+            self._refresh()
+            self.pending.append(
+                "The shaft groove is an existing one: its cutter radius, "
+                "its start reference, its orientation and the generate box "
+                "are no longer yours, and nothing will be cut into the "
+                "shaft. Reference 1 on the groove's face finds the spline "
+                "that fits it."
+                if existing else
+                "The shaft groove is a new one: its cutter radius, its "
+                "references and the generate box are yours again.")
+            self.calculate()
+
+        def _gen_changed(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            for tag, btn in self.ck_gen.items():
+                m[tag] = bool(btn.isChecked())
+            self.calculate()
+
+        def _pick_shaft_face(self):
+            d = self._selected_diameter()
+            if d is None:
+                self.note("Select a cylindrical face in the 3D view and "
+                          "press Reference 1 again.")
+                return
+            sug = I.suggest_for_face(self.model, d)
+            if sug is None:
+                self._suggest = None
+                try:
+                    self.btn_upd.setEnabled(False)
+                except Exception:
+                    pass
+                self.pending.append(
+                    "Reference 1: the face is %.4g mm across, and no %s "
+                    "spline of this %s fits it."
+                    % (d, self.model.get("itype"),
+                       "pitch" if (I.type_info(self.model.get("itype"))
+                                   or {}).get("family") == I.FAMILY_PITCH
+                       else "module"))
+            else:
+                trial = dict(self.model)
+                trial.update(sug)
+                g = I.geometry(trial)
+                self._suggest = sug
+                try:
+                    self.btn_upd.setEnabled(True)
+                except Exception:
+                    pass
+                self.pending.append(
+                    "Reference 1: the face is %.4g mm across. The spline of "
+                    "this type that fits it is %s - press Update to take "
+                    "it." % (d, g["designation"]))
+            self.calculate()
+
+        def _pick_shaft_plane(self):
+            self._pick_plane("shaft", self.ck_sflip)
+
+        def _pick_hub_face(self):
+            self._pick_plane("hub", self.ck_hflip)
+
+        def _pick_hub_point(self):
+            self._pick_plane("hub point", self.ck_hflip)
+
+        def _pick_plane(self, what, flip_box):
+            try:
+                sel = FreeCADGui.Selection.getSelectionEx()
+            except Exception:
+                sel = None
+            if not sel:
+                self.note("Select a planar face, a work plane or a work "
+                          "point in the 3D view and press the button "
+                          "again.")
+                return
+            try:
+                flip_box.setEnabled(True)
+            except Exception:
+                pass
+            self.pending.append(
+                "The %s reference was taken from the selection. Flip is "
+                "now live, as the generator has it once a plane is "
+                "chosen." % what)
+            self.calculate()
+
+        def _pick_orientation(self):
+            self.pending.append(
+                "The orientation plane is taken automatically from the "
+                "start reference, which is what the generator does unless "
+                "it cannot work one out.")
+            self.calculate()
+
+        def _selected_diameter(self):
+            try:
+                sel = FreeCADGui.Selection.getSelectionEx()
+            except Exception:
+                return None
+            for s_ in sel or []:
+                for sub in (s_.SubObjects or []):
+                    try:
+                        surf = sub.Surface
+                        if surf.__class__.__name__ == "Cylinder":
+                            return 2.0 * float(surf.Radius)
+                    except Exception:
+                        continue
+            return None
+
+        # ---- Calculation tab handlers --------------------------------
+        def _meth_changed(self, on=True, *_a):
+            # Qt toggles the old radio off and the new one on; acting on
+            # both would calculate twice, the first time half-switched.
+            if self._loading or not on:
+                return
+            for rb in self.rb_meth:
+                if rb.isChecked():
+                    self.model["method"] = rb.text()
+            self._fill_mat_combos()
+            self._refresh()
+            self.calculate()
+
+        def _calc_changed(self, on=True, *_a):
+            if self._loading or not on:
+                return
+            for rb in self.rb_calc:
+                if rb.isChecked():
+                    self.model["calc"] = rb.text()
+            self._refresh()
+            self.calculate()
+
+        def _do_design(self):
+            """Length Design: the shortest length the method in force
+            passes, taken into the model. Check Calculation designs
+            nothing, so the button is dark for it."""
+            m = self.model
+            if m.get("calc") != I.CALC_LENGTH:
+                self.pending.append(
+                    "Check Calculation designs nothing - it checks what "
+                    "you have. Choose Length Design to have the generator "
+                    "find the length.")
+                self.calculate()
+                return
+            mm = dict(m)
+            mm["method"] = self.method()
+            want, msg = I.design_length(mm)
+            if want is not None:
+                self.sp_len.setValue(float(want))
+            self.pending.append(msg)
+            self.calculate()
+
+        def _grey_loads(self):
+            mode = self.model.get("load", I.LOADS[0])
+            derived = {I.LOAD_PS_T: self.sp_torque,
+                       I.LOAD_TS_P: self.sp_power,
+                       I.LOAD_PT_N: self.sp_speed}.get(mode, self.sp_torque)
+            for w in (self.sp_power, self.sp_speed, self.sp_torque):
+                _grey(w, w is derived)
+
+        def _load_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["load"] = self.cb_load.currentText()
+            self._grey_loads()
+            self.calculate()
+
+        def _load_edited(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            m["power"] = self.sp_power.value()
+            m["speed"] = self.sp_speed.value()
+            m["torque"] = self.sp_torque.value()
+            self.calculate()
+
+        def _edited(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            m["dh"] = self.sp_bore.value()
+            m["Doi"] = self.sp_doi.value()
+            m["Sv"] = self.sp_sv.value()
+            old_cut = float(m.get("cutter_r", 0.0) or 0.0)
+            m["cutter_r"] = self.sp_rad.value()
+            if m["cutter_r"] > 0:
+                pass        # the run-out is the cutter's, worked out
+            elif old_cut > 0:
+                # Back to a typed run-out: the field still shows the
+                # cutter's, so put the one typed before back in it rather
+                # than adopting the cutter's as if it had been typed.
+                was = self._loading
+                self._loading = True
+                try:
+                    self.sp_run.setValue(float(m.get("runout", 0.0) or 0.0))
+                finally:
+                    self._loading = was
+            else:
+                m["runout"] = self.sp_run.value()
+            m["Le_on"] = bool(self.ck_le.isChecked())
+            m["Le"] = self.sp_le.value()
+            self._refresh()
+            self.calculate()
+
+        def joint_changed(self):
+            """The joint went to or from Crowned: the ANSI compressive
+            allowables come from the other column of the table."""
+            m = self.model
+            col = ("sc_crowned" if m.get("joint") == I.JOINT_CROWNED
+                   else "sc_straight")
+            for tag in ("shaft", "hub"):
+                w = self.mat_w.get(tag)
+                if w is not None and not w["ck"].isChecked():
+                    continue
+                row = I.ansi_material(m.get("ansi_" + tag))
+                if row:
+                    m["ansi_sc_" + tag] = row[col]
+            self._sync_mats()
+
+        def _mat_changed(self, tag):
+            if self._loading:
+                return
+            m = self.model
+            w = self.mat_w[tag]
+            name = w["cb"].currentText()
+            ansi = (self.method() == I.METHOD_ANSI)
+            m[("ansi_" if ansi else "mat_") + tag] = \
+                None if name == "(none)" else name
+            if w["ck"].isChecked():
+                self._seed(tag)
+            self._sync_mats()
+            self.calculate()
+
+        def _seed(self, tag):
+            """Fill one group's allowables from its database row."""
+            m = self.model
+            if self.method() == I.METHOD_ANSI:
+                row = I.ansi_material(m.get("ansi_" + tag))
+                if not row:
+                    return
+                col = ("sc_crowned" if m.get("joint") == I.JOINT_CROWNED
+                       else "sc_straight")
+                if tag == "shaft":
+                    m["ansi_tau_shaft"] = row["tau"]
+                    m["ansi_sc_shaft"] = row[col]
+                else:
+                    m["ansi_sc_hub"] = row[col]
+                    m["ansi_st_hub"] = row["st"]
+                return
+            row = I.material(m.get("mat_" + tag))
+            if not row:
+                return
+            m["pD_" + tag] = row["pD"]
+            m["tauA_" + tag] = row["tauA"]
+            if I.is_brittle(row["name"]):
+                self.pending.append(
+                    "%s is brittle. None of the three methods says anything "
+                    "about brittle fracture at the tooth root, so the "
+                    "checks below do not cover it." % row["name"])
+
+        def _mat_db(self, tag):
+            """Tick: take the database figures and lock their fields.
+            Clear: hand the fields back and keep what is in them."""
+            if self._loading:
+                return
+            if self.mat_w[tag]["ck"].isChecked():
+                self._seed(tag)
+            else:
+                self.pending.append(
+                    "The %s allowables are yours now; the database will "
+                    "not overwrite them until you tick the box again."
+                    % tag)
+            self._sync_mats()
+            self.calculate()
+
+        def _mat_edited(self, tag=None):
+            if self._loading:
+                return
+            m = self.model
+            meth = self.method()
+            ws = self.mat_w["shaft"]
+            wh = self.mat_w["hub"]
+            if meth == I.METHOD_ANSI:
+                m["ansi_tau_shaft"] = ws["tau"].value() or None
+                m["ansi_sc_shaft"] = ws["sc"].value() or None
+                m["ansi_sc_hub"] = wh["sc"].value() or None
+                m["ansi_st_hub"] = wh["x"].value() or None
+            else:
+                m["tauA_shaft"] = ws["tau"].value() or None
+                if meth == I.METHOD_COMMON:
+                    m["pD_shaft"] = ws["p"].value() or None
+                    m["pD_hub"] = wh["p"].value() or None
+                else:
+                    m["sigmaD"] = ws["x"].value()
+            self.calculate()
+
+        def _loading_dlg(self):
+            d = self._load_dlg_make()
+            try:
+                d.exec_()
+            except Exception:
+                d.show()
+
+        def _load_dlg_make(self):
+            if self.method() == I.METHOD_METRIC:
+                return _IMetLoadDlg(self)
+            return _ILoadDlg(self)
+
+        # ---- the calculation -----------------------------------------
+        def calculate(self, *_a):
+            if self._loading:
+                return
+            try:
+                self._calculate()
+            except Exception as e:
+                self.msgs = ["The calculation stopped: %s" % e]
+                self.res = None
+                self._show_results(None)
+                self._show_messages()
+
+        def _calculate(self):
+            m = self.model
+            ok, loadmsg = I.resolve_load(m)
+            r = I.check(m)
+            self.res = r
+            self.msgs = list(self.pending) + [loadmsg] + list(r["msgs"])
+            self.pending = []
+            self._sync_loads()
+            self._sync_dims()
+            self._show_results(r)
+            self._show_messages()
+            self._redraw()
+            self._fac_label()
+
+        def _fac_label(self):
+            m = self.model
+            meth = self.method()
+            joint = m.get("joint", I.JOINT_FIXED)
+            if meth == I.METHOD_METRIC:
+                rng = I.metric_pd_range(m.get("mjoint"), m.get("mcond"),
+                                        m.get("mflank"))
+                self.lbl_fac.setText(
+                    "phi (Ks) %.2g, p_D %s - %s, %s working conditions, %s "
+                    "tooth sides. The minimum shaft diameter keeps Ka %.3g "
+                    "and %s %.4g from Loading Conditions."
+                    % (float(m.get("Ks", I.KS_COMMON)),
+                       "%g MPa" % m["pD_metric"] if m.get("pD_metric")
+                       else "none",
+                       m.get("mjoint"), str(m.get("mcond")).lower(),
+                       str(m.get("mflank")).lower(),
+                       float(m.get("Ka", 1.0)),
+                       "Kf" if joint == I.JOINT_FIXED else "Kw",
+                       float(m.get("Kf" if joint == I.JOINT_FIXED
+                                   else "Kw", 1.0))))
+                return
+            life = ("Kf %.4g" % float(m.get("Kf", 1.0))
+                    if joint == I.JOINT_FIXED else
+                    "Kw %.4g" % float(m.get("Kw", 1.0)))
+            if meth == I.METHOD_ANSI:
+                life = "Kf %.4g, Kw %.4g" % (float(m.get("Kf", 1.0)),
+                                             float(m.get("Kw", 1.0)))
+            txt = ("Ka %.3g, %s, Km %.3g, Sv %.3g  (%s joint)"
+                   % (float(m.get("Ka", 1.0)), life,
+                      float(m.get("Km", I.KM_DEFAULT)),
+                      float(m.get("Sv", 1.5)), joint.lower()))
+            if meth == I.METHOD_ANSI:
+                txt += ", Ks %.2g" % float(m.get("Ks", I.KS_COMMON))
+                if joint == I.JOINT_CROWNED:
+                    txt += ", crown relief A %.4g mm" % float(
+                        m.get("crown_A", I.CROWN_A_DEFAULT))
+            self.lbl_fac.setText(txt)
+
+        def _sync_loads(self):
+            was = self._loading
+            self._loading = True
+            try:
+                m = self.model
+                self.sp_power.setValue(float(m.get("power", 0.0)))
+                self.sp_speed.setValue(float(m.get("speed", 0.0)))
+                self.sp_torque.setValue(float(m.get("torque", 0.0)))
+                self.sp_len2.setValue(float(m.get("l", 0.0)))
+                if float(m.get("cutter_r", 0.0) or 0.0) > 0:
+                    g = I.geometry(m)
+                    run = (I.runout_length(m, g)
+                           if not isinstance(g, str) else None)
+                    self.sp_run.setValue(run if isinstance(run, float)
+                                         else 0.0)
+            finally:
+                self._loading = was
+            self._grey_loads()
+
+        def _redraw(self):
+            for c in self.canvases:
+                try:
+                    c.update()
+                except Exception:
+                    pass
+
+        def _show_results(self, r):
+            self.res_tree.clear()
+            if not r:
+                self.res_verdict.setText(
+                    "Nothing is calculated: see the Summary of Messages.")
+                return
+            if r.get("fatal") and not r.get("geom"):
+                self.res_verdict.setText(
+                    "The spline cannot be made: see the Summary of "
+                    "Messages.")
+                return
+            design = (self.tabs.currentIndex() == 0)
+            if design:
+                top = QW.QTreeWidgetItem(["Spline", "", ""])
+                self.res_tree.addTopLevelItem(top)
+                for key, lab, sym, unit in I.GEOM_ROWS:
+                    if key in r["geom"]:
+                        top.addChild(QW.QTreeWidgetItem(
+                            ["%s (%s)" % (lab, sym),
+                             "%.5g" % r["geom"][key], unit]))
+            else:
+                meth = r.get("method") or I.METHOD_COMMON
+                rows = r["rows"]
+                top = QW.QTreeWidgetItem(["Results - %s" % meth, "", ""])
+                self.res_tree.addTopLevelItem(top)
+                for key, lab, sym, unit in I.result_rows(meth):
+                    # A row with no value is left out, never written as
+                    # zero: an uncalculated check and a zero are different
+                    # statements.
+                    if key in rows:
+                        top.addChild(QW.QTreeWidgetItem(
+                            ["%s (%s)" % (lab, sym), "%.5g" % rows[key],
+                             unit]))
+                extra = QW.QTreeWidgetItem(["Intermediate values", "", ""])
+                self.res_tree.addTopLevelItem(extra)
+                for key, lab, sym, unit in I.METHOD_EXTRA.get(meth, ()):
+                    if key in rows:
+                        extra.addChild(QW.QTreeWidgetItem(
+                            ["%s (%s)" % (lab, sym), "%.5g" % rows[key],
+                             unit]))
+            try:
+                self.res_tree.expandAll()
+            except Exception:
+                pass
+            if r.get("fatal"):
+                self.res_verdict.setText(
+                    "The spline cannot be made as it stands: see the "
+                    "Summary of Messages.")
+                return
+            self.res_verdict.setText(self._verdict(r))
+
+        def _verdict(self, r):
+            rows = r["rows"]
+            meth = r.get("method") or I.METHOD_COMMON
+            if meth == I.METHOD_COMMON:
+                want = float(self.model.get("Sv", 1.5))
+                got = [rows[k] for k in ("s_shaft", "s_hub") if k in rows]
+                if not got:
+                    return ("Nothing is checked: see the Summary of "
+                            "Messages.")
+                if r.get("ok"):
+                    return ("The spline passes: lowest safety %.4g against "
+                            "%.4g asked for." % (min(got), want))
+                if min(got) >= want:
+                    return ("The flank pressure passes (lowest safety %.4g "
+                            "against %.4g) but the spline does not: the "
+                            "Summary says what failed." % (min(got), want))
+                return ("The spline does not pass: lowest safety %.4g "
+                        "against %.4g asked for. The Summary says which "
+                        "check failed and what to move."
+                        % (min(got), want))
+            keys = (("k_root", "k_pitch", "k_comp", "k_burst")
+                    if meth == I.METHOD_ANSI else ("k_bend", "k_press"))
+            got = [rows[k] for k in keys if k in rows]
+            if not got:
+                return "Nothing is checked: see the Summary of Messages."
+            if r.get("ok"):
+                return ("The spline passes: the lowest ratio of allowable "
+                        "to stress is %.4g (1 or more passes)." % min(got))
+            if min(got) >= 1.0:
+                return ("Every stress worked out is inside its allowable "
+                        "(lowest ratio %.4g), but the spline does not pass: "
+                        "the Summary says what failed." % min(got))
+            return ("The spline does not pass: the lowest ratio of "
+                    "allowable to stress is %.4g (1 or more passes). The "
+                    "Summary says which check failed." % min(got))
+
+        def _show_messages(self):
+            self.msg_box.setPlainText("\n".join(
+                "- " + x for x in self.msgs if x))
+
+        # ---- OK / Cancel ---------------------------------------------
+        def _ok(self):
+            doc = FreeCAD.ActiveDocument
+            self.calculate()
+            r = self.res
+            if r is None or r.get("fatal"):
+                self.say("Nothing was built: the spline cannot be made. "
+                         "The reason is below.")
+                return
+            made, notes = _inv_build(doc, self.model, r)
+            if not r.get("ok"):
+                # A spline that is made but fails or skips its strength
+                # check is still a spline, and the generator lets you
+                # insert one. Refusing would block a legitimate insert;
+                # building it silently would be worse. Say it.
+                notes.insert(0, "This spline was built although it does "
+                                "NOT pass the strength check. The reasons "
+                                "are below it.")
+            self.made = made
+            if doc is not None:
+                try:
+                    meth = r.get("method") or I.METHOD_COMMON
+                    rows = []
+                    for key, lab, sym, unit in I.GEOM_ROWS:
+                        if key in r["geom"]:
+                            rows.append((lab, r["geom"][key], unit))
+                    for key, lab, sym, unit in (
+                            tuple(I.result_rows(meth))
+                            + tuple(I.METHOD_EXTRA.get(meth, ()))):
+                        if key in r["rows"]:
+                            rows.append((lab, r["rows"][key], unit))
+                    g = I.geometry(self.model)
+                    _sheet_out(doc, "InvoluteSplineConnection",
+                               "INVOLUTE SPLINE %s, l = %g mm, T = %.4g "
+                               "N.m, %s"
+                               % (g["designation"] if not isinstance(g, str)
+                                  else self.model.get("itype", ""),
+                                  float(self.model.get("l", 0)),
+                                  float(self.model.get("torque", 0)), meth),
+                               ["Quantity", "Value", "Unit"], rows)
+                except Exception as e:
+                    notes.append("The results sheet could not be written: "
+                                 "%s" % e)
+                try:
+                    doc.recompute()
+                except Exception:
+                    pass
+            if notes:
+                self.msgs.extend(notes)
+                self._show_messages()
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+        def _cancel(self):
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+    class _ITask(object):
+        """Docked Task-panel host, beside the 3D view where it belongs."""
+
+        def __init__(self):
+            self.ui = _IUi(self._done)
+            self.form = self.ui.root
+
+        def _done(self):
+            _close_task_dialog()
+
+        def getStandardButtons(self):
+            return 0                  # the panel carries its own buttons
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def accept(self):
+            _close_task_dialog(); return True
+
+        def reject(self):
+            _close_task_dialog(); return True
+
+    class _IDialog(QW.QDialog):
+        """Floating fallback for when the Task panel is unavailable."""
+
+        def __init__(self):
+            super(_IDialog, self).__init__(_mw())
+            self.setWindowTitle("Involute Splines Component Generator")
+            self.ui = _IUi(self.close)
+            v = QW.QVBoxLayout(self)
+            v.addWidget(self.ui.root)
+            try:
+                self.resize(1200, 920)
+            except Exception:
+                pass
+
+    return _IUi, _ITask, _IDialog
+
+
+class InvoluteSpline:
+    """The Involute Splines Component Generator: an involute spline of
+    ISO 4156, ANSI B92.2M, DIN 5480, CSN 01 4952, GOST 6033 or ANSI B92.1,
+    its Tolerances dialog per standard, the shaft and hub groove tools
+    built from the involute itself, and the three strength methods -
+    ANSI, Common and Metric (CSN 01 4950) - with Check and Length
+    Design."""
+
+    def GetResources(self):
+        return {"Pixmap": _icon("involute"),
+                "MenuText": "Involute Splines",
+                "ToolTip": "Involute Splines Component Generator - ISO "
+                           "4156, ANSI B92.2M, DIN 5480, CSN 01 4952, GOST "
+                           "6033 and ANSI B92.1 splines of 30, 37.5 and 45 "
+                           "degrees, their tolerance and fit classes, the "
+                           "ANSI, Common and Metric strength methods with "
+                           "Check and Length Design, and the shaft and hub "
+                           "groove tools built in the document.",
+                "Accel": "M, I"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        if invmod is None:
+            err("The involute spline module could not be loaded, so the "
+                "generator cannot open."); return
+        try:
+            _IUi, _ITask, _IDialog = _inv_classes()
+        except Exception as e:
+            err("The involute spline panel could not be built:\n\n%s" % e)
+            return
+        if _cfd_dock(lambda: _ITask()):
+            return
+        _IDialog().show()
+
+
 def _vbelt_classes():
     """The V-Belts Component Generator panel, built the way Inventor
     builds it: a Design tab carrying the belt, the mid plane and the list
@@ -37265,12 +39912,13 @@ class GrpSpring(_CmdGroup):
 
 class GrpPower(_CmdGroup):
     TEXT = "Power transmission"; ICON = "bearing"
-    TIP = "Bearing life, parallel keys, splined connections, V-belt drives " \
-          "and O-ring glands"
+    TIP = "Shafts, gears, bearings, cams, V-belts, parallel keys, parallel " \
+          "and involute splines and O-ring glands"
     CMDS = ("DynFrame_ShaftDesign", "DynFrame_SpurGearPair",
             "DynFrame_BearingLife", "DynFrame_DiscCam",
             "DynFrame_VBeltDrive", "DynFrame_KeyDIN6885",
-            "DynFrame_SplineCheck", "DynFrame_ORingGroove")
+            "DynFrame_SplineCheck", "DynFrame_InvoluteSpline",
+            "DynFrame_ORingGroove")
 
 
 class GrpCfd(_CmdGroup):
@@ -37319,6 +39967,7 @@ _add("DynFrame_ToleranceAnalysis", ToleranceAnalysis)
 _add("DynFrame_BearingLife", BearingLife)
 _add("DynFrame_KeyDIN6885", KeyDIN6885)
 _add("DynFrame_SplineCheck", SplineCheck)
+_add("DynFrame_InvoluteSpline", InvoluteSpline)
 _add("DynFrame_VBeltDrive", VBeltDrive)
 _add("DynFrame_ORingGroove", ORingGroove)
 _add("DynFrame_ShaftDesign", ShaftDesign)

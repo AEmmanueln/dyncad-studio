@@ -482,6 +482,59 @@ that float around for springs are a minefield of unit conventions.
   - **What the table is not.** The ISO 14 rows were not read off a licensed
     copy of the standard. They are checked against each other instead, and
     the panel says so where you can see it. See VALIDATION.md.
+- **Involute Splines** — the Involute Splines Component Generator, as
+  Inventor builds it: a Design tab and a Calculation tab, the Splines Type
+  dialog, a Tolerances dialog that changes with the standard, a Loading
+  Conditions dialog that changes with the method, a Results pane and a
+  Summary of Messages.
+  - **Six standards, nineteen types.** ISO 4156 and ANSI B92.2M (30° flat
+    and fillet root, 37.5° and 45°), DIN 5480, CSN 01 4952 and GOST 6033
+    (30° flat and fillet root), and ANSI B92.1 in inches (side fit and
+    major-diameter fit). The size controls follow the type: a module list
+    for the module standards, a nominal diameter and a profile shift for
+    DIN, CSN and GOST, a diametral pitch `P/Ps` for ANSI B92.1.
+  - **The flank is an involute, not a picture of one.** Every flank point
+    is placed by `inv α = tan α − α`, and the outline that cuts the tooth
+    spaces is one closed, simple polygon spanning exactly the root and tip
+    diameters. The Results pane says it is a close polyline approximation
+    of the curve, and how close.
+  - **The Tolerances dialog is the standard's own.** ISO and ANSI B92.2M
+    offer classes 4 to 7 and the fit (`H/h`, `H/f`, `H/e`, `H/d`), and the
+    fit moves the shaft's major diameter by `|es| / tan α` as well as its
+    tooth. ANSI B92.1 has its spline type — straight or crowned, kept in
+    step with the joint — and a major-diameter fit whose class is fixed. DIN
+    gives the measurement over pins; CSN and GOST give the centring.
+  - **Three strength methods, and only where they apply.** The **Common
+    Method** — the parallel-spline formula on the overlap — works on every
+    type. The **ANSI Method** (root shear, pitch-line shear, beam loading,
+    bursting, compressive with crowning) only on the two ANSI standards;
+    the **Metric Method** (CSN 01 4950: tooth bending and flank pressure)
+    only on the 30° metric types. Switch to a type a method cannot read and
+    the panel falls back to one that can, and says so.
+  - **Five of the published formulas are wrong, and are not used as
+    printed.** The Metric Method's `L2` returns a pressure, not a length;
+    the ANSI hollow-shaft root shear has `D_re³` on top and is a force; its
+    bursting wall is twice too thin; its beam formula counts "half the teeth
+    carry" twice; its `K_m` sits upside down, so a worse fit would pass more
+    easily. Each is rebuilt from statics and proved in VALIDATION.md. A
+    sixth slip — the Metric Loading Conditions table's units and columns —
+    is resolved there too.
+  - **The shaft groove's Radius is the cutter, and it costs length.** A
+    hobbed groove cannot stop dead; the cutter runs out over
+    `L_r = √(h_t(2R − h_t))`. That length does not bear, so it comes off
+    the strength calculation, Length Design adds it back, and the shaft
+    tool is built with the run-out arc. A cutter too small to cut the
+    tooth space is refused, with the depth it needs. Without a radius the
+    run-out you type is used as typed.
+  - **Reference 1 suggests, it does not retype.** Pick a shaft face and the
+    panel names the spline of the current type and module that fits it,
+    and lights **Update**.
+  - **Tool solids, not cuts**, as with the parallel splines: the shaft tool
+    is a blank with the spline taken out of it, the hub tool is the hole of
+    the internal spline.
+  - **A failing spline is built, and said to be failing.** One that cannot
+    be *calculated* — a cutter that cannot cut the groove, a size outside
+    the standard — builds nothing and is named in a sentence.
 - **O-Ring Groove** — depth from squeeze, **width from fill**: rubber is
   incompressible, so the gland is a volume problem before it is a sealing
   one. Stretch, extrusion gap against pressure, and the squeeze band for

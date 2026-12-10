@@ -847,6 +847,88 @@ the length and the cost becomes near-linear:
     selected standard came back as a widget and every comparison against
     it was false, which meant the dialog silently took the same branch
     whatever was picked.
+- **Involute spline generator** — the engine behind the Involute Splines
+  Component Generator. Its pages are longer than any other generator's,
+  and six things on them are wrong; each is rebuilt from statics or
+  geometry and the printed form is shown to fail, not just replaced.
+  - **The flank is an involute, by a second construction.** The outline is
+    built from `inv α`; a string unwound from the base circle is built
+    independently, and **144 flank vertices lie on it to 7.2e-15 mm**.
+    Across **946 outlines** — every type, many tooth counts and modules —
+    each spans exactly its root and tip diameters (**2.3e-13 mm**) and is
+    star-shaped about the axis: it never steps back (largest step
+    **4.4e-16 rad**) and winds exactly once (**7.1e-14** off), so the
+    polygon handed to the kernel is simple.
+  - **Measurement over pins is checked against a pin laid in the space.**
+    The closed formula and a pin dropped into the computed involute space
+    agree to **6.0e-07 mm**, which is the flank's sampling; the default
+    pin touches on the pitch circle.
+  - **The hub's minor diameter tends to the textbook as it must.** As the
+    tooth count grows, `D_ii` approaches `m(z − 1)`, `m(z − 0.9)` and
+    `m(z − 0.8)` for 30°, 37.5° and 45° (within **5.4e-04 m at z = 4000**).
+    ANSI 30°: `(D_ee − D_ii)/2 = 1/P` exactly. CSN: the 0.45 m addendum,
+    the 0.83 m and 0.77 m round-bottom dedendums, the 0.9 m overlap and
+    tooth = space on the pitch circle all hold.
+  - **The ISO 286 deviations are checked against ISO's own formulas.**
+    Every step above 3 mm is its formula rounded (within 0.6 µm or 3 %);
+    the two exceptions up to 3 mm are ISO's, and are named; past the
+    table's 500 mm end the deviation is refused, not extrapolated. `H/d`
+    at 44 mm takes `es = −80 µm` and drops the major diameter by
+    `|es| / tan α` = **0.1386 mm**.
+  - **CSN 01 4950's printed `L2` is not a length.** It carries the spline
+    length `L` where the allowable pressure belongs, so it returns MPa and
+    moves with the length it is meant to give. Rebuilt — per-tooth force on
+    `h_n` by `L` — the pressure at the corrected `L2` (**15.7418 mm**) is
+    exactly `p_D`, and the bending stress at `L1` is exactly `σ_D`.
+  - **Five ANSI stresses rebuilt, four printed forms disproved.** Root
+    shear is a tube in torsion with `J` summed ring by ring
+    (**12.3989 MPa**) and falls back to `16T/(πD_re³)` as the bore closes;
+    the printed hollow form, `D_re³` on top, is off by `D_re²` — **×900 at
+    30 mm, ×3600 at 60 mm**, a force, not a stress. Bursting is a half-ring
+    free body with the radial wall `(D_oi − D_ri)/2`; the printed wall
+    halves it. Beam loading is the Lewis equation on one carrying tooth;
+    the printed `4T/(D²L Y K_s)` is twice it, counting "half the teeth
+    carry" once in the 4 and again in `K_s` — which the page's own shear
+    formula does not. `K_m` printed on top makes a worse fit (0.6 against
+    0.8) pass **25 % more easily**; in the denominator, as the Common
+    method on the same pages has it, it raises every stress. The
+    centrifugal stress is Lamé's rotating annulus at its bore,
+    `(1 − ν)/(3 + ν)` = **0.21212** against the page's 0.212, and the page's
+    1.656 is steel at 7825 kg/m³ to **0.5 %**. The compressive constant
+    2290 is `√(E*/π)` for steel (**2290.6**); `r₂ = F²/8A` is the circular
+    arc through the crown (exact to 4000.0250 mm).
+  - **The metric allowable-pressure tables agree once read correctly.**
+    The kgf dialog's table, read in printed column order, matches the MPa
+    page ×9.81 on **29 of 30 bounds**. The odd one is medium conditions
+    sliding under load, where the MPa row rises consistently and the kgf
+    row does not, so the MPa page is the one used. Read as labelled, the
+    kgf table would forbid hardened flanks from sliding under load.
+  - **The Common method is the parallel-spline formula on the overlap**,
+    rebuilt as `2T/d_s` over N flanks of `h_st` by `l_f`
+    (**28.2049 MPa**), and the default spline opens passing.
+  - **Length Design gives the shortest whole millimetre, per method.**
+    Common 14 mm, Metric 12 mm, ANSI 9 mm on the defaults — and one
+    millimetre less fails each time. Where the ANSI root shear is over its
+    allowable no length can help, and the panel says that rather than
+    printing one.
+  - **The cutter's run-out is the circle, walked.** `L_r = √(h_t(2R − h_t))`
+    agrees with a cutter circle stepped along the axis to **2.8e-13 mm**
+    over seven radii; a cutter exactly as deep as the space runs out in a
+    quarter turn; a very large one tends to the parabola `√(2Rh_t)`. With a
+    20 mm cutter the bearing length is `l − 9.6825 mm`, and Length Design
+    counts the run-out in: **23 mm passes, 22 does not**.
+  - **The panel is checked separately** (`tests/test_involute_panel.py`,
+    15 sections): every type under exactly one standard and every one
+    building, the size controls following the type, the Tolerances dialog
+    of each family, the method radios and the fields each method reads,
+    the material database locking and freeing, both Loading Conditions
+    dialogs, Length Design per method, the run-out, the Results pane, the
+    solids, and Reference 1. Four defects were caught while it was
+    written: clearing the cutter radius adopted the derived run-out as if
+    it had been typed; the method radios acted on the radio switched off
+    as well as the one switched on; a spline whose stresses all passed but
+    which failed another check was reported as if its stresses had
+    failed; and a refused run-out hid the geometry that showed why.
 - **Key connection generator** — the engine behind the component
   generator. The strength side is transcription from a published page, so
   the question is whether it was transcribed correctly; the geometry side
@@ -1352,6 +1434,38 @@ Said here rather than left to be discovered:
   ANSI B92.1, ANSI B92.2M, ISO 4156, CSN and GOST involute splines, the
   crowned joint type, the tooth-side contact factor K_s and the five
   tolerance dialogs belong to it.
+
+### What the involute spline generator does *not* do
+
+- **The standards were not read off licensed copies.** What is built is
+  what Inventor's help pages give, and the relations those pages state are
+  checked against each other and against geometry. A dimension the pages
+  do not state is not invented: check a drawing against the standard
+  before cutting metal.
+- **The tolerance class does not change the solids.** The help says every
+  class shares the same maximum-material limits; the class goes into the
+  designation and the dialog says so. The fit does move the solids — the
+  shaft's tooth and major diameter shift by the fundamental deviation.
+- **The involute is a close polyline.** Exact at every vertex, straight
+  between them; the Results pane names the approximation.
+- **The cutter's run-out is modelled along the root only.** Its arc up
+  the flanks is not, and the build note says so.
+- **There is no hub groove Radius.** The help page shows one, but an
+  internal spline is broached or shaped through, not hobbed, so it has no
+  run-out to model; the Hub Groove group explains this instead of
+  offering a control that would do nothing.
+- **DIN 5480's finishing of flanks is not modelled.** The pages give no
+  values to model it with.
+- **The Metric method's allowable bending stress is typed, not looked
+  up.** The CSN tables behind it are not on the pages. Left at zero,
+  bending is not checked and the Summary says so.
+- **The kgf allowable-pressure table is not used.** Its units and columns
+  are mislabelled; the MPa page is used instead. The one bound on which the
+  two disagree is named above.
+- **Splines are tool solids, not cuts**, for the same reason as the
+  parallel splines: there is no shaft or hub in the document to cut.
+- **Select Existing records intent; it does not measure.** It does not read
+  the groove already on a shaft.
 
 ### What the key generator does *not* do
 

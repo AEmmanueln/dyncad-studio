@@ -136,7 +136,8 @@ class DynFrameWorkbench(FreeCADGui.Workbench):
                    "DynFrame_ShaftDesign", "DynFrame_SpurGearPair",
                    "DynFrame_BearingLife", "DynFrame_DiscCam",
                    "DynFrame_VBeltDrive", "DynFrame_KeyDIN6885",
-                   "DynFrame_SplineCheck", "DynFrame_ORingGroove",
+                   "DynFrame_SplineCheck", "DynFrame_InvoluteSpline",
+                   "DynFrame_ORingGroove",
                    "DynFrame_BoltPreload", "DynFrame_ClevisPin",
                    "DynFrame_ToleranceAnalysis"]
         self.appendMenu(["DynFrame", "Machine design"], machine)

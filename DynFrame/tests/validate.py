@@ -10042,4 +10042,673 @@ if _spl_fail:
     raise SystemExit("spline checks failed: %r" % (_spl_fail,))
 
 
+# --------------------------------------------------------------------------
+# INVOLUTE SPLINE CONNECTIONS
+#
+# The generator follows Autodesk's Involute Splines Component Generator:
+# its relations pages for ISO, ANSI, ANSI metric, CSN and GOST, its metric
+# formulas (with CSN 01 4950) and English formulas (the ANSI method), its
+# allowable-stress pages, and its two Loading Conditions dialogs.
+#
+# Every result is built a second way and the two are compared. Six things
+# on those pages are wrong; each is shown wrong here by a construction
+# that does not use the page, before the corrected form is trusted.
+# --------------------------------------------------------------------------
+
+import dynframe_involute as INV
+
+print("\n--- INVOLUTE SPLINE CONNECTIONS ---")
+
+_inv_fail = []
+
+
+def _invck(label, cond, extra=""):
+    print("  %-62s %s%s" % (label, "ok" if cond else "FAIL",
+                            ("   " + extra) if extra else ""))
+    if not cond:
+        _inv_fail.append(label)
+
+
+def _inv_model(**kw):
+    m = INV.defaults()
+    m.update(kw)
+    if "torque" in kw and "load" not in kw:
+        m["load"] = INV.LOAD_TS_P
+    if any(k in kw for k in ("mat_shaft", "mat_hub", "ansi_shaft",
+                             "ansi_hub", "joint")):
+        INV.seed_materials(m)
+    INV.resolve_load(m)
+    return m
+
+
+# ------------------------------------------------------------ the involute
+print("\n  The tooth flank is an involute - a second construction")
+
+# The outline is built from the polar involute function,
+# psi(r) = S/D + inv a - inv a_r. The rolling-string construction is a
+# different thing altogether: unwind a taut string off the base circle and
+# its end traces x = r_b (cos(b - t) - t sin(b - t)),
+# y = r_b (sin(b - t) + t cos(b - t)) for the flank that leans back on the
+# tooth. Every flank vertex of the outline must lie on that curve.
+_worst = 0.0
+_n = 0
+for _name, _mod, _z in (("ISO 4156 - 30 deg flat root", 2.0, 22),
+                        ("ISO 4156 - 45 deg fillet root", 1.25, 37),
+                        ("ANSI B92.2M - 37.5 deg fillet root", 3.0, 13),
+                        ("ANSI B92.1 - 30 deg fillet root side fit",
+                         "12/24", 24),
+                        ("DIN 5480 - 30 deg flat root", 2.0, 18),
+                        ("GOST 6033 - 30 deg fillet root", 1.5, 41)):
+    _m = _inv_model(itype=_name, z=_z)
+    if isinstance(_mod, str):
+        _m["pitch"] = _mod
+    else:
+        _m["m"] = _mod
+        _m["D_nom"] = _mod * _z + 1.1 * _mod + 2 * 0.3 * _mod
+    _g = INV.geometry(_m)
+    _rb = 0.5 * _g["Db"]
+    _beta = _g["S"] / _g["D"] + INV.inv(_g["alpha"])
+    for _x, _y in INV.outline(_g, "shaft", k=24):
+        _r = math.hypot(_x, _y)
+        _th = math.atan2(_y, _x)
+        # the first tooth, left flank only (positive angle, above base)
+        if not (0.0 < _th < math.pi / _g["z"]) or _r <= _rb * (1 + 1e-9):
+            continue
+        if _r >= 0.5 * _g["D_ee"] - 1e-9 or _r <= 0.5 * _g["D_ie"] + 1e-9:
+            continue          # the tip and root arcs, not the flank
+        _t = math.tan(math.acos(_rb / _r))
+        _xs = _rb * (math.cos(_beta - _t) - _t * math.sin(_beta - _t))
+        _ys = _rb * (math.sin(_beta - _t) + _t * math.cos(_beta - _t))
+        _worst = max(_worst, math.hypot(_x - _xs, _y - _ys))
+        _n += 1
+_invck("%d flank vertices lie on the rolling-string involute" % _n,
+       _n > 60 and _worst < 1e-9, "worst %.1e mm" % _worst)
+
+# The outline must also reach exactly the diameters the standard gives,
+# on every type and every offered size.
+_worst = 0.0
+_cnt = 0
+_back = 0.0
+_wind = 0.0
+for _t in INV.TYPES:
+    for _mod in INV.modules_for(_t["name"])[::3]:
+        for _z in (6, 11, 24, 57, 100):
+            _m = _inv_model(itype=_t["name"], z=_z)
+            if _t["family"] == INV.FAMILY_PITCH:
+                _m["pitch"] = _mod
+            else:
+                _m["m"] = _mod
+                _m["D_nom"] = _mod * (_z + 1.7)
+            _g = INV.geometry(_m)
+            if isinstance(_g, str):
+                continue
+            for _part, _lo, _hi in (("shaft", "D_ie", "D_ee"),
+                                    ("hub", "D_ii", "D_ei")):
+                _pts = INV.outline(_g, _part)
+                _rr = [math.hypot(*_q) for _q in _pts]
+                _top = _g.get("hub_cut", _g[_hi]) if _part == "hub" \
+                    else _g[_hi]
+                _worst = max(_worst, abs(2 * min(_rr) - _g[_lo]),
+                             abs(2 * max(_rr) - _top))
+                # The solids are ONE prism per outline, so the outline has
+                # to be a simple polygon. Walked round the centre, its
+                # polar angle must never step back, and it must go round
+                # exactly once: a polygon that does both is star-shaped
+                # about the axis, and a star-shaped polygon cannot cross
+                # itself.
+                _tot = 0.0
+                for _i in range(len(_pts)):
+                    _a0 = math.atan2(_pts[_i][1], _pts[_i][0])
+                    _a1 = math.atan2(_pts[(_i + 1) % len(_pts)][1],
+                                     _pts[(_i + 1) % len(_pts)][0])
+                    _d = (_a1 - _a0 + math.pi) % (2.0 * math.pi) - math.pi
+                    _back = min(_back, _d)
+                    _tot += _d
+                _wind = max(_wind, abs(_tot - 2.0 * math.pi))
+                _cnt += 1
+_invck("%d outlines span exactly their root and tip diameters" % _cnt,
+       _cnt > 300 and _worst < 1e-9, "worst %.1e mm" % _worst)
+_invck("and every one is star-shaped about the axis: it never steps "
+       "back and winds once",
+       _back > -1e-12 and _wind < 1e-9,
+       "largest step back %.1e rad, winding off by %.1e" % (-_back, _wind))
+
+
+# ---------------------------------------------------- measurement over pins
+print("\n  Measurement over pins - formula against a pin laid in the space")
+
+# The over-pins formula (inv phi = S/D + inv a + d_p/D_b - pi/z) is a
+# closed form. The second construction lays a circle of the pin's
+# diameter into the space of the actual involute flanks: slide its
+# centre out along the space bisector until it is d_p/2 from the flank
+# (the distance to a densely sampled involute), and read M off its centre.
+def _pin_by_search(g, dp):
+    rb = 0.5 * g["Db"]
+    beta = g["S"] / g["D"] + INV.inv(g["alpha"])
+    # left flank of tooth 0, sampled finely from the base circle out
+    ts = [math.tan(math.acos(rb / (rb + (0.5 * g["D_ee"] - rb) * i / 4000.0)))
+          if i else 0.0 for i in range(4001)]
+    flank = [(rb * (math.cos(beta - t) - t * math.sin(beta - t)),
+              rb * (math.sin(beta - t) + t * math.cos(beta - t)))
+             for t in ts]
+    # below the base circle the tooth side is radial, at the base angle -
+    # without it the space would seem to open up again towards the
+    # centre and the search would have nothing to close on
+    flank += [(rb * f * math.cos(beta), rb * f * math.sin(beta))
+              for f in [0.2 + 0.8 * i / 400.0 for i in range(400)]]
+    bis = math.pi / g["z"]
+
+    def gap(rc):
+        cx, cy = rc * math.cos(bis), rc * math.sin(bis)
+        return min(math.hypot(cx - fx, cy - fy) for fx, fy in flank) \
+            - 0.5 * dp
+
+    lo, hi = rb * 0.25, 0.5 * g["D_ee"] + dp
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if gap(mid) < 0:
+            lo = mid
+        else:
+            hi = mid
+    rc = 0.5 * (lo + hi)
+    if g["z"] % 2 == 0:
+        return 2 * rc + dp
+    return 2 * rc * math.cos(math.pi / (2 * g["z"])) + dp
+
+
+_worst = 0.0
+for _z, _x in ((18, 0.45), (25, -0.05), (31, 0.2), (40, 0.0)):
+    _m = _inv_model(itype="DIN 5480 - 30 deg flat root", z=_z, m=2.0,
+                    dev_shaft="h")
+    _m["D_nom"] = 2.0 * _z + 1.1 * 2.0 + 2 * _x * 2.0
+    _g = INV.geometry(_m)
+    for _dp in (INV.ideal_pin(_g), 3.5, 4.0):
+        _got = INV.over_pins(_g, _dp)
+        if _got is None:
+            continue
+        _worst = max(_worst, abs(_got[0] - _pin_by_search(_g, _dp)))
+_invck("over-pins formula = pin laid into the involute space",
+       _worst < 2e-4, "worst %.1e mm (sampling of the flank)" % _worst)
+
+_m = _inv_model(itype="DIN 5480 - 30 deg flat root", z=24, m=2.0,
+                dev_shaft="h", D_nom=2.0 * 24 + 2.2)
+_g = INV.geometry(_m)
+_dp = INV.ideal_pin(_g)
+_M, _phi = INV.over_pins(_g, _dp)
+_tan_c = math.tan(_phi) - _dp / _g["Db"]
+_invck("the default pin touches the flank on the pitch circle",
+       abs(math.atan(_tan_c) - _g["alpha"]) < 1e-12,
+       "d_p %.4f mm on m 2, z 24, x 0" % _dp)
+
+
+# ------------------------------------------------------- form diameter
+print("\n  Form diameter and the hub's minor diameter")
+
+# D_ii = D_Fe + 2 c_F with D_Fe from the printed formula. Neither h_s nor
+# c_F is printed on the page; only h_s - c_F reaches D_ii. For a large
+# tooth count the form point is h_s below the pitch circle and D_ii must
+# come to the pitch diameter less two addenda - m(z-1), m(z-0.9),
+# m(z-0.8) for 30, 37.5 and 45 degrees, the mirror of the printed majors
+# m(z+1), m(z+0.9), m(z+0.8).
+for _adeg, _add in ((30.0, 0.5), (37.5, 0.45), (45.0, 0.4)):
+    _a = math.radians(_adeg)
+    _mod = 1.0
+    _z = 4000
+    _D = _mod * _z
+    _dfe = INV.form_diameter(_D, _D * math.cos(_a), _a, _add + 0.1, 0.0)
+    _dii = _dfe + 0.2
+    _invck("%4g deg: D_ii -> m(z - %g) for many teeth" % (_adeg, 2 * _add),
+           abs(_dii - _mod * (_z - 2 * _add)) < 2e-3,
+           "off by %.1e m at z = %d" % (_dii - _mod * (_z - 2 * _add), _z))
+
+_g = INV.geometry(_inv_model(z=22, m=2.0))
+_invck("the default ISO spline engages 0.95 m radially",
+       abs(_g["h_eng"] / 2.0 - 0.948) < 0.002,
+       "h %.4f mm on m 2" % _g["h_eng"])
+
+# ANSI B92.1: the relations page's diameters give a 30-degree engagement
+# of exactly 1/P - the very h the ANSI formulas approximate for a filleted
+# spline.
+_g = INV.geometry(_inv_model(itype="ANSI B92.1 - 30 deg fillet root side "
+                             "fit", pitch="8/16", z=30))
+_invck("ANSI 30 deg: (major ext - minor int)/2 = 1/P exactly",
+       abs(_g["h_eng"] - 25.4 / 8.0) < 1e-12, "%.6f mm" % _g["h_eng"])
+
+# CSN 01 4952: the relations page's diameters, checked against the
+# page's own heights. Two published statements about one profile.
+_m = _inv_model(itype="CSN 01 4952 - 30 deg fillet root", m=2.5, z=26,
+                dev_shaft="h")
+_m["D_nom"] = 2.5 * 26 + 1.1 * 2.5 + 2 * 0.25 * 2.5
+_g = INV.geometry(_m)
+_mod = 2.5
+_d = _mod * 26
+_xm = _g["x"] * _mod
+_invck("CSN: shaft addendum over the shifted pitch circle is 0.45 m",
+       abs((_g["D_ee"] - (_d + 2 * _xm)) / 2 - 0.45 * _mod) < 1e-12)
+_invck("CSN: round-bottom shaft dedendum is the page's 0.83 m",
+       abs(((_d + 2 * _xm) - _g["D_ie"]) / 2 - 0.83 * _mod) < 1e-12)
+_invck("CSN: round-bottom hub dedendum is the page's 0.77 m",
+       abs((_g["D_ei"] - (_d + 2 * _xm)) / 2 - 0.77 * _mod) < 1e-12)
+_invck("CSN: the 0.9 m overlap is h_n + 0.05",
+       abs(_g["h_eng"] - (INV.csn_heights(_g)[1] + 0.05)) < 1e-12)
+_invck("CSN: tooth = space at the pitch circle, pi m/2 + 2 x m tan a",
+       abs(_g["S"] - _g["E"]) < 1e-12 and abs(
+           _g["S"] - (math.pi * _mod / 2 + 2 * _xm * math.tan(_g["alpha"])))
+       < 1e-12)
+
+
+# --------------------------------------------------------- ISO 286
+print("\n  ISO 286 fundamental deviations - the table against its formulas")
+
+# |es| = a D^b with D the geometric mean of the size step. ISO rounds the
+# results; the table must sit within the rounding of the formula. The
+# first step (up to 3 mm) carries two of ISO's own special values, f -6
+# and g -2, which the formula does not give; they are said, not hidden.
+_worst = 0.0
+_lo = 1.0
+for _i, _ub in enumerate(INV.ISO286_STEPS):
+    _gm = math.sqrt(_lo * _ub)
+    for _L, (_a, _b) in INV.ISO286_FORMULA.items():
+        _f = _a * _gm ** _b
+        _v = -INV.ISO286_SHAFT[_L][_i]
+        if _i == 0 and _L in ("f", "g"):
+            continue
+        # rounded to the whole micrometre below 45 um, coarser above
+        _err = abs(_v - _f)
+        _worst = max(_worst, min(_err / 0.6, (_err / _f) / 0.03))
+    _lo = _ub
+_invck("every step above 3 mm is its formula, rounded",
+       _worst <= 1.0, "within 0.6 um or 3 %% (worst %.2f of the band)"
+       % _worst)
+print("    up to 3 mm, f is -6 and g is -2 by ISO's own exception "
+      "(the formula gives 6.9 and 3.0)")
+_invck("h is the zero line at every size, inside the table and past it",
+       INV.iso286_es("h", 25.0) == 0.0 and INV.iso286_es("h", 900.0) == 0.0)
+_invck("the deviation past the 500 mm table end is refused, not guessed",
+       INV.iso286_es("f", 501.0) is None)
+
+# The deviation shrinks the major diameter by es / tan a, which is the
+# radial shift a thinner tooth implies: thinning by |es| at the pitch
+# circle moves each flank |es|/2 along it, a radial distance
+# |es|/(2 tan a) on each side.
+_m0 = _inv_model(z=22, m=2.0, fit="H/h")
+_m1 = _inv_model(z=22, m=2.0, fit="H/d")
+_g0, _g1 = INV.geometry(_m0), INV.geometry(_m1)
+_es = _g1["es"]
+_invck("H/d at 44 mm takes es = -80 um", abs(_es + 0.080) < 1e-12)
+_invck("and the major diameter drops by |es| / tan a",
+       abs((_g0["D_ee"] - _g1["D_ee"]) - 0.080 / math.tan(_g0["alpha"]))
+       < 1e-12, "%.4f mm" % (_g0["D_ee"] - _g1["D_ee"]))
+_invck("the hub keeps its H/h minor diameter (note 2 of the page)",
+       abs(_g0["D_ii"] - _g1["D_ii"]) < 1e-12)
+
+
+# ------------------------------------------------------ CSN 01 4950
+print("\n  Metric method (CSN 01 4950) - statics, and the printed L2")
+
+_m = _inv_model(itype="ISO 4156 - 30 deg flat root", m=2.0, z=22,
+                method=INV.METHOD_METRIC, torque=400.0, sigmaD=180.0,
+                pD_metric=60.0)
+_g = INV.geometry(_m)
+_r = INV.metric_method(_m, _g, 30.0)
+_invck("12 000 / 2.17^2 is the printed 2548.3659",
+       abs(12000.0 / 2.17 ** 2 - 2548.3659) < 1e-4,
+       "%.6f" % (12000.0 / 2.17 ** 2))
+# statics: the torque at the pitch radius, shared by phi N teeth; each a
+# cantilever of height h on a root section s_sf by L, bearing on h_n by L
+_F = 400.0e3 / (0.5 * _g["m"] * _g["z"]) / (_m["Ks"] * _g["z"])
+_h, _hn = INV.csn_heights(_g)
+_sig = 6.0 * _F * _h / (30.0 * (2.17 * _g["m"]) ** 2)
+_p = _F / (_hn * 30.0)
+_invck("bending stress = per-tooth cantilever, rebuilt from statics",
+       abs(_sig - _r["sigma"]) / _sig < 1e-14,
+       "%.4f MPa" % _r["sigma"])
+_invck("flank pressure = per-tooth force on h_n by L",
+       abs(_p - _r["p"]) / _p < 1e-14, "%.4f MPa" % _r["p"])
+
+_L2 = _r["L2"]
+_rp = INV.metric_method(_m, _g, _L2)
+_invck("at the corrected L2 the pressure is exactly p_D",
+       abs(_rp["p"] - 60.0) < 1e-9, "L2 %.4f mm" % _L2)
+_L1 = _r["L1"]
+_rs = INV.metric_method(_m, _g, _L1)
+_invck("at L1 the bending stress is exactly sigma_D",
+       abs(_rs["sigma"] - 180.0) < 1e-9, "L1 %.4f mm" % _L1)
+
+
+def _printed_L2(T, phi, mod, hn, L, z):
+    return 2.0 * 1000.0 * T / (phi * mod * hn * L * z * z)
+
+
+_same = all(abs(_printed_L2(400.0, 0.5, 2.0, _hn, _LL, 22)
+                - INV.metric_method(_m, _g, _LL)["p"]) < 1e-12
+            for _LL in (10.0, 30.0, 77.0))
+_invck("the PRINTED L2 is the pressure formula at length L",
+       _same, "it returns MPa and moves with L")
+_invck("so it is wrong: it changes with the length it should give",
+       abs(_printed_L2(400.0, 0.5, 2.0, _hn, 10.0, 22)
+           - _printed_L2(400.0, 0.5, 2.0, _hn, 30.0, 22)) > 1.0)
+
+
+# ------------------------------------------------------- ANSI method
+print("\n  ANSI method - each stress rebuilt, five printed forms disproved")
+
+_m = _inv_model(itype="ANSI B92.1 - 30 deg flat root side fit",
+                pitch="8/16", z=24, method=INV.METHOD_ANSI, torque=900.0,
+                Ka=1.0, Kf=1.0, Kw=1.0, Km=1.0, Ks=0.5, Doi=120.0,
+                speed=1500.0, joint=INV.JOINT_FIXED)
+_g = INV.geometry(_m)
+_L = 40.0
+_r = INV.ansi_method(_m, _g, _L)
+_T = 900.0e3
+_D, _N, _t, _Dre = _g["D"], _g["z"], _g["S"], _g["D_ie"]
+
+# root shear: torsion of the root circle
+_invck("solid root shear = 16 T / (pi D_re^3)",
+       abs(_r["ss_root"] - 16 * _T / (math.pi * _Dre ** 3)) < 1e-12)
+
+
+def _tube_tau(T, Do, Di, n=20000):
+    # J by summing thin rings, then tau = T r_o / J
+    J = 0.0
+    dr = (Do - Di) / 2.0 / n
+    for i in range(n):
+        r = Di / 2.0 + (i + 0.5) * dr
+        J += 2 * math.pi * r ** 3 * dr
+    return T * (Do / 2.0) / J
+
+
+_mh = dict(_m)
+_mh["dh"] = 20.0
+_rh = INV.ansi_method(_mh, _g, _L)
+_tube = _tube_tau(_T, _Dre, 20.0)
+_invck("hollow root shear = a tube in torsion (J summed ring by ring)",
+       abs(_rh["ss_root"] - _tube) / _tube < 1e-7,
+       "%.4f MPa" % _rh["ss_root"])
+_mh["dh"] = 1e-6
+_invck("and it falls back to the solid formula as the bore closes",
+       abs(INV.ansi_method(_mh, _g, _L)["ss_root"] - _r["ss_root"])
+       / _r["ss_root"] < 1e-12)
+
+
+def _printed_hollow(T, Dre, Dh):
+    return 16 * T * Dre ** 3 / (math.pi * (Dre ** 4 - Dh ** 4))
+
+
+_ratio = [_printed_hollow(_T, _d, 0.0) / (16 * _T / (math.pi * _d ** 3))
+          for _d in (30.0, 60.0)]
+_invck("the PRINTED hollow form (D_re^3 on top) is off by D_re^2",
+       abs(_ratio[0] - 900.0) < 1e-6 and abs(_ratio[1] - 3600.0) < 1e-6,
+       "x%.0f at 30 mm, x%.0f at 60 mm: a force, not a stress"
+       % tuple(_ratio))
+
+# pitch-line shear: the tangential force 2T/D on Ks N teeth, each
+# shearing t by L_f
+_tau = (2 * _T / _D) / (0.5 * _N) / (_t * _L)
+_invck("pitch-line shear = 2T/D on Ks N teeth over t L_f",
+       abs(_r["ss_pitch"] - _tau) / _tau < 1e-14, "%.4f MPa" % _tau)
+
+# beam loading: the Lewis equation sigma = W_t P_d / (F Y) with W_t the
+# load on one carrying tooth and P_d = N / D its diametral pitch
+_Wt = (2 * _T / _D) / (0.5 * _N)
+_lewis = _Wt * (_N / _D) / (_L * INV.LEWIS_Y)
+_invck("beam loading = the Lewis equation on one carrying tooth",
+       abs(_r["s3"] - _lewis) / _lewis < 1e-14, "%.4f MPa" % _lewis)
+_printed_s3 = 4 * _T / (_D ** 2 * _L * INV.LEWIS_Y * 0.5)
+_invck("the PRINTED 4T/(D^2 L Y Ks) is twice the Lewis value",
+       abs(_printed_s3 / _lewis - 2.0) < 1e-12,
+       "it counts 'half the teeth carry' in the 4 and again in Ks")
+# and the page's own pitch-line formula loads each tooth with W_t, not
+# 2 W_t: invert both formulas for the tooth load they assume
+_w_shear = _r["ss_pitch"] * _t * _L
+_w_beam = _printed_s3 * _L * INV.LEWIS_Y / (_N / _D)
+_invck("the page's own shear formula assumes half the tooth load its "
+       "beam formula does", abs(_w_beam / _w_shear - 2.0) < 1e-12)
+
+# radial bursting: half-ring free body. The radial components T tan a /
+# (D/2) spread over the bore as a pressure; integrate its vertical
+# projection over a half circle and balance it with the hoop force in
+# two walls of radial thickness t_w.
+_tw = 0.5 * (120.0 - _g["D_ei"])
+_Fr = (2 * _T / _D) * math.tan(_g["alpha"])
+_pr = _Fr / (math.pi * _D * _L)
+_n = 20000
+_proj = sum(_pr * (_D / 2) * _L * math.sin(math.pi * (i + 0.5) / _n)
+            * math.pi / _n for i in range(_n))
+_hoop = _proj / (2 * _tw * _L)
+_invck("radial bursting = half-ring free body with radial t_w",
+       abs(_r["s1"] - _hoop) / _hoop < 1e-8, "%.4f MPa" % _hoop)
+_printed_s1 = _T * math.tan(_g["alpha"]) / (math.pi * _D * _L
+                                             * (120.0 - _g["D_ei"]))
+_invck("the PRINTED t_w = D_oi - D_ri halves it",
+       abs(_r["s1"] / _printed_s1 - 2.0) < 1e-12)
+
+# centrifugal: Lame's rotating annulus, hoop stress anywhere, read at
+# the bore - against the closed form and against the page's constant
+
+
+def _lame_hoop(r, a, b, rho, w, nu):
+    return (3 + nu) / 8.0 * rho * w * w * (a * a + b * b + a * a * b * b
+                                           / (r * r)
+                                           - (1 + 3 * nu) / (3 + nu) * r * r)
+
+
+_w = 2 * math.pi * 1500.0 / 60.0
+_a, _b = _g["D_ei"] / 2000.0, 0.060
+_lame = _lame_hoop(_a, _a, _b, INV.STEEL_RHO, _w, INV.STEEL_NU) / 1e6
+_invck("centrifugal = Lame's rotating annulus at its bore",
+       abs(_r["s2"] - _lame) / _lame < 1e-12, "%.5f MPa" % _lame)
+_invck("(1 - nu)/(3 + nu) at nu = 0.3 is the page's 0.212",
+       abs(0.7 / 3.3 - 0.212) < 0.0005, "%.5f" % (0.7 / 3.3))
+_doi_in, _dri_in = 120.0 / 25.4, _g["D_ei"] / 25.4
+_page = 1.656 * 1500.0 ** 2 * (_doi_in ** 2 + 0.212 * _dri_in ** 2) \
+    / 1e6 * INV.PSI
+_invck("and the page's 1.656 is steel at 7825 kg/m3: within 0.5 %",
+       abs(_r["s2"] / _page - 1.0) < 0.005,
+       "ours %.5f, page %.5f MPa" % (_r["s2"], _page))
+
+# K_m: worse distribution must mean higher stress
+_lo = dict(_m)
+_lo["Km"] = 0.6
+_hi = dict(_m)
+_hi["Km"] = 0.8
+_rlo = INV.ansi_method(_lo, _g, _L)
+_rhi = INV.ansi_method(_hi, _g, _L)
+_invck("K_m 0.8 -> 0.6 RAISES every K_m stress here",
+       all(_rlo[k] > _rhi[k] for k in ("ss_pitch", "sc", "st")))
+_cm_lo = INV._spl.pressure(INV.common_model(_lo, _g), _L)
+_cm_hi = INV._spl.pressure(INV.common_model(_hi, _g), _L)
+_invck("as the Common method on the same page has it",
+       _cm_lo > _cm_hi and abs(_cm_lo / _cm_hi - 0.8 / 0.6) < 1e-12
+       and abs(_rlo["ss_pitch"] / _rhi["ss_pitch"] - 0.8 / 0.6) < 1e-12)
+print("    printed with K_m on top, 0.6 against 0.8 would LOWER them by "
+      "25 % - a worse fit passing more easily")
+
+# crowned: Hertz line contact
+_E_psi = 30.0e6
+_c_psi = math.sqrt(_E_psi / (2 * math.pi * (1 - 0.09)))
+_invck("2290 is sqrt(E*/pi) for steel, E 30e6 psi, nu 0.3",
+       abs(_c_psi - 2290.0) / 2290.0 < 0.0005, "%.1f" % _c_psi)
+_invck("the SI constant at E = 206 GPa is the page's within 0.2 %",
+       abs(INV.hertz_constant() / (2290.0 * math.sqrt(INV.PSI)) - 1.0)
+       < 0.002, "%.3f sqrt(MPa)" % INV.hertz_constant())
+_F, _A = 40.0, 0.05
+_r_exact = (_F * _F / 4 + _A * _A) / (2 * _A)
+_invck("r_2 = F^2 / 8A is the circular arc through the crown",
+       abs(_F * _F / (8 * _A) / _r_exact - 1.0) < 1e-5,
+       "exact %.4f mm" % _r_exact)
+
+
+# ---------------------------------------------- the pressure tables
+print("\n  Allowable pressure (metric) - the MPa page against the kgf "
+      "dialog")
+
+_mono = True
+for _j in INV.MJOINTS:
+    for _fl in (0, 1):
+        _seq = [INV.METRIC_PD[(_j, _c)][_fl] for _c in INV.MCOND]
+        _seq = [s for s in _seq if s]
+        _mono &= all(_seq[i][0] <= _seq[i + 1][0]
+                     for i in range(len(_seq) - 1))
+    for _c in INV.MCOND:
+        _nh, _hd = INV.METRIC_PD[(_j, _c)]
+        if _nh:
+            _mono &= _hd[0] >= _nh[0] and _hd[1] >= _nh[1]
+_invck("MPa table: better conditions and harder flanks never lower p_D",
+       _mono)
+_invck("and soft flanks have no value for sliding under load",
+       all(INV.METRIC_PD[(INV.MJ_SLIDE_LOAD, _c)][0] is None
+           for _c in INV.MCOND))
+# The kgf/mm^2 dialog table as printed, columns in printed order,
+# "Hardened | Non-Hardened"
+_KGF = {(INV.MJ_SLIDE_LOAD, "Adverse"): (None, (0.3, 1.0)),
+        (INV.MJ_SLIDE_LOAD, "Medium"): (None, (0.5, 1.0)),
+        (INV.MJ_SLIDE_LOAD, "Favourable"): (None, (1.0, 2.0)),
+        (INV.MJ_SLIDE_FREE, "Adverse"): ((1.5, 2.0), (2.0, 3.5)),
+        (INV.MJ_SLIDE_FREE, "Medium"): ((2.0, 3.0), (3.0, 6.0)),
+        (INV.MJ_SLIDE_FREE, "Favourable"): ((2.5, 4.0), (4.0, 7.0)),
+        (INV.MJ_FIXED, "Adverse"): ((3.5, 5.0), (4.0, 7.0)),
+        (INV.MJ_FIXED, "Medium"): ((6.0, 10.0), (10.0, 14.0)),
+        (INV.MJ_FIXED, "Favourable"): ((8.0, 12.0), (12.0, 20.0))}
+_agree = 0
+_off = []
+for _k, (_c1, _c2) in _KGF.items():
+    for _kg, _mp in ((_c1, INV.METRIC_PD[_k][0]),
+                     (_c2, INV.METRIC_PD[_k][1])):
+        if _kg is None and _mp is None:
+            continue
+        for _a1, _b1 in zip(_kg, _mp):
+            if abs(_a1 * 9.80665 / _b1 - 1.0) < 0.10:
+                _agree += 1
+            else:
+                _off.append((_k, _a1, _b1))
+_invck("read in PRINTED column order the two tables agree x 9.81",
+       _agree == 29 and len(_off) == 1,
+       "%d of 30 bounds; the odd one is %r" % (_agree, _off[:1]))
+print("    the odd one: medium conditions, sliding under load - 0.5 to 1 "
+      "kgf/mm2 against 5 to 15 MPa. The MPa row rises adverse -> medium "
+      "-> favourable at both ends; the kgf row's top does not, so the MPa "
+      "page is the one kept")
+print("    so the dialog's values sit where the MPa page puts SOFT flanks "
+      "under a 'Hardened' heading - read as labelled, hardened flanks "
+      "could not slide under load and would get the lower pressures")
+
+
+# ------------------------------------------------- Common method
+print("\n  Common method - the parallel-spline formula on the overlap")
+
+_m = _inv_model(z=22, m=2.0)
+_g = INV.geometry(_m)
+_r = INV.check(_m)
+_ds = 0.5 * (_g["D_ee"] + _g["D_ii"])
+_hst = 0.5 * (_g["D_ee"] - _g["D_ii"])
+_F = 2 * INV.torque_nmm(_m) * _m["Ka"] / _ds
+_k = _m["Kf"]
+_pp = _F / (_g["z"] * _hst * 32.0 * _m["Km"] * _k)
+_invck("pressure = 2T/d_s spread over N flanks of h_st by l_f",
+       abs(_r["rows"]["p"] - _pp) / _pp < 1e-14,
+       "%.4f MPa" % _pp)
+_invck("the default opens passing", _r["ok"] and not _r["fatal"],
+       "%s, safeties %.3g / %.3g" % (_g["designation"],
+                                      _r["rows"]["s_shaft"],
+                                      _r["rows"]["s_hub"]))
+
+
+# ------------------------------------------------ Length Design
+print("\n  Length Design, method by method")
+
+for _meth, _extra in ((INV.METHOD_COMMON, {}),
+                      (INV.METHOD_METRIC, {"sigmaD": 150.0}),
+                      (INV.METHOD_ANSI, {})):
+    _kw = dict(method=_meth, torque=300.0, **_extra)
+    if _meth == INV.METHOD_ANSI:
+        _kw.update(itype="ANSI B92.2M - 30 deg fillet root", m=2.0, z=22)
+    _m = _inv_model(**_kw)
+    _want, _msg = INV.design_length(_m)
+    _m["l"] = _want
+    _ok1 = INV.check(_m)["ok"]
+    _m["l"] = _want - 1.0
+    _ok2 = INV.check(_m)["ok"]
+    _invck("%-14s designs %g mm; one less fails" % (_meth, _want),
+           _ok1 and not _ok2)
+
+_m = _inv_model(itype="ANSI B92.2M - 30 deg fillet root", m=1.0, z=12,
+                method=INV.METHOD_ANSI, torque=900.0)
+_L, _msg = INV.design_length(_m)
+_invck("ANSI root shear over its allowable: no length, and it says why",
+       _L is None and "any length" in _msg)
+
+# ------------------------------------------------ the cutter's run-out
+print("\n  The shaft groove's Radius: the cutter's run-out")
+
+# A second construction: walk the cutter's own circle by angle - its
+# lowest point on the root, centre R above it - and bisect for the angle
+# at which its edge reaches the major diameter. The axial distance there
+# is the run-out. No square root of the closed form is used.
+_g = INV.geometry(INV.defaults())
+_ht = 0.5 * (_g["D_ee"] - _g["D_ie"])
+_worst = 0.0
+for _R in (_ht, 1.01 * _ht, 3.0, 7.5, 20.0, 63.0, 400.0):
+    _lo, _hi = 0.0, 0.5 * math.pi
+    for _ in range(200):
+        _th = 0.5 * (_lo + _hi)
+        # height of the cutter edge above the root at angle _th
+        if _R - _R * math.cos(_th) < _ht:
+            _lo = _th
+        else:
+            _hi = _th
+    _walk = _R * math.sin(_lo)
+    _worst = max(_worst, abs(INV.cutter_runout(_g, _R) - _walk))
+_invck("L_r = sqrt(h_t (2R - h_t)) against the cutter circle walked",
+       _worst < 1e-9, "worst %.1e mm over seven radii" % _worst)
+_invck("a cutter exactly as deep as the space runs out in a quarter turn",
+       abs(INV.cutter_runout(_g, _ht) - _ht) < 1e-12,
+       "h_t = %.4g mm" % _ht)
+_big = 1.0e7
+_invck("a huge cutter tends to the parabola sqrt(2 R h_t)",
+       abs(INV.cutter_runout(_g, _big) / math.sqrt(2.0 * _big * _ht) - 1.0)
+       < 1e-6)
+_invck("no radius is a groove straight off the end (no run-out)",
+       INV.cutter_runout(_g, 0.0) == 0.0)
+_bad = INV.cutter_runout(_g, 0.8 * _ht)
+_invck("a cutter smaller than the space depth is refused, with the depth",
+       isinstance(_bad, str) and ("%.4g" % _ht) in _bad)
+
+_m = _inv_model(cutter_r=20.0)
+_r = INV.check(_m)
+_lr = INV.cutter_runout(INV.geometry(_m), 20.0)
+_invck("with a 20 mm cutter the bearing length is l - L_r",
+       abs(_r["rows"]["lf"] - (32.0 - _lr)) < 1e-12
+       and abs(_r["geom"]["runout"] - _lr) < 1e-12,
+       "L_r %.4f mm, l_f %.4f mm" % (_lr, _r["rows"]["lf"]))
+_m = _inv_model(cutter_r=0.8 * _ht)
+_r = INV.check(_m)
+_invck("a cutter that cannot cut the groove stops the joint (fatal)",
+       _r["fatal"] and "cannot cut" in _r["msgs"][0])
+_m = _inv_model(runout=4.0)
+_invck("with no radius the typed run-out is what is taken off",
+       abs(INV.check(_m)["rows"]["lf"] - 28.0) < 1e-12)
+_m = _inv_model(torque=300.0, cutter_r=20.0)
+_want, _msg = INV.design_length(_m)
+_m["l"] = _want
+_ok1 = INV.check(_m)["ok"]
+_m["l"] = _want - 1.0
+_ok2 = INV.check(_m)["ok"]
+_invck("Length Design counts the run-out in: %g mm passes, one less not"
+       % _want, _ok1 and not _ok2 and "run-out" in _msg)
+
+print("\n  Methods offered")
+_invck("ANSI method only on the two ANSI standards",
+       all((INV.METHOD_ANSI in INV.methods_for(t["name"]))
+           == (t["std"] in (INV.STD_ANSI, INV.STD_ANSI_M))
+           for t in INV.TYPES))
+_invck("Metric method only on 30-degree metric types",
+       all((INV.METHOD_METRIC in INV.methods_for(t["name"]))
+           == (t["unit"] == INV.UNIT_METRIC and t["alpha"] == 30.0)
+           for t in INV.TYPES))
+
+if _inv_fail:
+    raise SystemExit("involute spline checks failed: %r" % (_inv_fail,))
+
+
 print("\nALL RUNTIME CHECKS PASSED")

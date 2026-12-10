@@ -1676,14 +1676,17 @@ def fit_standard_length(m, idx=None):
     length and calculates exact center pulley position to accomplish the
     belt length condition."
 
-    Returns None if the pulleys as placed cannot be wrapped at all,
-    otherwise a dict:
+    Returns a dict in every case. `fit` says which case, and two of
+    them are failures that have nothing to do with each other: returning
+    None for both, as this once did, left the caller with one message to
+    print and a one-in-two chance of printing the true one.
 
       Ld       the standard datum length chosen, or the locked one
       moved    index of the pulley that was slid, or None
       path     the trajectory of the fitted layout
       pulleys  the fitted layout, as (x, y, r, sigma) tuples
-      fit      "exact", "no_slide" or "too_short"
+      fit      "exact", "no_slide", "too_short", "no_path" or
+               "no_lengths"
 
     The pulleys come back because the slide moved one of them: the centre
     distance, and the belt the builder draws, belong to where the pulley
@@ -1695,19 +1698,26 @@ def fit_standard_length(m, idx=None):
     standard length is only the nearest one on the shelf. "too_short"
     means the chosen length is shorter than the shortest belt that can
     go round these pulleys at any position on the slide - there is no
-    drive, and saying so is the only honest answer.
+    drive, and saying so is the only honest answer. "no_path" means the
+    pulleys as placed have no common tangent at all: one of them reaches
+    inside another. "no_lengths" means the section carries no published
+    standard length list here, which is a gap in this module and not a
+    fault in the drive - a quite different thing to tell someone.
     """
     pl = _radii(m)
     path = belt_path(pl)
-    if path is None:
-        return None
     allow = rim_allowance(m.get("section"))
+    if path is None:
+        return {"Ld": None, "moved": None, "path": None, "pulleys": pl,
+                "fit": "no_path", "clash": interference(pl, allow)}
     if m.get("lock_length") and m.get("Ld"):
         Ld = float(m["Ld"])
     else:
         Ld = nearest_length(m["section"], path["length"])
         if Ld is None:
-            return None
+            return {"Ld": None, "moved": None, "path": path,
+                    "pulleys": pl, "fit": "no_lengths",
+                    "clash": interference(pl, allow)}
     if idx is None:
         idx = next((i for i, p in enumerate(m["pulleys"])
                     if p.get("place") in SLIDING), None)
@@ -1856,20 +1866,40 @@ def check(m):
         return r, ["A belt drive needs at least two pulleys."]
 
     fit = fit_standard_length(m)
-    if fit is None:
+    r["fit"] = fit["fit"]
+    r["clash"] = fit.get("clash") or []
+    Ld = fit["Ld"]
+    moved, path, fpl = fit["moved"], fit["path"], fit["pulleys"]
+    # Whatever happens to the LENGTH, the geometry that is solved is
+    # reported. The two are separate questions and a module that throws
+    # the first away because it could not answer the second makes the
+    # panel say "no solved drive" about a drive it has solved.
+    if path is not None:
+        r["L_geom"] = path["length"]
+        r["path"] = path
+        r["pulleys"] = fpl
+        r["C"] = math.hypot(fpl[1][0] - fpl[0][0], fpl[1][1] - fpl[0][1])
+        r["beta"] = math.degrees(path["wrap"][0])
+        r["turns"] = total_turning(fpl, path["wrap"]) / (2.0 * math.pi)
+    if fit["fit"] == "no_path":
         msgs.append("The pulleys as placed cannot be wrapped by one belt: "
                     "one of them reaches inside another. Move them apart "
                     "or make one smaller.")
         return r, msgs
-    Ld = fit["Ld"]
-    moved, path, fpl = fit["moved"], fit["path"], fit["pulleys"]
+    if fit["fit"] == "no_lengths":
+        msgs.append(
+            "The geometry gives a belt of %.1f mm, but no standard length "
+            "list is carried for %s in this module, so there is no belt "
+            "to fit it to. That is a gap here and not a fault in the "
+            "drive: the ratings, the widths and the minimum pulley for "
+            "%s are all carried. The pulleys and the belt path can still "
+            "be built, and the belt will be named for the length the "
+            "geometry gives. Choose another section, or set the length "
+            "yourself with the lock on, to have it rated."
+            % (path["length"], sec, sec))
+        return r, msgs
     r["Ld"] = Ld
     r["moved"] = moved
-    r["pulleys"] = fpl
-    r["fit"] = fit["fit"]
-    r["L_geom"] = path["length"]
-    r["path"] = path
-    r["clash"] = fit.get("clash") or []
     for (i, j, L, need) in r["clash"]:
         msgs.append(
             "Pulleys %d and %d are %.1f mm apart and their rims need "
@@ -1900,14 +1930,10 @@ def check(m):
             "one pulley to a sliding position to have that solved "
             "instead of accommodated."
             % (path["length"], Ld, Ld - path["length"]))
-    r["C"] = math.hypot(fpl[1][0] - fpl[0][0], fpl[1][1] - fpl[0][1])
-    r["beta"] = math.degrees(path["wrap"][0])
-
     # The turning invariant as a guard, not just as a test. See
     # total_turning: a wrong-side pulley gives a figure of eight, which
     # solves perfectly and is not a belt.
-    turn = total_turning(fpl, path["wrap"]) / (2.0 * math.pi)
-    r["turns"] = turn
+    turn = r["turns"]
     if abs(abs(turn) - 1.0) > 1e-6:
         msgs.append(
             "The belt as laid out turns through %.3f of a revolution "

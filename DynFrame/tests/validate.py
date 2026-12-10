@@ -8114,6 +8114,40 @@ print("  fitting a standard length has three outcomes and they are "
       % (_f1["Ld"], abs(_VB.belt_path(_f1["pulleys"])["length"] - _f1["Ld"]),
          _f2["path"]["length"], _f2["Ld"], _f3["L_min"]))
 
+# ---- the two ways fitting fails are different, and are told apart ----
+# Returning None for both left one message to print and a one-in-two
+# chance of printing the true one: a 3V drive was told its pulleys reach
+# inside one another, which they do not.
+_mn = _VB.new_model()
+_mn["section"] = "3V"
+assert _VB.SECTIONS["3V"]["lengths"] is None
+_fn = _VB.fit_standard_length(_mn)
+assert _fn["fit"] == "no_lengths" and _fn["path"] is not None
+_rn, _gn = _VB.check(_mn)
+assert any("no standard length list is carried" in x for x in _gn), _gn
+assert not any("reaches inside another" in x for x in _gn), _gn
+# the geometry is still reported in full - it IS solved
+for _k in ("C", "beta", "turns", "L_geom", "pulleys", "path"):
+    assert _k in _rn, _k
+assert abs(abs(_rn["turns"]) - 1.0) < 1e-9
+assert "Ld" not in _rn and "cPR" not in _rn
+_mp2 = _VB.new_model()
+_mp2["pulleys"] = [_VB.new_pulley(0., 0., 100., True, 1., _VB.PLACE_XY),
+                   _VB.new_pulley(20., 0., 400., True, 1., _VB.PLACE_XY)]
+_fp2 = _VB.fit_standard_length(_mp2)
+assert _fp2["fit"] == "no_path" and _fp2["path"] is None
+_rp2, _gp2 = _VB.check(_mp2)
+assert any("reaches inside another" in x for x in _gp2), _gp2
+assert "pulleys" not in _rp2        # there is no trajectory to report
+print("  the two ways fitting can fail say different things: a %s drive "
+      "is told no standard length list is carried for it - a gap in this "
+      "module, not a fault in the drive, so the %.1f mm geometry, the "
+      "%.2f degree wrap and the turning are all still reported and the "
+      "pulleys can still be built - while pulleys 20 mm apart with 50 "
+      "and 200 mm radii are told they reach inside one another, and get "
+      "no trajectory at all."
+      % (_mn["section"], _rn["L_geom"], _rn["beta"]))
+
 # ---- the load triple -------------------------------------------------
 _P0, _n0, _T0 = 7.5, 1450.0, 9550.0 * 7.5 / 1450.0
 for _lt in _VB.LOAD_TYPES:

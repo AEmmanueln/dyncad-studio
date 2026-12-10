@@ -601,6 +601,39 @@ ck("with the reason said out loud",
 print("unbuildable drive    : 60 mm centres need %.1f mm, refused, %d "
       "objects created" % (need, len(doc3.objs)))
 
+# a section with no published length list is a gap here, not a broken
+# drive: the geometry still solves and still builds
+doc4 = FakeDoc()
+FreeCAD.ActiveDocument = doc4
+u4 = ui_cls(lambda: None)
+u4.cb_sec.setCurrentIndex(list(V.SECTION_ORDER).index("3V"))
+ck("choosing a section with no length list is reported as that",
+   u4.res.get("fit") == "no_lengths", str(u4.res.get("fit")))
+ck("and not as pulleys reaching inside one another",
+   not any("reaches inside another" in m for m in u4.msgs),
+   str(u4.msgs)[:160])
+ck("the length combo says none is published",
+   [lab for (lab, _d) in u4.cb_len.items] == ["none published"],
+   str([lab for (lab, _d) in u4.cb_len.items]))
+ck("and is disabled, along with the lock",
+   not u4.cb_len.isEnabled() and not u4.chk_lock.isEnabled())
+ck("the geometry is still solved and shown",
+   u4.res.get("C") and u4.res.get("beta")
+   and abs(abs(u4.res["turns"]) - 1.0) < 1e-9)
+u4._ok()
+ck("the drive still builds", len(doc4.objs) >= 3,
+   str([o.Name for o in doc4.objs]))
+ck("with the belt named for the length it actually is, not 0 mm",
+   any(("%.0fmm" % u4.res["L_geom"]) in o.Name for o in doc4.objs),
+   str([o.Name for o in doc4.objs]))
+ck("and the panel says why it is not a standard length",
+   any("not for a standard length" in m for m in u4.msgs),
+   str(u4.msgs)[-200:])
+print("no length list       : 3V builds as %s, %.1f mm by geometry, "
+      "unrated and said so"
+      % ([o.Name for o in doc4.objs if o.Name.startswith("Belt")][0],
+         u4.res["L_geom"]))
+
 # changing the section must change the length list and drop the locked belt
 u3 = ui_cls(lambda: None)
 was = (u3.model["section"], len(u3.cb_len.items))

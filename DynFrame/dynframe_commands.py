@@ -23733,7 +23733,7 @@ def _vbelt_solid(m, r, axis="Z", base=(0.0, 0.0, 0.0)):
         spine = Part.Wire(edges)
     except Exception:
         return out
-    lab = "Belt_%s_%.0fmm" % (sec, r.get("Ld") or 0.0)
+    lab = "Belt_%s_%.0fmm" % (sec, r.get("Ld") or r.get("L_geom") or 0.0)
     if m.get("belt_as") != vbmod.BELT_SOLID:
         out.append((lab, spine))
         return out
@@ -23782,6 +23782,12 @@ def _vbelt_build(doc, m, r):
                 belt = sh
         except Exception as e:
             notes.append("%s could not be added: %s" % (lab, e))
+    if r.get("fit") == "no_lengths":
+        notes.append("The belt is named for the %.1f mm the geometry "
+                     "gives, not for a standard length: none is carried "
+                     "for %s here, so this is the belt the pulleys ask "
+                     "for and not one off a shelf."
+                     % (r.get("L_geom") or 0.0, r.get("section")))
     if m.get("belt_as") != vbmod.BELT_SOLID:
         notes.append("The belt is drawn as its trajectory, which is what "
                      "Sketch means here: the closed path at the datum "

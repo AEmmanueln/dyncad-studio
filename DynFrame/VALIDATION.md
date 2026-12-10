@@ -884,9 +884,14 @@ Said here rather than left to be discovered:
   and empty for exactly that reason.
 - **4 of the 21 sections have no standard length list yet** — 3V, 5V, 8V and
   E. Their ratings, widths and minimum pulleys are all carried; what is
-  missing is the published length table, so a drive on one of them cannot be
-  fitted to a standard belt and the panel offers "none published" rather
-  than a plausible series.
+  missing is the published length table, so the panel offers "none
+  published" rather than a plausible series. The drive is still solved and
+  still built — the geometry, the wrap, the centre distance and the turning
+  are all reported, and the belt is named for the length the geometry gives
+  — but there is nothing to fit it to, so it is not rated. That is a gap
+  here and not a fault in the drive, and the message says which: returning
+  one failure for this and for pulleys that reach inside one another meant
+  a 3V drive was told its pulleys overlapped when they did not.
 - **The rating is withheld outside the published span, not extrapolated.**
   The tables for a section run over a fixed diameter and speed range; past
   either end `basic_power_rating` returns `None` and the Summary of Messages

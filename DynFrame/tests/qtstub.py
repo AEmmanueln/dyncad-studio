@@ -348,17 +348,72 @@ class Shape(W):
             pass
         return 0.0
 
+    # ShapeType is a real property of a real TopoShape, and a builder is
+    # entitled to read it - "did the sweep actually give me a solid, or
+    # do I fall back to the wire?" is exactly the question worth asking.
+    # Left to __getattr__ it came back as an invented widget, so a
+    # builder's fallback branch ran every time under test and the test
+    # could not tell a working sweep from a failed one.
+    _SOLIDS = ("makeCylinder", "makeSphere", "makeTorus", "makeCone",
+               "makeBox", "makeSolid", "makeRevolution", "cut", "fuse",
+               "common", "multiFuse", "removeSplitter", "revolve",
+               "extrude")
+
+    @property
+    def ShapeType(s):
+        k = s.kind
+        if k == "PipeShell":
+            return "Solid" if (s.cargs and s.cargs[0]) else "Shell"
+        if k in ("makeLine", "Arc", "makeCircle"):
+            return "Edge"
+        if k == "Wire":
+            return "Wire"
+        if k in ("Face", "makeFace", "makePlane", "makeRuledSurface"):
+            return "Face"
+        if k == "makePolygon":
+            return "Wire"
+        if k == "makeShell":
+            return "Shell"
+        if k == "makeCompound":
+            return "Compound"
+        if k in s._SOLIDS:
+            return "Solid"
+        return "Shape"
+
+    # makePipeShell is how a closed planar spine is swept, and it is a
+    # method on the spine wire, not a module function.
+    def makePipeShell(s, profiles, solid=False, frenet=False, trans=0):
+        flat = list(profiles) if isinstance(profiles, (list, tuple)) \
+            else [profiles]
+        sh = Shape("PipeShell", (bool(solid), bool(frenet)),
+                   (s,) + tuple(flat))
+        PART_LOG.append(sh)
+        return sh
+
     def _bool(s, name):
         def f(*a):
             flat = []
             for x in a:
                 flat.extend(x if isinstance(x, (list, tuple)) else [x])
-            return Shape(name, (), (s,) + tuple(flat))
+            sh = Shape(name, (), (s,) + tuple(flat))
+            # Booleans go in the log too. They were the one Part
+            # operation it did not record, so "was that groove cut or
+            # drawn on?" was a question the log could not answer, and a
+            # test that asked it got zero and looked wrong.
+            PART_LOG.append(sh)
+            return sh
         return f
 
     def __getattr__(s, k):
         if k.startswith("__"):
             raise AttributeError(k)
+        if k == "toShape":
+            # Part.Arc and friends are geometry; toShape() turns one into
+            # the edge a wire is built from. Inventing it as a widget
+            # meant every arc silently left the wire.
+            def to(*_a):
+                return s
+            return to
         if k in ("cut", "fuse", "common", "multiFuse", "removeSplitter",
                  "copy", "extrude", "revolve"):
             return s._bool(k)
@@ -407,6 +462,28 @@ for _n in ("makeCylinder", "makeSphere", "makeTorus", "makeCone",
            "makeFace", "makeRevolution", "makeHelix", "makeTube",
            "makePlane", "makeRuledSurface", "makeSweepSurface"):
     setattr(Part, _n, _part_maker(_n))
+# Wire, Arc, Face and Circle are Part CLASSES, not module functions, and
+# a builder uses them exactly as much as the make* helpers. Answering
+# them with a generic widget broke the chain: a wire of real edges came
+# back as something with no edges, so a test could not count the lines
+# and arcs a belt was drawn from, and a Face handed to revolve() lost
+# the polygon it was made of.
+def _part_class(name):
+    def f(*a, **k):
+        flat = []
+        for x in a:
+            flat.extend(x if isinstance(x, (list, tuple)) else [x])
+        kids = tuple(x for x in flat if isinstance(x, Shape))
+        args = tuple(x for x in flat if not isinstance(x, Shape))
+        sh = Shape(name, args, kids)
+        PART_LOG.append(sh)
+        return sh
+    return f
+
+
+for _n in ("Wire", "Arc", "Face", "Circle", "ArcOfCircle", "LineSegment",
+           "Compound", "Solid", "Shell"):
+    setattr(Part, _n, _part_class(_n))
 Part.Shape = Shape
 Part.PART_LOG = PART_LOG
 Part.__getattr__ = lambda k: W

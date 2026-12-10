@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qtstub import (W, Vis, Tabs, Tree, Radio, FreeCAD, FreeCADGui,  # noqa
                     FakeDoc, FakeObj, Shape)                         # noqa
 import Part
+PART_LOG = Part.PART_LOG
 
 import dynframe_commands as C
 import dynframe_vbelt as V
@@ -426,7 +427,15 @@ ui.calculate()
 doc = FakeDoc()
 FreeCAD.ActiveDocument = doc
 ui.model["belt_as"] = V.BELT_SOLID
+ui.model["z"] = 3
+# explicit, unequal diameters: equal ones would let a builder that read
+# the wrong pulley pass
+ui.model["pulleys"][0]["dd"] = 112.0
+ui.model["pulleys"][1]["dd"] = 250.0
+ui.model["pulleys"][0]["type"] = V.GROOVED
+ui.model["pulleys"][1]["type"] = V.GROOVED
 ui.calculate()
+PART_LOG[:] = []
 ui._ok()
 names = [o.Name for o in doc.objs]
 ck("OK builds a pulley for each pulley",
@@ -443,17 +452,131 @@ ck("and says the pulley was slid, so the drawing is explained",
 ck("and the panel closes", closed["n"] >= 1)
 print("build                : %s" % ", ".join(names))
 
+# ---- 13b. the geometry ASKED FOR, not just the objects named ---------
+# The stand-in records every Part call with its arguments, so what the
+# builder requested is checkable. Counting objects would pass a builder
+# that drew a pulley at the wrong radius.
+_sec = ui.model["section"]
+_S = V.SECTIONS[_sec]
+_hd, _bd, _h = _S["hd"], _S["bd"], _S["h"]
+_nz = 3
+_cyl = [s for s in PART_LOG if s.kind == "makeCylinder"]
+ck("one rim cylinder per pulley", len(_cyl) == 2,
+   "%d cylinders" % len(_cyl))
+_want_r = sorted(p["dd"] / 2.0 + _hd for p in ui.model["pulleys"])
+_got_r = sorted(float(s.cargs[0]) for s in _cyl)
+ck("each turned to dd/2 + hd, so the rim stands proud of the datum and "
+   "the datum diameter is right by construction",
+   all(abs(a - b) < 1e-9 for a, b in zip(_got_r, _want_r)),
+   "%s vs %s" % (_got_r, _want_r))
+_e = _bd + 6.0
+_want_w = _nz * _e + 2.0 * (0.5 * _e + 2.0)
+ck("and as wide as three grooves at the groove pitch need",
+   all(abs(float(s.cargs[1]) - _want_w) < 1e-9 for s in _cyl),
+   "%s vs %.3f" % ([float(s.cargs[1]) for s in _cyl], _want_w))
+_poly = [s for s in PART_LOG if s.kind == "makePolygon"]
+ck("three groove wedges cut in each pulley, plus a belt section each",
+   len(_poly) == 2 * _nz + _nz, "%d polygons" % len(_poly))
+# the cuts have to be IN the pulleys that went in the document, not
+# merely to have happened somewhere
+_pulobjs = [o for o in doc.objs if o.Name.startswith("Pulley")]
+ck("both pulleys went in as solids", len(_pulobjs) == 2
+   and all(getattr(o.Shape, "ShapeType", "") == "Solid"
+           for o in _pulobjs),
+   str([(o.Name, getattr(o.Shape, "ShapeType", "?")) for o in _pulobjs]))
+_percuts = [len([x for x in o.Shape.walk()
+                 if isinstance(x, Shape) and x.kind == "cut"])
+            for o in _pulobjs]
+ck("with three grooves cut out of each, not drawn on",
+   _percuts == [_nz, _nz], str(_percuts))
+_perrev = [len([x for x in o.Shape.walk()
+                if isinstance(x, Shape) and x.kind == "revolve"])
+           for o in _pulobjs]
+ck("each groove made by revolving a wedge, which is what a groove is",
+   _perrev == [_nz, _nz], str(_perrev))
+_cuts = [s for s in PART_LOG if s.kind == "cut"]
+_lines = [s for s in PART_LOG if s.kind == "makeLine"]
+_arcs = [s for s in PART_LOG if s.kind == "Arc"]
+ck("the belt is one straight run and one wrap arc per pulley",
+   len(_lines) == 2 and len(_arcs) == 2,
+   "%d lines, %d arcs" % (len(_lines), len(_arcs)))
+_wires = [s for s in PART_LOG if s.kind == "Wire"]
+ck("joined into one closed spine of four edges",
+   any(len(w.kids) == 4 for w in _wires),
+   str([len(w.kids) for w in _wires]))
+_sweeps = [s for s in PART_LOG if s.kind == "PipeShell"]
+ck("and swept once per belt", len(_sweeps) == _nz,
+   "%d sweeps" % len(_sweeps))
+ck("each asked for as a solid", all(s.cargs[0] is True for s in _sweeps))
+ck("so the belt that went in the document is a solid",
+   any(o.Name.startswith("Belt_")
+       and getattr(o.Shape, "ShapeType", "") == "Solid" for o in doc.objs),
+   str([(o.Name, getattr(o.Shape, "ShapeType", "?")) for o in doc.objs
+        if o.Name.startswith("Belt_")]))
+ck("and the sweep note did NOT fire, because the sweep worked",
+   not any("could not be swept" in m for m in ui.msgs))
+# The belt section must sit ON the datum line: that is the whole claim
+# behind quoting a datum diameter. Measured radially from pulley 1's
+# centre, its corners must be hd above the datum circle and (h - hd)
+# below it - not centred on it, and not sitting on the groove bottom.
+_prof = _poly[-1]
+_pts = list(_prof.cargs[0]) if _prof.cargs else []
+ck("the belt section is a closed polygon of four corners",
+   len(_pts) == 5 and _pts[0] == _pts[-1], "%d points" % len(_pts))
+_c0 = ui.res["pulleys"][0]
+_rad = sorted(set(round(math.hypot(q.x - _c0[0], q.y - _c0[1]), 6)
+                  for q in _pts))
+_want = sorted([round(_c0[2] + _hd, 6), round(_c0[2] - (_h - _hd), 6)])
+ck("with its top hd above the datum circle and its base (h - hd) below",
+   _rad == _want, "%s vs %s" % (_rad, _want))
+# four distinct axial positions, because the section is a WEDGE: wide at
+# the top where it bears on the groove flanks, narrow at the base. A belt
+# drawn as a rectangle would give two.
+_ax = sorted(set(round(q.z, 6) for q in _pts))
+ck("four axial corners, so the section is a wedge and not a rectangle",
+   len(_ax) == 4, str(_ax))
+_ang = math.radians(V.groove_angle(_sec) / 2.0)
+_wt = _bd / 2.0 + _hd * math.tan(_ang)
+_wb = max(0.3, _bd / 2.0 - (_h - _hd) * math.tan(_ang))
+ck("wide at the top, narrow at the base, by the groove half-angle",
+   _wt > _wb and abs((_ax[3] - _ax[0]) / 2.0 - _wt) < 1e-6
+   and abs((_ax[2] - _ax[1]) / 2.0 - _wb) < 1e-6,
+   "top %.4f want %.4f, base %.4f want %.4f"
+   % ((_ax[3] - _ax[0]) / 2.0, _wt, (_ax[2] - _ax[1]) / 2.0, _wb))
+_off = sum(_ax) / 4.0
+ck("and offset to its own groove, because this is belt 3 of 3",
+   abs(_off - (_bd + 6.0) * (2 + 0.5 - _nz / 2.0)) < 1e-6, "%.4f" % _off)
+print("belt section         : corners at r = %s mm from a datum circle "
+      "of %.1f mm (hd %.2f, h %.1f); %.3f mm wide at the top and %.3f "
+      "at the base, in groove 3 of 3 at %.2f mm along the axle"
+      % (", ".join("%.2f" % x for x in _rad), _c0[2], _hd, _h,
+         2.0 * _wt, 2.0 * _wb, _off))
+print("geometry asked for   : %d cylinders at r = %s, %d wedges cut, "
+      "%d lines + %d arcs into a 4-edge spine, %d solid sweeps"
+      % (len(_cyl), ", ".join("%.1f" % x for x in _got_r), len(_cuts),
+         len(_lines), len(_arcs), len(_sweeps)))
+ui.model["z"] = 2
+
 # a sketch belt must be a wire, not a solid, and must say so
 doc2 = FakeDoc()
 FreeCAD.ActiveDocument = doc2
 ui.model["belt_as"] = V.BELT_SKETCH
 ui.calculate()
+PART_LOG[:] = []
 ui._ok()
 ck("Create Belt as Sketch still builds a belt",
    any(o.Name.startswith("Belt_") for o in doc2.objs))
+ck("and it is the trajectory wire, not a solid",
+   any(o.Name.startswith("Belt_")
+       and getattr(o.Shape, "ShapeType", "") == "Wire" for o in doc2.objs),
+   str([(o.Name, getattr(o.Shape, "ShapeType", "?")) for o in doc2.objs
+        if o.Name.startswith("Belt_")]))
+ck("with nothing swept along it",
+   not [s for s in PART_LOG if s.kind == "PipeShell"])
 ck("and says what Sketch means here",
    any("Sketch means" in m for m in ui.msgs), str(ui.msgs)[-300:])
-print("sketch belt          : built and explained")
+print("sketch belt          : a %d-edge closed wire, no sweep"
+      % max([len(w.kids) for w in PART_LOG if w.kind == "Wire"] or [0]))
 
 # a drive that cannot be built must not be built
 doc3 = FakeDoc()

@@ -233,10 +233,22 @@ class Combo(W):
 class Spin(W):
     def __init__(s, *a, **k):
         W.__init__(s, *a, **k); s._v = 0.0
+        # setRange/minimum/maximum are on every real QSpinBox and
+        # QDoubleSpinBox, and a generator uses the range to say what it
+        # will accept - "one to four keys" is a range, not a label. Left
+        # as a no-op, the range could not be read back at all: W's
+        # __getattr__ handed out an invented widget for _lo, so a test
+        # asking "does this box really stop at 4" silently compared two
+        # widgets and passed. It is modelled here instead.
+        s._lo = 0.0; s._hi = 99.99
     def setValue(s, v):
         s._v = float(v); s.valueChanged.emit(float(v))
     def value(s): return s._v
-    def setRange(s, lo, hi): pass
+    def setRange(s, lo, hi): s._lo = lo; s._hi = hi
+    def minimum(s): return s._lo
+    def maximum(s): return s._hi
+    def setMinimum(s, lo): s._lo = lo
+    def setMaximum(s, hi): s._hi = hi
     def setDecimals(s, d): pass
     def setSuffix(s, t): pass
 

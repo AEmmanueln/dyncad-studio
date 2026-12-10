@@ -32,6 +32,11 @@ try:
     import dynframe_cam as cammod     # disc cam motions + geometry (pure)
 except Exception:
     cammod = None
+
+try:
+    import dynframe_key as keymod     # parallel key sections + strength
+except Exception:
+    keymod = None
 try:
     import dynframe_cfd as cfd            # OpenFOAM case driver (pure, testable)
 except Exception:                         # keep the workbench loading if absent
@@ -25772,103 +25777,1818 @@ class BearingLife:
         _BDialog().show()
 
 
+def _key_profile(b, l, groove, n=20):
+    """The outline of a key or its groove, in the plane of the shaft
+    surface: x along the shaft, y across it, centred on the origin.
+
+    A form A key is a rectangle capped with a half-circle of radius b/2 at
+    each end, so its overall length is l and its straight part l - b. Form
+    B - the plain key - is the rectangle. One rounded end is the pair.
+
+    The ends are drawn as real arcs, at n points each, rather than as a
+    square end the machinist then has to interpret: the end of a keyway
+    cut with an end mill IS that radius, and a drawing that squares it off
+    is a drawing of a key nobody makes.
+    """
+    import math
+    hb = b / 2.0
+    half = l / 2.0
+    pts = []
+    rnd_start = groove in (keymod.GROOVE_ROUND_BOTH,
+                           keymod.GROOVE_ROUND_ONE)
+    rnd_end = (groove == keymod.GROOVE_ROUND_BOTH)
+    # +y side, running from the start end to the finish end
+    x0 = -half + (hb if rnd_start else 0.0)
+    x1 = half - (hb if rnd_end else 0.0)
+    pts.append((x0, hb))
+    pts.append((x1, hb))
+    if rnd_end:
+        for i in range(1, n):
+            a = math.pi / 2.0 - math.pi * i / float(n)
+            pts.append((x1 + hb * math.cos(a), hb * math.sin(a)))
+    pts.append((x1, -hb))
+    pts.append((x0, -hb))
+    if rnd_start:
+        for i in range(1, n):
+            a = -math.pi / 2.0 - math.pi * i / float(n)
+            pts.append((x0 + hb * math.cos(a), hb * math.sin(a)))
+    return pts
+
+
+def _key_prism(pts, axis, base, u_dir, v_dir, n_dir, depth):
+    """A solid of thickness `depth` whose face is `pts` laid out on the
+    (u, v) axes at `base` and extruded along `n`.
+
+    The three directions are checked to be a right-handed orthonormal
+    frame before anything is built. They came out degenerate once - two of
+    them the same vector, which lays the profile down on a line - and
+    nothing downstream noticed: Part.Face took it, the test harness took
+    it, and only a real kernel would have refused. A frame that cannot
+    make a solid should say so here, where the mistake is."""
+    import math as _m
+    for nm, d_ in (("along", u_dir), ("across", v_dir), ("out", n_dir)):
+        if abs(_m.sqrt(d_[0] ** 2 + d_[1] ** 2 + d_[2] ** 2) - 1.0) > 1e-9:
+            raise ValueError("the %s direction is not a unit vector: %r"
+                             % (nm, d_))
+    for a_, b_, nm in ((u_dir, v_dir, "along/across"),
+                       (v_dir, n_dir, "across/out"),
+                       (n_dir, u_dir, "out/along")):
+        if abs(a_[0] * b_[0] + a_[1] * b_[1] + a_[2] * b_[2]) > 1e-9:
+            raise ValueError("the %s directions are not perpendicular - "
+                             "the profile would be laid down on a line"
+                             % nm)
+    vecs = []
+    for (x, y) in pts:
+        vecs.append(FreeCAD.Vector(
+            base[0] + u_dir[0] * x + v_dir[0] * y,
+            base[1] + u_dir[1] * x + v_dir[1] * y,
+            base[2] + u_dir[2] * x + v_dir[2] * y))
+    edges = []
+    for i in range(len(vecs)):
+        a, c = vecs[i], vecs[(i + 1) % len(vecs)]
+        if (a - c).Length < 1e-9:
+            continue
+        edges.append(Part.LineSegment(a, c).toShape())
+    face = Part.Face(Part.Wire(edges))
+    return face.extrude(FreeCAD.Vector(n_dir[0] * depth, n_dir[1] * depth,
+                                       n_dir[2] * depth))
+
+
+def _key_solid(m, r, axis="Z", base=(0.0, 0.0, 0.0)):
+    """The key, the shaft groove tool and the hub groove tool, as a list
+    of (label, shape).
+
+    Each key gets its own frame, built from its own angle round the shaft
+    rather than by rotating a shape made at zero: the radial direction it
+    stands in, the across direction at right angles to that in the same
+    plane, and the shaft axis it runs along. Three directions worked out
+    together are orthonormal by construction, which rotating a shape
+    whose frame was already wrong would not have been.
+
+    The key sits with its bottom on the groove floor at radius d/2 - t1
+    and its top at d/2 + h - t1; the shaft groove is the same outline sunk
+    t1 into the shaft and the hub groove the same outline standing t2 out
+    of it.
+
+    The grooves are built as TOOLS, not as cuts. There is no shaft and no
+    hub in this document to cut: the generator places a key connection,
+    and the shaft it belongs to was made somewhere else. A tool solid that
+    the user then cuts with is honest; inventing a shaft to cut would put
+    a part in the document nobody asked for.
+    """
+    import math
+    K = keymod
+    made = []
+    u, v, n = _disccam_frame(axis)
+    d = float(m.get("d", 0.0))
+    b, h = float(m.get("b", 0.0)), float(m.get("h", 0.0))
+    t1, t2 = float(m.get("t1", 0.0)), float(m.get("t2", 0.0))
+    l = float(m.get("l", 0.0))
+    lg = float(m.get("lg", 0.0)) or l
+    groove = m.get("groove", K.GROOVE_ROUND_BOTH)
+    nk = max(1, int(m.get("n_key", 1)))
+    ang = float(m.get("angle", 0.0))
+    if d <= 0 or b <= 0 or h <= 0 or l <= 0:
+        return made
+
+    kp = _key_profile(b, l, groove)
+    gp = _key_profile(b, lg, groove)
+    for i in range(nk):
+        if nk == 1:
+            deg = 0.0
+        elif nk == 2:
+            deg = ang * i
+        else:
+            deg = (360.0 / nk) * i
+        th = math.radians(deg)
+        ct, st = math.cos(th), math.sin(th)
+        rad = (u[0] * ct + v[0] * st, u[1] * ct + v[1] * st,
+               u[2] * ct + v[2] * st)
+        acr = (-u[0] * st + v[0] * ct, -u[1] * st + v[1] * ct,
+               -u[2] * st + v[2] * ct)
+        sfx = "" if nk == 1 else "%d" % (i + 1)
+
+        def _at(radius):
+            return (base[0] + rad[0] * radius, base[1] + rad[1] * radius,
+                    base[2] + rad[2] * radius)
+
+        if m.get("make_key", True):
+            made.append(("Key" + sfx,
+                         _key_prism(kp, axis, _at(d / 2.0 - t1),
+                                    n, acr, rad, h)))
+        if m.get("make_shaft_groove", True):
+            # sunk half a millimetre past the floor so the cut leaves no
+            # sliver of shaft at the bottom of the groove
+            made.append(("ShaftGrooveTool" + sfx,
+                         _key_prism(gp, axis, _at(d / 2.0 - t1),
+                                    n, acr, rad, t1 + 0.5)))
+        if m.get("make_hub_groove", True):
+            made.append(("HubGrooveTool" + sfx,
+                         _key_prism(gp, axis, _at(d / 2.0),
+                                    n, acr, rad, t2)))
+    return made
+
+
+def _key_build(doc, m, r):
+    """Place the key connection in the document.
+
+    Returns (made, notes). `made` is the list of objects created; `notes`
+    are the things the user has to be told about what was built, which is
+    never nothing: a groove tool is not a groove until it is cut with.
+    """
+    K = keymod
+    notes = []
+    made = []
+    if doc is None:
+        return made, ["There is no active document, so nothing was built."]
+    want = [x for x, on in (("key", m.get("make_key", True)),
+                            ("shaft groove", m.get("make_shaft_groove", True)),
+                            ("hub groove", m.get("make_hub_groove", True)))
+            if on]
+    if not want:
+        return made, ["Nothing was selected to generate, so the "
+                      "calculation stands on its own and no solid was "
+                      "made."]
+    try:
+        shapes = _key_solid(m, r, m.get("axis", "Z"),
+                            m.get("origin") or (0.0, 0.0, 0.0))
+    except Exception as e:
+        return made, ["The key geometry could not be built: %s" % e]
+    if not shapes:
+        return made, ["The key geometry came out empty - check the "
+                      "section and the length."]
+    for label, shape in shapes:
+        try:
+            o = doc.addObject("Part::Feature", label)
+            o.Shape = shape
+            made.append(o)
+        except Exception as e:
+            notes.append("%s could not be added: %s" % (label, e))
+    nk = max(1, int(m.get("n_key", 1)))
+    notes.append(
+        "Built %d object(s): %s%s. The grooves are TOOL solids, not cuts: "
+        "there is no shaft and no hub in this document to cut, and a "
+        "generator that invented one would put a part here nobody asked "
+        "for. Boolean each tool out of your own shaft and hub."
+        % (len(made), ", ".join(want),
+           "" if nk == 1 else ", %d times round the shaft" % nk))
+    if m.get("make_shaft_groove", True):
+        notes.append(
+            "The shaft groove tool is sunk 0.5 mm past the groove floor so "
+            "the cut leaves no sliver of shaft at the bottom of it. The "
+            "groove depth itself is the standard's t1 = %.3g mm."
+            % float(m.get("t1", 0.0)))
+    if float(m.get("lg", 0.0)) and abs(float(m["lg"]) - float(m["l"])) > 1e-9:
+        notes.append(
+            "The keyway is %.3g mm against a %.3g mm key, so the key can "
+            "move %.3g mm along the shaft. That is the keyway length you "
+            "asked for and not a mistake, but nothing locates the key in "
+            "the groove." % (float(m["lg"]), float(m["l"]),
+                             abs(float(m["lg"]) - float(m["l"]))))
+    return made, notes
+def _key_classes():
+    """The Parallel Key Connection Generator panel, built the way Inventor
+    builds it: a Design tab carrying the key, the shaft groove, the hub
+    groove and what to generate, a Calculation tab carrying the strength
+    calculation type, the loads, the dimensions, the three materials and
+    the joint properties, a Results pane on the right-hand chevron and a
+    Summary of Messages on the bottom one.
+
+    Built in a factory so the Qt classes only exist when a panel is asked
+    for - the module has to import under a test harness with no Qt."""
+    import math
+    from PySide import QtCore
+
+    K = keymod
+
+    def _qt(name, fallback):
+        try:
+            v = getattr(QtCore.Qt, name)
+        except Exception:
+            return fallback
+        return v if isinstance(v, int) or hasattr(v, "__int__") else fallback
+
+    PEN_SHAFT = (150, 158, 170)
+    PEN_FILL = (78, 84, 94)
+    PEN_KEY = (225, 170, 90)
+    PEN_HUB = (120, 200, 255)
+    PEN_AXIS = (140, 140, 150)
+    PEN_DIM = (150, 220, 140)
+    PEN_WARN = (190, 110, 90)
+
+    def _dsp(lo, hi, val, dec=3, step=0.5):
+        s = QW.QDoubleSpinBox()
+        s.setDecimals(dec); s.setRange(lo, hi)
+        s.setSingleStep(step); s.setValue(val)
+        return s
+
+    def _grey(w, from_catalogue):
+        """Inventor's convention: a field carrying database data is grey
+        and a field you must fill is white. Grey also means read-only
+        here - a database figure quietly edited is how a wrong allowable
+        gets believed."""
+        try:
+            w.setStyleSheet("background:#4a4e57;" if from_catalogue
+                            else "background:#2b2f36;")
+            w.setReadOnly(bool(from_catalogue))
+        except Exception:
+            pass
+        return w
+
+    def _ok_cancel(dlg, on_ok):
+        row = QW.QHBoxLayout()
+        row.addStretch(1)
+        ok = QW.QPushButton("OK")
+        ok.clicked.connect(on_ok)
+        row.addWidget(ok)
+        ca = QW.QPushButton("Cancel")
+        ca.clicked.connect(dlg.reject)
+        row.addWidget(ca)
+        return row
+
+    # ================================================= the preview
+    class _KCanvas(QW.QWidget):
+        """Two drawings of the same connection.
+
+        "section" is the view along the shaft: the shaft circle, the bore,
+        the groove cut into it, the key standing in that groove and the
+        hub around it, with the two flank heights the calculation actually
+        uses marked on it. That is the drawing worth having, because the
+        whole of the general calculation is about where those two flanks
+        are and the simplified one is about pretending they are both h/2.
+
+        "side" is the view across it: the key and the keyway at their real
+        lengths with their real ends, so a rounded end that is costing
+        bearing length can be seen costing it.
+        """
+
+        def __init__(self, ui, mode="section"):
+            super(_KCanvas, self).__init__()
+            self.ui = ui
+            self.mode = mode
+            self.setMinimumHeight(200)
+            self.setMinimumWidth(260)
+
+        def paintEvent(self, ev):
+            p = QtGui.QPainter(self)
+            try:
+                self._paint(p)
+            except Exception:
+                pass
+            finally:
+                try:
+                    p.end()
+                except Exception:
+                    pass
+
+        def _paint(self, p):
+            try:
+                p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            except Exception:
+                pass
+            w, hgt = max(self.width(), 10), max(self.height(), 10)
+            m = self.ui.model
+            d = float(m.get("d", 0.0))
+            b = float(m.get("b", 0.0))
+            h = float(m.get("h", 0.0))
+            t1 = float(m.get("t1", 0.0))
+            t2 = float(m.get("t2", 0.0))
+            s = float(m.get("s", 0.0))
+            if d <= 0 or b <= 0 or h <= 0:
+                return
+            if self.mode == "section":
+                self._section(p, w, hgt, d, b, h, t1, t2, s, m)
+            else:
+                self._side(p, w, hgt, d, b, h, t1, m)
+
+        def _pen(self, p, rgb, width=1.0, dotted=False):
+            pen = QtGui.QPen(QtGui.QColor(*rgb))
+            pen.setWidthF(width)
+            if dotted:
+                try:
+                    pen.setStyle(_qt("DotLine", 3))
+                except Exception:
+                    pass
+            p.setPen(pen)
+
+        def _section(self, p, w, hgt, d, b, h, t1, t2, s, m):
+            hub_r = d / 2.0 + max(2.0 * h, 0.25 * d)
+            sc = min(w, hgt) * 0.42 / max(hub_r, 1e-6)
+            cx, cy = w / 2.0, hgt / 2.0
+
+            def P(x, y):
+                return QtCore.QPointF(cx + x * sc, cy - y * sc)
+
+            # the hub, the shaft, the bore
+            self._pen(p, PEN_HUB, 1.4)
+            p.drawEllipse(P(-hub_r, hub_r),
+                          hub_r * sc, hub_r * sc)
+            self._pen(p, PEN_SHAFT, 1.6)
+            p.drawEllipse(P(-d / 2.0, d / 2.0), d / 2.0 * sc, d / 2.0 * sc)
+            bore = float(m.get("dh", 0.0) or 0.0)
+            if bore > 0:
+                self._pen(p, PEN_SHAFT, 1.0, True)
+                p.drawEllipse(P(-bore / 2.0, bore / 2.0),
+                              bore / 2.0 * sc, bore / 2.0 * sc)
+            self._pen(p, PEN_AXIS, 1.0, True)
+            p.drawLine(P(-hub_r * 1.05, 0.0), P(hub_r * 1.05, 0.0))
+            p.drawLine(P(0.0, -hub_r * 1.05), P(0.0, hub_r * 1.05))
+
+            # the key, standing on the groove floor at d/2 - t1
+            y0 = d / 2.0 - t1
+            self._pen(p, PEN_KEY, 1.8)
+            poly = QtGui.QPolygonF([P(-b / 2.0, y0), P(b / 2.0, y0),
+                                    P(b / 2.0, y0 + h), P(-b / 2.0, y0 + h)])
+            p.drawPolygon(poly)
+            # the hub groove, standing out of the shaft surface
+            self._pen(p, PEN_HUB, 1.2, True)
+            p.drawPolygon(QtGui.QPolygonF(
+                [P(-b / 2.0, d / 2.0), P(b / 2.0, d / 2.0),
+                 P(b / 2.0, d / 2.0 + t2), P(-b / 2.0, d / 2.0 + t2)]))
+
+            # the two flank heights, which is what the whole calculation
+            # is about
+            fh = K.flank_heights(d, b, h, t1, s)
+            if fh:
+                hs, hh = fh
+                ysurf = math.sqrt(max(d * d - b * b, 0.0)) / 2.0
+                self._pen(p, PEN_DIM if hs > 0 else PEN_WARN, 2.2)
+                p.drawLine(P(b / 2.0, y0 + s), P(b / 2.0, ysurf))
+                self._pen(p, PEN_DIM if hh > 0 else PEN_WARN, 2.2)
+                p.drawLine(P(-b / 2.0, ysurf),
+                           P(-b / 2.0, d / 2.0 + h - t1 - s))
+                tc = self.palette().windowText().color()
+                p.setPen(tc)
+                p.drawText(QtCore.QRectF(4, 4, w - 8, 16),
+                           int(_qt("AlignLeft", 1)),
+                           "h_s %.3f  h_h %.3f mm" % (hs, hh))
+
+        def _side(self, p, w, hgt, d, b, h, t1, m):
+            l = float(m.get("l", 0.0))
+            lg = float(m.get("lg", 0.0)) or l
+            span = max(l, lg) * 1.12
+            sc = min(w / max(span, 1e-6), hgt * 0.5 / max(h * 3.0, 1e-6))
+            cx, cy = w / 2.0, hgt / 2.0
+
+            def P(x, y):
+                return QtCore.QPointF(cx + x * sc, cy - y * sc)
+
+            def outline(pts, rgb, width=1.6):
+                self._pen(p, rgb, width)
+                p.drawPolygon(QtGui.QPolygonF([P(x, y) for (x, y) in pts]))
+
+            # the keyway, then the key in it, both seen from above with
+            # their real ends
+            groove = m.get("groove", K.GROOVE_ROUND_BOTH)
+            outline(_key_profile(b, lg, groove), PEN_SHAFT, 1.2)
+            outline(_key_profile(b, l, groove), PEN_KEY, 1.8)
+            lf = K._lf(l, b, groove)
+            self._pen(p, PEN_DIM, 2.4)
+            p.drawLine(P(-lf / 2.0, -b / 2.0 - b * 0.45),
+                       P(lf / 2.0, -b / 2.0 - b * 0.45))
+            tc = self.palette().windowText().color()
+            p.setPen(tc)
+            p.drawText(QtCore.QRectF(4, 4, w - 8, 16),
+                       int(_qt("AlignLeft", 1)),
+                       "l %.3g   l_f %.3g mm   (%s)" % (l, lf, groove))
+
+    # ================================================= Loading Conditions
+    class _KLoadDlg(QW.QDialog):
+        """The Loading Conditions dialog, as the generator has it: the
+        joint type, the four factors and the tables they come off."""
+
+        def __init__(self, ui):
+            super(_KLoadDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Loading Conditions")
+            m = ui.model
+            lay = QW.QVBoxLayout(self)
+
+            jb = QW.QGroupBox("Joint Type")
+            jf = QW.QFormLayout(jb)
+            self.cb_joint = QW.QComboBox()
+            self.cb_joint.addItems(list(K.JOINTS))
+            self.cb_joint.setCurrentIndex(
+                0 if m.get("joint") == K.JOINT_FIXED else 1)
+            self.cb_joint.setToolTip(
+                "Fixed: pressed or ringed, with no axial movement, and the "
+                "life factor is Kf. Flexible: free to move along the "
+                "shaft, and the life factor is Kw. The page's formulas "
+                "swap exactly those two and nothing else.")
+            self.cb_joint.currentIndexChanged.connect(self._joint_changed)
+            jf.addRow("Joint type", self.cb_joint)
+            lay.addWidget(jb)
+
+            ab = QW.QGroupBox("Ka - Application factor")
+            af = QW.QFormLayout(ab)
+            self.cb_drive = QW.QComboBox()
+            self.cb_drive.addItems(list(K.KA_DRIVES))
+            self.cb_drive.setCurrentIndex(
+                max(0, list(K.KA_DRIVES).index(m.get("drive", "Uniform"))
+                    if m.get("drive") in K.KA_DRIVES else 0))
+            self.cb_drive.currentIndexChanged.connect(self._ka_changed)
+            af.addRow("Drive", self.cb_drive)
+            self.cb_driven = QW.QComboBox()
+            self.cb_driven.addItems(list(K.KA_LOADS))
+            self.cb_driven.setCurrentIndex(
+                max(0, list(K.KA_LOADS).index(m.get("driven", "Uniform"))
+                    if m.get("driven") in K.KA_LOADS else 0))
+            self.cb_driven.currentIndexChanged.connect(self._ka_changed)
+            af.addRow("Type of loading", self.cb_driven)
+            self.sp_ka = _dsp(0.1, 10.0, float(m.get("Ka", 1.0)), 3, 0.1)
+            _grey(self.sp_ka, True)
+            af.addRow("Ka", self.sp_ka)
+            lay.addWidget(ab)
+
+            fb = QW.QGroupBox("Kf - Fatigue-life factor (fixed joints)")
+            ff = QW.QFormLayout(fb)
+            self.sp_cyc = _dsp(1.0, 1e12, float(m.get("cycles", 1e6)), 0,
+                               10000.0)
+            self.sp_cyc.setToolTip(
+                "Number of torque cycles over the service life. The table "
+                "runs 10^4 to 10^7 and is read between the decades in "
+                "logs; outside it the end value is held rather than "
+                "extrapolated.")
+            self.sp_cyc.valueChanged.connect(self._kf_changed)
+            ff.addRow("No. of torque cycles", self.sp_cyc)
+            self.cb_dir = QW.QComboBox()
+            self.cb_dir.addItems(list(K.KF_DIRECTIONS))
+            self.cb_dir.setCurrentIndex(
+                0 if m.get("direction") == "Unidirectional" else 1)
+            self.cb_dir.currentIndexChanged.connect(self._kf_changed)
+            ff.addRow("Direction", self.cb_dir)
+            self.sp_kf = _dsp(0.01, 2.0, float(m.get("Kf", 1.0)), 4, 0.05)
+            _grey(self.sp_kf, True)
+            ff.addRow("Kf", self.sp_kf)
+            lay.addWidget(fb)
+
+            wb = QW.QGroupBox("Kw - Wear-life factor (flexible joints)")
+            wf = QW.QFormLayout(wb)
+            self.sp_rev = _dsp(1e-4, 1e6, float(m.get("revs", 100.0)), 4,
+                               1.0)
+            self.sp_rev.setToolTip(
+                "Total revolutions over the service life, in millions. "
+                "The page says this factor is for flexible joints only, "
+                "so it is live only when the joint type above is "
+                "flexible.")
+            self.sp_rev.valueChanged.connect(self._kw_changed)
+            wf.addRow("Total revolutions [millions]", self.sp_rev)
+            self.sp_kw = _dsp(0.1, 10.0, float(m.get("Kw", 1.0)), 4, 0.1)
+            _grey(self.sp_kw, True)
+            wf.addRow("Kw", self.sp_kw)
+            self.wb = wb
+            lay.addWidget(wb)
+
+            mb = QW.QGroupBox("Km - Load distribution factor")
+            mf = QW.QFormLayout(mb)
+            self.sp_km = _dsp(0.1, 1.0, float(m.get("Km", 1.0)), 3, 0.05)
+            self.sp_km.setToolTip(
+                "One key carries all of its own load, so Km = 1. Two or "
+                "more cannot be cut and fitted accurately enough to share "
+                "equally; the page gives 0.6 to 0.8 and recommends 0.75, "
+                "which is where 'two keys carry 1.5 times one' comes "
+                "from.")
+            mf.addRow("Km", self.sp_km)
+            self.lbl_km = QW.QLabel("")
+            self.lbl_km.setWordWrap(True)
+            mf.addRow("", self.lbl_km)
+            lay.addWidget(mb)
+
+            lay.addLayout(_ok_cancel(self, self._accept))
+            self._joint_changed()
+            self._ka_changed()
+            self._kf_changed()
+            self._kw_changed()
+
+        def _joint_changed(self, *_a):
+            flex = (self.cb_joint.currentText() == K.JOINT_FLEXIBLE)
+            try:
+                self.wb.setEnabled(flex)
+            except Exception:
+                pass
+
+        def _ka_changed(self, *_a):
+            self.sp_ka.setValue(K.ka(self.cb_drive.currentText(),
+                                     self.cb_driven.currentText()))
+
+        def _kf_changed(self, *_a):
+            self.sp_kf.setValue(K.kf(self.sp_cyc.value(),
+                                     self.cb_dir.currentText()))
+
+        def _kw_changed(self, *_a):
+            self.sp_kw.setValue(K.kw(self.sp_rev.value()))
+
+        def _accept(self):
+            m = self.ui.model
+            m["joint"] = self.cb_joint.currentText()
+            m["drive"] = self.cb_drive.currentText()
+            m["driven"] = self.cb_driven.currentText()
+            m["Ka"] = self.sp_ka.value()
+            m["cycles"] = self.sp_cyc.value()
+            m["direction"] = self.cb_dir.currentText()
+            m["Kf"] = self.sp_kf.value()
+            m["revs"] = self.sp_rev.value()
+            m["Kw"] = self.sp_kw.value()
+            m["Km"] = self.sp_km.value()
+            self.accept()
+            try:
+                self.ui.calculate()
+            except Exception:
+                pass
+    # ================================================= the panel
+    class _KUi(object):
+        """Everything the generator shows, on a plain QWidget so it can be
+        hosted in the Task panel or in a floating dialog."""
+
+        def __init__(self, on_done):
+            self.on_done = on_done
+            self.model = K.defaults()
+            self.res = None
+            self.msgs = []
+            # Notes the panel itself has to make are put here and the next
+            # calculation carries them into the Summary. Written straight
+            # into self.msgs they would be thrown away by the
+            # recalculation that follows every edit.
+            self.pending = []
+            self.made = []
+            self.canvases = []
+            self.mat_w = {}
+            self._loading = True
+            self.root = self._build()
+            self._loading = False
+            self.calculate()
+
+        # ---- frame ---------------------------------------------------
+        def _build(self):
+            root = QW.QWidget()
+            lay = QW.QVBoxLayout(root)
+            self.tabs = QW.QTabWidget()
+            self.tabs.addTab(self._design_tab(), "Design")
+            self.tabs.addTab(self._calc_tab(), "Calculation")
+            try:
+                self.tabs.currentChanged.connect(self._tab_changed)
+            except Exception:
+                pass
+            split = QW.QHBoxLayout()
+            split.addWidget(self.tabs, 1)
+            self.results = self._results_pane()
+            split.addWidget(self.results)
+            lay.addLayout(split)
+            self.messages = self._messages_pane()
+            lay.addWidget(self.messages)
+
+            row = QW.QHBoxLayout()
+            self.btn_chev = QW.QPushButton(">>")
+            self.btn_chev.setToolTip("Show or hide the Results pane")
+            self.btn_chev.setMaximumWidth(34)
+            self.btn_chev.clicked.connect(self._toggle_results)
+            row.addWidget(self.btn_chev)
+            self.btn_msg = QW.QPushButton("v")
+            self.btn_msg.setToolTip("Show or hide the Summary of Messages")
+            self.btn_msg.setMaximumWidth(34)
+            self.btn_msg.clicked.connect(self._toggle_messages)
+            row.addWidget(self.btn_msg)
+            bq = QW.QPushButton("Calculate")
+            bq.setToolTip("Run the strength calculation and fill the "
+                          "Results pane")
+            bq.clicked.connect(self.calculate)
+            row.addWidget(bq)
+            row.addStretch(1)
+            ok = QW.QPushButton("OK")
+            ok.setToolTip("Build the key connection and write the "
+                          "calculation to the document")
+            ok.clicked.connect(self._ok)
+            row.addWidget(ok)
+            ca = QW.QPushButton("Cancel")
+            ca.clicked.connect(self._cancel)
+            row.addWidget(ca)
+            lay.addLayout(row)
+            self.results.setVisible(False)
+            self.messages.setVisible(False)
+            return root
+
+        # ---- Design tab ---------------------------------------------
+        def _design_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            top = QW.QHBoxLayout()
+
+            kb = QW.QGroupBox("Key")
+            kf = QW.QFormLayout(kb)
+            self.cb_std = QW.QComboBox()
+            self.cb_std.addItems(list(K.STANDARDS))
+            self.cb_std.setCurrentIndex(
+                max(0, list(K.STANDARDS).index(m.get("std", K.STD_DIN))))
+            self.cb_std.setToolTip(
+                "The standard the section comes from. Inventor takes the "
+                "key itself from Content Center; this carries the section "
+                "tables instead, because a workbench with no content "
+                "library still has to know that a 40 mm shaft takes a "
+                "12 x 8 key.")
+            self.cb_std.currentIndexChanged.connect(self._std_changed)
+            kf.addRow("Key", self.cb_std)
+            self.lbl_sec = QW.QLabel("")
+            self.lbl_sec.setWordWrap(True)
+            kf.addRow("", self.lbl_sec)
+
+            drow = QW.QHBoxLayout()
+            self.sp_d = _dsp(1.0, 2000.0, float(m.get("d", 40.0)), 3, 1.0)
+            self.sp_d.setToolTip(
+                "The shaft diameter. The section for it is picked from "
+                "the standard; where the shaft is outside the standard's "
+                "range nothing is suggested and the section you entered "
+                "stands.")
+            self.sp_d.valueChanged.connect(self._d_changed)
+            drow.addWidget(self.sp_d)
+            self.b_update = QW.QPushButton("Update")
+            self.b_update.setToolTip(
+                "Take the standard section and the length list for the "
+                "shaft diameter as it now stands. It lights up when the "
+                "diameter has moved off the section on the panel.")
+            self.b_update.clicked.connect(self._update_section)
+            drow.addWidget(self.b_update)
+            self.b_measure = QW.QPushButton("Measure")
+            self.b_measure.setToolTip(
+                "Take the diameter from a cylindrical face selected in "
+                "the 3D view.")
+            self.b_measure.clicked.connect(self._measure_d)
+            drow.addWidget(self.b_measure)
+            kf.addRow("Shaft Diameter", drow)
+
+            self.cb_len = QW.QComboBox()
+            self.cb_len.setToolTip(
+                "The lengths this section is made in. The list is the "
+                "standard's own series narrowed to the band for this "
+                "width, so a length that is not made does not appear.")
+            self.cb_len.currentIndexChanged.connect(self._len_changed)
+            kf.addRow("Key Length", self.cb_len)
+
+            self.sp_n = QW.QSpinBox()
+            self.sp_n.setRange(1, 4)
+            self.sp_n.setValue(int(m.get("n_key", 1)))
+            self.sp_n.setToolTip(
+                "Up to four keys. They do not share equally - see Km in "
+                "Loading Conditions - so four keys do not carry four "
+                "times one.")
+            self.sp_n.valueChanged.connect(self._n_changed)
+            kf.addRow("No:", self.sp_n)
+
+            self.cb_angle = QW.QComboBox()
+            self.cb_angle.setToolTip(
+                "The angle between keys. For two you may choose: opposite "
+                "for a steady torque, or 120 degrees for a cyclical one. "
+                "For three and four there is only one sensible answer and "
+                "the panel takes it.")
+            self.cb_angle.currentIndexChanged.connect(self._angle_changed)
+            kf.addRow("Angle", self.cb_angle)
+            top.addWidget(kb)
+
+            sb = QW.QGroupBox("Shaft Groove")
+            sf = QW.QFormLayout(sb)
+            self.cb_src = QW.QComboBox()
+            self.cb_src.addItems(list(K.GROOVE_SOURCES))
+            self.cb_src.setToolTip(
+                "Create New cuts a groove. Select Existing reads one "
+                "already in the document and leaves it alone - the "
+                "generator then fits the key to the groove instead of "
+                "the groove to the key.")
+            self.cb_src.currentIndexChanged.connect(self._src_changed)
+            sf.addRow("", self.cb_src)
+            self.cb_groove = QW.QComboBox()
+            self.cb_groove.addItems(list(K.GROOVES))
+            self.cb_groove.setCurrentIndex(
+                max(0, list(K.GROOVES).index(
+                    m.get("groove", K.GROOVE_ROUND_BOTH))))
+            self.cb_groove.setToolTip(
+                "The groove's ends, which decide how much of the key "
+                "bears: a rounded end is a half-cylinder that carries "
+                "nothing, so both ends rounded costs a whole width of "
+                "bearing length and one end costs half of one.")
+            self.cb_groove.currentIndexChanged.connect(self._groove_changed)
+            sf.addRow("Type", self.cb_groove)
+            self.b_sface = QW.QPushButton("Reference 1 - Cylindrical Face")
+            self.b_sface.setToolTip(
+                "Take the shaft axis, centre and diameter from a "
+                "cylindrical face selected in the 3D view.")
+            self.b_sface.clicked.connect(self._pick_shaft_face)
+            sf.addRow("", self.b_sface)
+            frow = QW.QHBoxLayout()
+            self.b_splane = QW.QPushButton("Reference 2 - Start Plane")
+            self.b_splane.setToolTip(
+                "Take the groove's start from a planar face or work "
+                "plane.")
+            self.b_splane.clicked.connect(self._pick_shaft_plane)
+            frow.addWidget(self.b_splane)
+            self.ck_sflip = QW.QCheckBox("Flip")
+            self.ck_sflip.setToolTip(
+                "Reverse the direction the groove runs from the start "
+                "plane. Live only once a work plane is chosen, as the "
+                "generator has it.")
+            self.ck_sflip.setEnabled(False)
+            self.ck_sflip.stateChanged.connect(self._edited)
+            frow.addWidget(self.ck_sflip)
+            sf.addRow("", frow)
+            self.b_sorient = QW.QPushButton("Orientation")
+            self.b_sorient.setToolTip(
+                "The plane the groove is cut on round the shaft. Left "
+                "alone the generator takes the one the start plane "
+                "implies.")
+            self.b_sorient.clicked.connect(self._pick_orientation)
+            sf.addRow("", self.b_sorient)
+            self.sp_rtool = _dsp(0.1, 200.0, float(m.get("rtool", 8.0)), 3,
+                                 0.5)
+            self.sp_rtool.setToolTip(
+                "The radius of the cutter for a plain groove, which is "
+                "what decides the run-out at its ends. Live only on a "
+                "plain groove.")
+            self.sp_rtool.valueChanged.connect(self._edited)
+            sf.addRow("Radius", self.sp_rtool)
+            top.addWidget(sb)
+            lay.addLayout(top)
+
+            mid = QW.QHBoxLayout()
+            hb = QW.QGroupBox("Hub Groove")
+            hf = QW.QFormLayout(hb)
+            self.b_hface = QW.QPushButton("Reference 1 - Start Face")
+            self.b_hface.setToolTip(
+                "The hub's start or end face. The generator takes the end "
+                "face by itself where it can.")
+            self.b_hface.clicked.connect(self._pick_hub_face)
+            hf.addRow("", self.b_hface)
+            hrow = QW.QHBoxLayout()
+            self.b_hpoint = QW.QPushButton("Reference 2 - Start Point")
+            self.b_hpoint.setToolTip(
+                "A cylindrical edge or a work point that fixes where the "
+                "hub groove begins.")
+            self.b_hpoint.clicked.connect(self._pick_hub_point)
+            hrow.addWidget(self.b_hpoint)
+            self.ck_hflip = QW.QCheckBox("Flip")
+            self.ck_hflip.setEnabled(False)
+            self.ck_hflip.setToolTip(
+                "Reverse the hub groove's direction. Live only once a "
+                "work plane is chosen.")
+            self.ck_hflip.stateChanged.connect(self._edited)
+            hrow.addWidget(self.ck_hflip)
+            hf.addRow("", hrow)
+            self.b_horient = QW.QPushButton("Orientation")
+            self.b_horient.clicked.connect(self._pick_orientation)
+            hf.addRow("", self.b_horient)
+            mid.addWidget(hb)
+
+            gb = QW.QGroupBox("Select Objects to Generate")
+            gf = QW.QVBoxLayout(gb)
+            self.ck_key = QW.QCheckBox("Key")
+            self.ck_key.setChecked(bool(m.get("make_key", True)))
+            self.ck_key.setToolTip("Build the key itself.")
+            self.ck_key.stateChanged.connect(self._gen_changed)
+            gf.addWidget(self.ck_key)
+            self.ck_sgroove = QW.QCheckBox("Shaft Groove")
+            self.ck_sgroove.setChecked(bool(m.get("make_shaft_groove", True)))
+            self.ck_sgroove.setToolTip(
+                "Build the shaft groove as a tool solid to cut your own "
+                "shaft with.")
+            self.ck_sgroove.stateChanged.connect(self._gen_changed)
+            gf.addWidget(self.ck_sgroove)
+            self.ck_hgroove = QW.QCheckBox("Hub Groove")
+            self.ck_hgroove.setChecked(bool(m.get("make_hub_groove", True)))
+            self.ck_hgroove.setToolTip(
+                "Build the hub groove as a tool solid to cut your own hub "
+                "with.")
+            self.ck_hgroove.stateChanged.connect(self._gen_changed)
+            gf.addWidget(self.ck_hgroove)
+            self.lbl_gen = QW.QLabel("")
+            self.lbl_gen.setWordWrap(True)
+            gf.addWidget(self.lbl_gen)
+            gf.addStretch(1)
+            mid.addWidget(gb)
+            lay.addLayout(mid)
+
+            pv = QW.QGroupBox("Graphical Preview")
+            pf = QW.QHBoxLayout(pv)
+            self.cv_section = _KCanvas(self, "section")
+            self.cv_section.setToolTip(
+                "The connection seen along the shaft, drawn from the "
+                "section the calculation is using. The two bars are the "
+                "shaft and hub flank heights - the whole of the general "
+                "calculation is about where those are.")
+            pf.addWidget(self.cv_section)
+            self.cv_side = _KCanvas(self, "side")
+            self.cv_side.setToolTip(
+                "The key and its keyway seen from above, at their real "
+                "lengths and with their real ends. The bar is the "
+                "bearing length left after the rounded ends.")
+            pf.addWidget(self.cv_side)
+            self.canvases = [self.cv_section, self.cv_side]
+            lay.addWidget(pv)
+            lay.addStretch(1)
+
+            self.fill_lengths()
+            self.fill_angles()
+            self._sync_section_label()
+            self._groove_changed()
+            self._gen_changed()
+            self._src_changed()
+            return page
+        # ---- Calculation tab ----------------------------------------
+        def _calc_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            tb = QW.QGroupBox("Type of Strength Calculation")
+            tf = QW.QVBoxLayout(tb)
+            self.rb_calc = []
+            tips = {
+                K.CALC_DESIGN:
+                    "Works out the shortest key that carries the load at "
+                    "the desired safety, and names the shortest standard "
+                    "length at or above it.",
+                K.CALC_CHECK:
+                    "Checks the key, the shaft groove and the hub groove "
+                    "as they stand and reports a safety for each.",
+                K.CALC_SIMPLE:
+                    "The force taken at the shaft radius, no chamfer in "
+                    "the arm, and the bearing height taken as half the "
+                    "key: the shaft and hub flanks are not told apart.",
+            }
+            for name in K.CALCS:
+                rb = QW.QRadioButton(name)
+                rb.setToolTip(tips[name])
+                rb.setChecked(m.get("calc") == name)
+                rb.toggled.connect(self._calc_changed)
+                tf.addWidget(rb)
+                self.rb_calc.append(rb)
+            lay.addWidget(tb)
+
+            row = QW.QHBoxLayout()
+            lb = QW.QGroupBox("Loads")
+            lf = QW.QFormLayout(lb)
+            self.cb_load = QW.QComboBox()
+            self.cb_load.addItems(list(K.LOADS))
+            self.cb_load.setCurrentIndex(
+                max(0, list(K.LOADS).index(m.get("load", K.LOAD_PS_T))))
+            self.cb_load.setToolTip(
+                "Which two of power, speed and torque are yours. The "
+                "third follows and goes grey - it is derived, not typed.")
+            self.cb_load.currentIndexChanged.connect(self._load_changed)
+            lf.addRow("", self.cb_load)
+            self.sp_power = _dsp(0.0, 1e6, float(m.get("power", 0.0)), 4, 1.0)
+            self.sp_power.valueChanged.connect(self._load_edited)
+            lf.addRow("Power [kW]", self.sp_power)
+            self.sp_speed = _dsp(0.0, 1e6, float(m.get("speed", 0.0)), 3, 10.0)
+            self.sp_speed.valueChanged.connect(self._load_edited)
+            lf.addRow("Speed [rpm]", self.sp_speed)
+            self.sp_torque = _dsp(0.0, 1e9, float(m.get("torque", 0.0)), 4,
+                                  10.0)
+            self.sp_torque.valueChanged.connect(self._load_edited)
+            lf.addRow("Torque [N m]", self.sp_torque)
+            row.addWidget(lb)
+
+            db = QW.QGroupBox("Dimensions")
+            df = QW.QFormLayout(db)
+            self.sp_cd = _dsp(1.0, 2000.0, float(m.get("d", 40.0)), 3, 1.0)
+            self.sp_cd.setToolTip(
+                "The same shaft diameter as the Design tab - the two "
+                "follow each other, because they are one shaft.")
+            self.sp_cd.valueChanged.connect(self._cd_changed)
+            df.addRow("Shaft Diameter [mm]", self.sp_cd)
+            self.sp_dh = _dsp(0.0, 2000.0, float(m.get("dh", 0.0)), 3, 1.0)
+            self.sp_dh.setToolTip(
+                "The bore of a hollow shaft; leave it at zero for a solid "
+                "one. It does not change the key, but it changes the "
+                "minimum shaft diameter a great deal.")
+            self.sp_dh.valueChanged.connect(self._edited)
+            df.addRow("Hollow Shaft Inner Diameter [mm]", self.sp_dh)
+            srow = QW.QHBoxLayout()
+            self.sp_b = _dsp(0.5, 300.0, float(m.get("b", 0.0)), 3, 0.5)
+            self.sp_b.valueChanged.connect(self._section_edited)
+            srow.addWidget(self.sp_b)
+            self.sp_h = _dsp(0.5, 300.0, float(m.get("h", 0.0)), 3, 0.5)
+            self.sp_h.valueChanged.connect(self._section_edited)
+            srow.addWidget(self.sp_h)
+            df.addRow("Key Size b x h [mm]", srow)
+            trow = QW.QHBoxLayout()
+            self.sp_t1 = _dsp(0.1, 200.0, float(m.get("t1", 0.0)), 3, 0.1)
+            self.sp_t1.setToolTip(
+                "The groove depth in the shaft, measured off the shaft "
+                "surface. It sets where the key's bottom sits and so how "
+                "the key's height is split between the two flanks.")
+            self.sp_t1.valueChanged.connect(self._section_edited)
+            trow.addWidget(self.sp_t1)
+            self.sp_t2 = _dsp(0.1, 200.0, float(m.get("t2", 0.0)), 3, 0.1)
+            self.sp_t2.setToolTip(
+                "The groove depth in the hub. The standard sets it so "
+                "that t1 + t2 clears the key by a tenth or so of a "
+                "millimetre.")
+            self.sp_t2.valueChanged.connect(self._section_edited)
+            trow.addWidget(self.sp_t2)
+            df.addRow("Groove Depth t1 / t2 [mm]", trow)
+            self.sp_s = _dsp(0.0, 10.0, float(m.get("s", 0.0)), 3, 0.05)
+            self.sp_s.setToolTip(
+                "The key's edge chamfer. It comes off both flanks, so it "
+                "costs bearing height twice.")
+            self.sp_s.valueChanged.connect(self._section_edited)
+            df.addRow("Chamfer s [mm]", self.sp_s)
+            self.sp_l = _dsp(1.0, 2000.0, float(m.get("l", 0.0)), 3, 1.0)
+            self.sp_l.setToolTip(
+                "The key length. The Design tab picks it off the standard "
+                "list; typed here it may be any length, and the Summary "
+                "says when it is not a standard one.")
+            self.sp_l.valueChanged.connect(self._l_edited)
+            df.addRow("Key Length [mm]", self.sp_l)
+            self.sp_lg = _dsp(1.0, 2000.0, float(m.get("lg", 0.0)), 3, 1.0)
+            self.sp_lg.setToolTip(
+                "The keyway length. Longer than the key and the key can "
+                "slide along the shaft; the Summary says so.")
+            self.sp_lg.valueChanged.connect(self._edited)
+            df.addRow("Keyway Length [mm]", self.sp_lg)
+            row.addWidget(db)
+            lay.addLayout(row)
+
+            mrow = QW.QHBoxLayout()
+            for tag, title, shear in (("key", "Key Material", False),
+                                      ("shaft", "Shaft Material", True),
+                                      ("hub", "Hub Material", False)):
+                mrow.addWidget(self._mat_group(tag, title, shear))
+            lay.addLayout(mrow)
+
+            jb = QW.QGroupBox("Joint Properties")
+            jf = QW.QFormLayout(jb)
+            self.sp_nk = QW.QSpinBox()
+            self.sp_nk.setRange(1, 4)
+            self.sp_nk.setValue(int(m.get("n_key", 1)))
+            self.sp_nk.setToolTip(
+                "The same number of keys as the Design tab. Two keys are "
+                "taken to carry 1.5 times one, not twice.")
+            self.sp_nk.valueChanged.connect(self._nk_changed)
+            jf.addRow("Key Number", self.sp_nk)
+            self.sp_sv = _dsp(1.0, 6.0, float(m.get("Sv", 1.5)), 3, 0.1)
+            self.sp_sv.setToolTip(
+                "Desired safety, chosen between 1.5 and 3 on the accuracy "
+                "of what you know: 1.3 to 1.5 where the inputs and the "
+                "material are known well and the joint is unimportant, "
+                "1.8 to 2.5 where they are not and the joint matters.")
+            self.sp_sv.valueChanged.connect(self._edited)
+            jf.addRow("Desired Safety", self.sp_sv)
+            self.b_load = QW.QPushButton("Loading Conditions")
+            self.b_load.setToolTip(
+                "The joint type and the four factors: Ka from the drive "
+                "and the load, Kf from the torque cycles, Kw from the "
+                "revolutions, Km from the number of keys.")
+            self.b_load.clicked.connect(self._loading_dlg)
+            jf.addRow("", self.b_load)
+            self.lbl_fac = QW.QLabel("")
+            self.lbl_fac.setWordWrap(True)
+            jf.addRow("", self.lbl_fac)
+            lay.addWidget(jb)
+            lay.addStretch(1)
+            self._load_changed()
+            return page
+
+        def _mat_group(self, tag, title, shear):
+            m = self.model
+            box = QW.QGroupBox(title)
+            f = QW.QFormLayout(box)
+            cb = QW.QComboBox()
+            cb.addItems([r[0] for r in K.MATERIALS])
+            cur = m.get("mat_" + tag)
+            try:
+                cb.setCurrentIndex([r[0] for r in K.MATERIALS].index(cur))
+            except ValueError:
+                pass
+            cb.setToolTip(
+                "A row from the material database. Pick one and the "
+                "fields below go grey and carry its figures; clear the "
+                "box beside a field and your own number goes in and is "
+                "kept when the material changes.")
+            cb.currentIndexChanged.connect(
+                lambda *_a, t=tag: self._mat_changed(t))
+            f.addRow("Material", cb)
+            ck = QW.QCheckBox("From database")
+            ck.setChecked(True)
+            ck.setToolTip(
+                "Ticked, the fields carry the database row and are "
+                "read-only. Cleared, they are yours - which is what the "
+                "producer's own data sheet is for.")
+            ck.stateChanged.connect(lambda *_a, t=tag: self._mat_db(t))
+            f.addRow("", ck)
+            sp_p = _dsp(1.0, 2000.0, float(m.get("pD_" + tag, 100.0)), 3, 5.0)
+            sp_p.setToolTip(
+                "Allowable pressure. The flank is checked against the "
+                "lower of this and the key's own, because the softer of "
+                "the two is what yields.")
+            sp_p.valueChanged.connect(lambda *_a, t=tag: self._mat_edited(t))
+            f.addRow("Allowable Pressure [MPa]", sp_p)
+            sp_t = None
+            if shear:
+                sp_t = _dsp(1.0, 2000.0,
+                            float(m.get("tauA_shaft", 50.0)), 3, 5.0)
+                sp_t.setToolTip(
+                    "Allowable shear stress. This sizes the minimum shaft "
+                    "diameter in torsion and nothing else - it is not "
+                    "what the key is checked against.")
+                sp_t.valueChanged.connect(
+                    lambda *_a, t=tag: self._mat_edited(t))
+                f.addRow("Allowable Shear Stress [MPa]", sp_t)
+            self.mat_w[tag] = {"cb": cb, "ck": ck, "p": sp_p, "t": sp_t}
+            self._mat_changed(tag)
+            return box
+
+        # ---- panes ---------------------------------------------------
+        def _results_pane(self):
+            box = QW.QGroupBox("Results")
+            v = QW.QVBoxLayout(box)
+            self.res_tree = QW.QTreeWidget()
+            self.res_tree.setColumnCount(3)
+            self.res_tree.setHeaderLabels(["Quantity", "Value", "Unit"])
+            for i, wd in enumerate((260, 100, 54)):
+                try:
+                    self.res_tree.setColumnWidth(i, wd)
+                except Exception:
+                    pass
+            v.addWidget(self.res_tree)
+            self.res_verdict = QW.QLabel("")
+            self.res_verdict.setWordWrap(True)
+            v.addWidget(self.res_verdict)
+            try:
+                box.setMinimumWidth(440)
+            except Exception:
+                pass
+            return box
+
+        def _messages_pane(self):
+            box = QW.QGroupBox("Summary of Messages")
+            v = QW.QVBoxLayout(box)
+            self.msg_box = QW.QPlainTextEdit()
+            self.msg_box.setReadOnly(True)
+            self.msg_box.setMinimumHeight(110)
+            v.addWidget(self.msg_box)
+            return box
+
+        def _toggle_results(self):
+            self.results.setVisible(not self.results.isVisible())
+            self.btn_chev.setText("<<" if self.results.isVisible() else ">>")
+
+        def _toggle_messages(self):
+            self.messages.setVisible(not self.messages.isVisible())
+            self.btn_msg.setText("^" if self.messages.isVisible() else "v")
+
+        def note(self, txt):
+            self.msgs = [txt]
+            self._show_messages()
+
+        def say(self, txt):
+            """Put a line at the FRONT of the Summary and keep the rest.
+
+            note() replaces the Summary. That is right for a message that
+            stands alone, and wrong for one that points at the Summary -
+            "nothing was built, see the messages above" used to erase the
+            messages above and leave the user reading a sentence about a
+            list that was no longer there."""
+            self.msgs = [txt] + list(self.msgs)
+            self._show_messages()
+            if not self.messages.isVisible():
+                self._toggle_messages()
+
+        def _tab_changed(self, *_a):
+            """The two tabs show different Results rows, as the generator
+            does: the Design tab the dimensions, the Calculation tab the
+            strength."""
+            self._show_results(self.res)
+        # ---- Design tab handlers -------------------------------------
+        def _sync_section_label(self):
+            m = self.model
+            sec = K.section(m.get("std", K.STD_DIN), float(m.get("d", 0.0)))
+            if sec is None:
+                rows = K.table(m.get("std", K.STD_DIN))
+                self.lbl_sec.setText(
+                    "%.4g mm is outside %s, which runs from over %.4g to "
+                    "%.4g mm. The section on the Calculation tab stands as "
+                    "you set it."
+                    % (float(m.get("d", 0.0)), m.get("std", K.STD_DIN),
+                       rows[0][0], rows[-1][1]))
+            else:
+                self.lbl_sec.setText(
+                    "%s: %g x %g, groove %g / %g mm, chamfer %g mm "
+                    "(shaft over %g up to %g mm)"
+                    % (m.get("std", K.STD_DIN), sec["b"], sec["h"],
+                       sec["t1"], sec["t2"], sec["s"],
+                       sec["band"][0], sec["band"][1]))
+            off = sec is not None and (abs(sec["b"] - float(m.get("b", 0))) > 1e-9
+                                       or abs(sec["h"] - float(m.get("h", 0))) > 1e-9)
+            try:
+                self.b_update.setEnabled(bool(off))
+            except Exception:
+                pass
+
+        def fill_lengths(self):
+            """The length list for the section on the panel."""
+            was = self._loading
+            self._loading = True
+            try:
+                m = self.model
+                ls = K.lengths(m.get("std", K.STD_DIN), float(m.get("b", 0)))
+                self.cb_len.clear()
+                self.cb_len.addItems(["%g" % x for x in ls])
+                cur = float(m.get("l", 0.0))
+                best = min(range(len(ls)), key=lambda i: abs(ls[i] - cur)) \
+                    if ls else -1
+                if best >= 0:
+                    self.cb_len.setCurrentIndex(best)
+                self._lengths = ls
+            finally:
+                self._loading = was
+
+        def fill_angles(self):
+            was = self._loading
+            self._loading = True
+            try:
+                n = int(self.model.get("n_key", 1))
+                angs = K.angles_for(n)
+                self.cb_angle.clear()
+                self.cb_angle.addItems(["%g" % a for a in angs])
+                cur = float(self.model.get("angle", 0.0))
+                best = min(range(len(angs)),
+                           key=lambda i: abs(angs[i] - cur))
+                self.cb_angle.setCurrentIndex(best)
+                self.model["angle"] = angs[best]
+                # the page says the angle may be chosen for two keys and
+                # is taken automatically for the rest
+                self.cb_angle.setEnabled(n == 2)
+            finally:
+                self._loading = was
+
+        def _std_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["std"] = self.cb_std.currentText()
+            self._update_section(force=True)
+            if self.model["std"] in (K.STD_ANSI_SQ, K.STD_ANSI_RE):
+                self.pending.append(
+                    "The ANSI B17.1 sections are the standard's inch sizes "
+                    "converted to millimetres, not a metric standard of "
+                    "their own. A 1/4 inch key is 6.35 mm and will not "
+                    "interchange with a 6 mm one.")
+            self.calculate()
+
+        def _d_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["d"] = self.sp_d.value()
+            was = self._loading
+            self._loading = True
+            try:
+                self.sp_cd.setValue(self.model["d"])
+            finally:
+                self._loading = was
+            self._sync_section_label()
+            self.calculate()
+
+        def _cd_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["d"] = self.sp_cd.value()
+            was = self._loading
+            self._loading = True
+            try:
+                self.sp_d.setValue(self.model["d"])
+            finally:
+                self._loading = was
+            self._sync_section_label()
+            self.calculate()
+
+        def _update_section(self, force=False):
+            """Take the standard section for the diameter as it stands."""
+            m = self.model
+            sec = K.section(m.get("std", K.STD_DIN), float(m.get("d", 0.0)))
+            if sec is None:
+                if not force:
+                    self.note("There is no standard section for a %.4g mm "
+                              "shaft in %s, so nothing was changed."
+                              % (float(m.get("d", 0.0)),
+                                 m.get("std", K.STD_DIN)))
+                return
+            m.update({"b": sec["b"], "h": sec["h"], "t1": sec["t1"],
+                      "t2": sec["t2"], "s": sec["s"]})
+            was = self._loading
+            self._loading = True
+            try:
+                self.sp_b.setValue(sec["b"]); self.sp_h.setValue(sec["h"])
+                self.sp_t1.setValue(sec["t1"]); self.sp_t2.setValue(sec["t2"])
+                self.sp_s.setValue(sec["s"])
+            finally:
+                self._loading = was
+            self.fill_lengths()
+            ls = getattr(self, "_lengths", [])
+            if ls and float(m.get("l", 0.0)) not in ls:
+                m["l"] = ls[min(len(ls) - 1, max(0, len(ls) // 2))]
+                was = self._loading
+                self._loading = True
+                try:
+                    self.sp_l.setValue(m["l"])
+                    self.cb_len.setCurrentIndex(ls.index(m["l"]))
+                finally:
+                    self._loading = was
+            if float(m.get("lg", 0.0)) < float(m.get("l", 0.0)):
+                m["lg"] = m["l"]
+                was = self._loading
+                self._loading = True
+                try:
+                    self.sp_lg.setValue(m["lg"])
+                finally:
+                    self._loading = was
+            self._sync_section_label()
+            if not force:
+                self.calculate()
+
+        def _measure_d(self):
+            d = self._selected_diameter()
+            if d is None:
+                self.note("Select a cylindrical face in the 3D view and "
+                          "press Measure again. Nothing was changed.")
+                return
+            self.sp_d.setValue(d)
+            self.pending.append(
+                "The shaft diameter %.4g mm was measured off the selected "
+                "face." % d)
+            self._update_section(force=True)
+            self.calculate()
+
+        def _selected_diameter(self):
+            try:
+                sel = FreeCADGui.Selection.getSelectionEx()
+            except Exception:
+                return None
+            for s in sel or []:
+                for sub in (s.SubObjects or []):
+                    try:
+                        surf = sub.Surface
+                        if surf.__class__.__name__ == "Cylinder":
+                            return 2.0 * float(surf.Radius)
+                    except Exception:
+                        continue
+            return None
+
+        def _len_changed(self, *_a):
+            if self._loading:
+                return
+            ls = getattr(self, "_lengths", [])
+            i = self.cb_len.currentIndex()
+            if 0 <= i < len(ls):
+                self.model["l"] = ls[i]
+                was = self._loading
+                self._loading = True
+                try:
+                    self.sp_l.setValue(ls[i])
+                    if float(self.model.get("lg", 0.0)) < ls[i]:
+                        self.model["lg"] = ls[i]
+                        self.sp_lg.setValue(ls[i])
+                finally:
+                    self._loading = was
+                self.calculate()
+
+        def _l_edited(self, *_a):
+            if self._loading:
+                return
+            self.model["l"] = self.sp_l.value()
+            ls = getattr(self, "_lengths", [])
+            was = self._loading
+            self._loading = True
+            try:
+                if ls:
+                    best = min(range(len(ls)),
+                               key=lambda i: abs(ls[i] - self.model["l"]))
+                    self.cb_len.setCurrentIndex(best)
+            finally:
+                self._loading = was
+            if ls and abs(self.model["l"] - min(
+                    ls, key=lambda x: abs(x - self.model["l"]))) > 1e-9:
+                self.pending.append(
+                    "%.4g mm is not a length this section is made in. The "
+                    "calculation uses it; the nearest standard lengths are "
+                    "%s mm." % (self.model["l"], ", ".join(
+                        "%g" % x for x in sorted(
+                            ls, key=lambda x: abs(x - self.model["l"]))[:3])))
+            self.calculate()
+
+        def _n_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["n_key"] = int(self.sp_n.value())
+            self.model["Km"] = K.km(self.model["n_key"])
+            was = self._loading
+            self._loading = True
+            try:
+                self.sp_nk.setValue(self.model["n_key"])
+            finally:
+                self._loading = was
+            self.fill_angles()
+            self.calculate()
+
+        def _nk_changed(self, *_a):
+            if self._loading:
+                return
+            self.model["n_key"] = int(self.sp_nk.value())
+            self.model["Km"] = K.km(self.model["n_key"])
+            was = self._loading
+            self._loading = True
+            try:
+                self.sp_n.setValue(self.model["n_key"])
+            finally:
+                self._loading = was
+            self.fill_angles()
+            self.calculate()
+
+        def _angle_changed(self, *_a):
+            if self._loading:
+                return
+            try:
+                self.model["angle"] = float(self.cb_angle.currentText())
+            except Exception:
+                pass
+            self.calculate()
+
+        def _src_changed(self, *_a):
+            existing = (self.cb_src.currentText() == K.EXISTING_GROOVE)
+            self.model["source"] = self.cb_src.currentText()
+            # Picking an existing groove means its type and its size are
+            # the groove's, not the panel's: the generator fits the key to
+            # the groove. So those controls go dead rather than pretending.
+            for w in (self.cb_groove, self.sp_rtool):
+                try:
+                    w.setEnabled(not existing)
+                except Exception:
+                    pass
+            try:
+                self.b_sface.setEnabled(not existing)
+                self.ck_sgroove.setEnabled(not existing)
+                if existing:
+                    self.ck_sgroove.setChecked(False)
+            except Exception:
+                pass
+            if not self._loading:
+                if existing:
+                    self.pending.append(
+                        "Select Existing: the groove already in the "
+                        "document is left alone and the key is fitted to "
+                        "it, so the groove type and the cutter radius are "
+                        "not the panel's to set and no shaft groove is "
+                        "generated.")
+                self.calculate()
+
+        def _groove_changed(self, *_a):
+            self.model["groove"] = self.cb_groove.currentText()
+            plain = (self.model["groove"] == K.GROOVE_PLAIN)
+            try:
+                self.sp_rtool.setEnabled(plain)
+            except Exception:
+                pass
+            if not self._loading:
+                self.calculate()
+
+        def _gen_changed(self, *_a):
+            m = self.model
+            m["make_key"] = self.ck_key.isChecked()
+            m["make_shaft_groove"] = self.ck_sgroove.isChecked()
+            m["make_hub_groove"] = self.ck_hgroove.isChecked()
+            on = [n for n, v in (("key", m["make_key"]),
+                                 ("shaft groove", m["make_shaft_groove"]),
+                                 ("hub groove", m["make_hub_groove"])) if v]
+            self.lbl_gen.setText(
+                "Nothing is built; the calculation still runs."
+                if not on else
+                "Builds: %s. The grooves are tool solids to cut your own "
+                "shaft and hub with - there is no shaft in this document "
+                "to cut." % ", ".join(on))
+            if not self._loading:
+                self._redraw()
+
+        def _pick_shaft_face(self):
+            d = self._selected_diameter()
+            if d is None:
+                self.note("Select a cylindrical face in the 3D view and "
+                          "press Reference 1 again.")
+                return
+            self.sp_d.setValue(d)
+            self.pending.append(
+                "Reference 1: the shaft is %.4g mm across the selected "
+                "cylindrical face, and the key connection is placed on "
+                "its axis." % d)
+            self._update_section(force=True)
+            self.calculate()
+
+        def _pick_shaft_plane(self):
+            self._pick_plane("shaft", self.ck_sflip)
+
+        def _pick_hub_face(self):
+            self._pick_plane("hub", self.ck_hflip)
+
+        def _pick_hub_point(self):
+            self._pick_plane("hub point", self.ck_hflip)
+
+        def _pick_plane(self, what, flip_box):
+            try:
+                sel = FreeCADGui.Selection.getSelectionEx()
+            except Exception:
+                sel = None
+            if not sel:
+                self.note("Select a planar face, a work plane or a work "
+                          "point in the 3D view and press the button "
+                          "again.")
+                return
+            try:
+                flip_box.setEnabled(True)
+            except Exception:
+                pass
+            self.pending.append(
+                "The %s reference was taken from the selection. Flip is "
+                "now live, as the generator has it once a plane is "
+                "chosen." % what)
+            self.calculate()
+
+        def _pick_orientation(self):
+            self.pending.append(
+                "The orientation plane is taken automatically from the "
+                "start reference, which is what the generator does unless "
+                "it cannot work one out.")
+            self.calculate()
+
+        # ---- Calculation tab handlers --------------------------------
+        def _calc_changed(self, *_a):
+            if self._loading:
+                return
+            for rb in self.rb_calc:
+                if rb.isChecked():
+                    self.model["calc"] = rb.text()
+            self.calculate()
+
+        def _load_changed(self, *_a):
+            """Grey out whichever of the three is derived. Which one is
+            yours and which two follow is the whole content of this
+            group."""
+            mode = self.cb_load.currentText()
+            self.model["load"] = mode
+            derived = {K.LOAD_PS_T: self.sp_torque,
+                       K.LOAD_TS_P: self.sp_power,
+                       K.LOAD_PT_N: self.sp_speed}.get(mode)
+            for w in (self.sp_power, self.sp_speed, self.sp_torque):
+                _grey(w, w is derived)
+            if not self._loading:
+                self.calculate()
+
+        def _load_edited(self, *_a):
+            if self._loading:
+                return
+            self.model["power"] = self.sp_power.value()
+            self.model["speed"] = self.sp_speed.value()
+            self.model["torque"] = self.sp_torque.value()
+            self.calculate()
+
+        def _section_edited(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            m["b"] = self.sp_b.value(); m["h"] = self.sp_h.value()
+            m["t1"] = self.sp_t1.value(); m["t2"] = self.sp_t2.value()
+            m["s"] = self.sp_s.value()
+            self._sync_section_label()
+            self.fill_lengths()
+            self.calculate()
+
+        def _edited(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            m["dh"] = self.sp_dh.value()
+            m["lg"] = self.sp_lg.value()
+            m["Sv"] = self.sp_sv.value()
+            m["rtool"] = self.sp_rtool.value()
+            self.calculate()
+
+        def _mat_changed(self, tag):
+            w = self.mat_w.get(tag)
+            if not w:
+                return
+            row = K.material(w["cb"].currentText())
+            if row is None:
+                return
+            self.model["mat_" + tag] = row["name"]
+            was = self._loading
+            self._loading = True
+            try:
+                if w["ck"].isChecked():
+                    w["p"].setValue(row["pD"])
+                    if w["t"] is not None:
+                        w["t"].setValue(row["tauA"])
+            finally:
+                self._loading = was
+            self._mat_db(tag)
+            if not self._loading:
+                self.calculate()
+
+        def _mat_db(self, tag):
+            """Grey and lock the fields that carry database data; a
+            cleared box hands them back."""
+            for t, w in self.mat_w.items():
+                if t not in self.mat_w:
+                    continue
+                locked = w["ck"].isChecked()
+                _grey(w["p"], locked)
+                if w["t"] is not None:
+                    _grey(w["t"], locked)
+            self._mat_edited(tag)
+
+        def _mat_edited(self, tag=None):
+            m = self.model
+            for t, w in self.mat_w.items():
+                m["pD_" + t] = w["p"].value()
+                if w["t"] is not None:
+                    m["tauA_" + t] = w["t"].value()
+            if not self._loading:
+                self.calculate()
+
+        def _loading_dlg(self):
+            dlg = self._load_dlg()
+            try:
+                dlg.exec_()
+            except Exception:
+                dlg.show()
+
+        def _load_dlg(self):
+            """The maker, kept apart from the opener so a test can drive
+            the dialog without an event loop."""
+            return _KLoadDlg(self)
+
+        # ---- calculate ----------------------------------------------
+        def calculate(self, *_a):
+            if self._loading:
+                return
+            try:
+                self._calculate()
+            except Exception as e:
+                self.msgs = ["The calculation stopped: %s" % e]
+                self.res = None
+                self._show_results(None)
+                self._show_messages()
+
+        def _calculate(self):
+            m = self.model
+            r, msgs = K.check(m)
+            self.res = r if r.get("rows") else None
+            self.msgs = list(self.pending) + list(msgs)
+            self.pending = []
+            self._sync_loads()
+            self._show_results(self.res)
+            self._show_messages()
+            self._redraw()
+            K_, kname = K._klife(m)
+            self.lbl_fac.setText(
+                "Ka %.3g, %s %.4g, Km %.3g, Sv %.3g  (%s joint)"
+                % (float(m.get("Ka", 1.0)), kname, K_,
+                   float(m.get("Km", 1.0)), float(m.get("Sv", 1.5)),
+                   m.get("joint", K.JOINT_FIXED).lower()))
+
+        def _sync_loads(self):
+            """Write the derived load back onto its grey field."""
+            was = self._loading
+            self._loading = True
+            try:
+                m = self.model
+                self.sp_power.setValue(float(m.get("power", 0.0)))
+                self.sp_speed.setValue(float(m.get("speed", 0.0)))
+                self.sp_torque.setValue(float(m.get("torque", 0.0)))
+            finally:
+                self._loading = was
+
+        def _redraw(self):
+            for c in self.canvases:
+                try:
+                    c.update()
+                except Exception:
+                    pass
+
+        def _show_results(self, r):
+            self.res_tree.clear()
+            if not r or not r.get("rows"):
+                self.res_verdict.setText(
+                    "Nothing is calculated: see the Summary of Messages.")
+                return
+            rows = r["rows"]
+            design = (self.tabs.currentIndex() == 0)
+            top = QW.QTreeWidgetItem(["Results", "", ""])
+            self.res_tree.addTopLevelItem(top)
+            if design:
+                m = self.model
+                for key, lab, sym, unit in K.DESIGN_ROWS:
+                    v = m.get(key)
+                    if v is None:
+                        continue
+                    txt = v if isinstance(v, str) else (
+                        "%g" % v if float(v) == int(float(v))
+                        else "%.3f" % float(v))
+                    top.addChild(QW.QTreeWidgetItem([lab, txt, unit]))
+            else:
+                for key, lab, sym, unit in K.RESULT_ROWS:
+                    if key not in rows:
+                        continue
+                    top.addChild(QW.QTreeWidgetItem(
+                        [lab, "%.4f" % rows[key], unit]))
+            try:
+                top.setExpanded(True)
+            except Exception:
+                pass
+            extra = QW.QTreeWidgetItem(
+                ["Beyond the generator's own rows", "", ""])
+            self.res_tree.addTopLevelItem(extra)
+            for key, lab, sym, unit in K.EXTRA_ROWS:
+                if key not in rows:
+                    continue
+                extra.addChild(QW.QTreeWidgetItem(
+                    [lab, "%.4f" % rows[key], unit]))
+            try:
+                extra.setExpanded(not design)
+            except Exception:
+                pass
+            safeties = [(n, rows[k]) for k, n in
+                        (("key_S", "key"), ("shaft_S", "shaft groove"),
+                         ("hub_S", "hub groove")) if k in rows]
+            if not safeties:
+                self.res_verdict.setText(
+                    "No strength check: there is no allowable pressure to "
+                    "check against.")
+            else:
+                nm, worst = min(safeties, key=lambda x: x[1])
+                self.res_verdict.setText(
+                    "Strength check %s: the %s is tightest at %.2f against "
+                    "a desired %.2f."
+                    % ("passed" if r.get("ok") else "FAILS", nm, worst,
+                       float(self.model.get("Sv", 1.5))))
+
+        def _show_messages(self):
+            self.msg_box.setPlainText("\n\n".join(self.msgs))
+
+        # ---- OK / Cancel ---------------------------------------------
+        def _ok(self):
+            doc = FreeCAD.ActiveDocument
+            self.calculate()
+            r = self.res
+            if r is None or not r.get("rows"):
+                self.say("Nothing was built: the connection does not "
+                         "calculate. The reason is below.")
+                return
+            made, notes = _key_build(doc, self.model, r)
+            self.made = made
+            if doc is not None:
+                try:
+                    rows = []
+                    for key, lab, sym, unit in (K.RESULT_ROWS
+                                                + K.EXTRA_ROWS):
+                        if key in r["rows"]:
+                            rows.append((lab, r["rows"][key], unit))
+                    _sheet_out(doc, "KeyConnection",
+                               "PARALLEL KEY %g x %g x %g on a %g mm "
+                               "shaft, T = %.4g N.m"
+                               % (float(self.model.get("b", 0)),
+                                  float(self.model.get("h", 0)),
+                                  float(self.model.get("l", 0)),
+                                  float(self.model.get("d", 0)),
+                                  float(self.model.get("torque", 0))),
+                               ["Quantity", "Value", "Unit"], rows)
+                except Exception as e:
+                    notes.append("The results sheet could not be written: "
+                                 "%s" % e)
+                try:
+                    doc.recompute()
+                except Exception:
+                    pass
+            if notes:
+                self.msgs.extend(notes)
+                self._show_messages()
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+        def _cancel(self):
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+    class _KTask(object):
+        """Docked Task-panel host, beside the 3D view where it belongs."""
+
+        def __init__(self):
+            self.ui = _KUi(self._done)
+            self.form = self.ui.root
+
+        def _done(self):
+            _close_task_dialog()
+
+        def getStandardButtons(self):
+            return 0                  # the panel carries its own buttons
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def accept(self):
+            _close_task_dialog(); return True
+
+        def reject(self):
+            _close_task_dialog(); return True
+
+    class _KDialog(QW.QDialog):
+        """Floating fallback for when the Task panel is unavailable."""
+
+        def __init__(self):
+            super(_KDialog, self).__init__(_mw())
+            self.setWindowTitle("Parallel Key Connection Generator")
+            self.ui = _KUi(self.close)
+            v = QW.QVBoxLayout(self)
+            v.addWidget(self.ui.root)
+            try:
+                self.resize(1180, 900)
+            except Exception:
+                pass
+
+    return _KUi, _KTask, _KDialog
+
+
 class KeyDIN6885:
+    """The Parallel Key Connection Generator: pick the standard section
+    for the shaft, lay the key and both grooves out, and check the key,
+    the shaft groove and the hub groove each against its own material -
+    by the published general calculation, which puts the force where the
+    two flanks actually are, or by the simplified one, which does not."""
+
     def GetResources(self):
-        return {"Pixmap": _icon("key"), "MenuText": "Parallel Key (DIN 6885)",
-                "ToolTip": "Bearing pressure and shear in a parallel key, "
-                           "with the standard section for the shaft.",
+        return {"Pixmap": _icon("key"),
+                "MenuText": "Parallel Key Connection",
+                "ToolTip": "Parallel Key Connection Generator - DIN 6885 "
+                           "and ANSI B17.1 sections, up to four keys, the "
+                           "three groove types, fixed or flexible joints "
+                           "with the four loading factors, three "
+                           "materials, the design and check calculations, "
+                           "and the key and groove tools built in the "
+                           "document.",
                 "Accel": "M, K"}
 
     def IsActive(self):
         return True
 
     def Activated(self):
-        doc = FreeCAD.ActiveDocument
-        vals = form_dialog("Parallel Key (DIN 6885)", [
-            {"key": "_i", "kind": "info", "default":
-             "The tangential force at the shaft surface is F = 2T/d. It "
-             "bears on the key's flank over the carrying height and shears "
-             "across its width - and it is almost always the BEARING "
-             "pressure on the weaker of shaft and hub that governs, not the "
-             "shear.\n\nA round-ended key loses one width of its length to "
-             "the ends. Two keys do not share equally: DIN 6892 allows 0.75, "
-             "because neither the fits nor the cutting are good enough to "
-             "make them.\n\nLeave the section at 0 to use the DIN 6885-1 "
-             "size for the shaft."},
-            {"key": "T", "label": "Torque T (N.m)", "kind": "float",
-             "default": 250.0},
-            {"key": "d", "label": "Shaft diameter d (mm)", "kind": "float",
-             "default": 40.0},
-            {"key": "b", "label": "Key width b (mm, 0 = standard)",
-             "kind": "float", "default": 0.0},
-            {"key": "h", "label": "Key height h (mm, 0 = standard)",
-             "kind": "float", "default": 0.0},
-            {"key": "l", "label": "Key length l (mm)", "kind": "float",
-             "default": 56.0},
-            {"key": "kind", "label": "Form", "kind": "combo",
-             "options": ["A - round ended", "B - square ended"],
-             "default": "A - round ended"},
-            {"key": "z", "label": "Number of keys", "kind": "int",
-             "default": 1, "min": 1, "max": 3},
-            {"key": "pzul", "label": "Permissible bearing pressure (N/mm2)",
-             "kind": "float", "default": 110.0},
-            {"key": "tzul", "label": "Permissible shear (N/mm2)",
-             "kind": "float", "default": 90.0},
-        ])
-        if not vals:
+        if keymod is None:
+            err("The key module could not be loaded, so the generator "
+                "cannot open."); return
+        try:
+            _KUi, _KTask, _KDialog = _key_classes()
+        except Exception as e:
+            err("The key panel could not be built:\n\n%s" % e); return
+        if _cfd_dock(lambda: _KTask()):
             return
-        d = max(1e-6, vals["d"]); T = vals["T"] * 1e3      # N.mm
-        b = vals["b"]; h = vals["h"]
-        sb, sh = _key_suggest(d)
-        used_std = False
-        if b <= 0 or h <= 0:
-            b, h = sb, sh; used_std = True
-        res = _key_check(T, d, b, h, vals["l"], vals["kind"], int(vals["z"]))
-        if res is None:
-            err("Those dimensions give no effective bearing length - a "
-                "round-ended key must be longer than it is wide."); return
-        pres, tau, leff = res
-        up = pres / max(vals["pzul"], 1e-9)
-        ut = tau / max(vals["tzul"], 1e-9)
-        msgs = []
-        if (b, h) != (sb, sh):
-            msgs.append("DIN 6885-1 for a %.0f mm shaft is %d x %d; you have "
-                        "%g x %g." % (d, sb, sh, b, h))
-        if vals["l"] > 1.6 * d:
-            msgs.append("A key longer than about 1.6 d carries almost "
-                        "nothing at the far end - the shaft twists away from "
-                        "it. Use a second key or a spline instead of a "
-                        "longer one.")
-        if max(up, ut) > 1.0:
-            msgs.append("Over the permissible: %s governs."
-                        % ("bearing pressure" if up > ut else "shear"))
-        if doc is not None:
-            _sheet_out(doc, "KeyCheck",
-                       "PARALLEL KEY (DIN 6885) %g x %g x %g on a %g mm "
-                       "shaft, T = %g N.m" % (b, h, vals["l"], d, vals["T"]),
-                       ["Quantity", "Value", "Unit"],
-                       [("Tangential force 2T/d", 2.0 * T / d, "N"),
-                        ("Effective length", leff, "mm"),
-                        ("Carrying height h/2", h / 2.0, "mm"),
-                        ("Bearing pressure", pres, "N/mm2"),
-                        ("Permissible", vals["pzul"], "N/mm2"),
-                        ("Bearing utilisation", up, "-"),
-                        ("Shear stress", tau, "N/mm2"),
-                        ("Permissible", vals["tzul"], "N/mm2"),
-                        ("Shear utilisation", ut, "-")])
-            doc.recompute()
-        info("Parallel key (DIN 6885)%s\n\n"
-             "%g x %g x %g on a %g mm shaft, %d key(s), effective length "
-             "%.1f mm\n"
-             "Tangential force 2T/d = %.0f N\n\n"
-             "Bearing pressure %.1f N/mm2 of %.0f permissible -> %.2f\n"
-             "Shear stress     %.1f N/mm2 of %.0f permissible -> %.2f\n\n"
-             "%s governs.%s"
-             % (" - section taken from the standard" if used_std else "",
-                b, h, vals["l"], d, int(vals["z"]), leff, 2.0 * T / d,
-                pres, vals["pzul"], up, tau, vals["tzul"], ut,
-                "Bearing pressure" if up > ut else "Shear",
-                ("\n\n" + "\n".join(msgs)) if msgs else ""))
+        _KDialog().show()
 
 
 class SplineCheck:
@@ -32271,6 +33991,19 @@ def _disccam_classes():
             self.msgs = [txt]
             self._show_messages()
 
+        def say(self, txt):
+            """Put a line at the FRONT of the Summary and keep the rest.
+
+            note() replaces the Summary. That is right for a message that
+            stands alone, and wrong for one that points at the Summary -
+            "nothing was built, see the messages above" used to erase the
+            messages above and leave the user reading a sentence about a
+            list that was no longer there."""
+            self.msgs = [txt] + list(self.msgs)
+            self._show_messages()
+            if not self.messages.isVisible():
+                self._toggle_messages()
+
         def _tab_changed(self, *_a):
             """The two tabs show different Results rows, as Inventor's
             do: the Design tab the shape and the motion with every
@@ -32860,8 +34593,8 @@ def _disccam_classes():
                           "build.")
                 return
             if any("cannot be cut" in x for x in self.msgs):
-                self.note("The profile folds back through itself - see the "
-                          "messages above. Nothing was built.")
+                self.say("Nothing was built: the profile folds back "
+                         "through itself. The reason is below.")
                 return
             made, notes = _disccam_build(doc, self._resolved(), r)
             self.made = made

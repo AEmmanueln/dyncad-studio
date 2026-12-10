@@ -350,9 +350,84 @@ that float around for springs are a minefield of unit conventions.
 - **Clevis Pin (EN 1993-1-8 3.13)** — shear, bearing and bending with the
   clause's interaction. Bending usually governs, because the clause spreads
   the load over the plate thicknesses: M = F(b + 4c + 2a)/8.
-- **Parallel Key (DIN 6885)** — bearing pressure and shear from F = 2T/d,
-  with the standard section suggested for the shaft, the width lost off a
-  round-ended key, and the 0.75 share two keys really achieve.
+- **Parallel Key Connection** — the Parallel Key Connection Generator, as
+  a non-modal docked panel with a **Design** tab and a **Calculation** tab,
+  a Results pane on the right-hand chevron and a Summary of Messages on the
+  bottom one, and all 38 of the generator's own field names on it.
+  - **Three standards and the section a shaft gets from each.** DIN 6885-1
+    from 6 to 500 mm of shaft, and ANSI B17.1 square and rectangular — the
+    inch sections converted, which the panel says out loud, because a
+    ⅜ inch key is 9.525 mm and will not interchange with a 10 mm one.
+    Moving the shaft diameter relabels the band and lights up **Update**
+    rather than retyping your section behind your back.
+  - **Three of the published formulas are wrong, and are corrected in the
+    open.** The minimum shaft diameter is printed with the torque in Nm and
+    the answer in mm and nothing between them — short by 10³ under a cube
+    root, so by a factor of ten on the diameter — and the English-unit page
+    makes the same omission in its own units while both pages carry the
+    conversion two formulas later. The hub's force arm is printed
+    `d/2 − h − t − s`, which lands *inside the shaft*; it is `+ h`. And the
+    minimum key length is printed as the **min** of the two flanks' demands
+    when it is the **max** — at the min, the page's own Strength Check fails
+    on the length the page's own design formula just produced.
+  - **The general calculation puts the force where the flanks actually
+    are.** The shaft's surface dips at the edge of the groove, so the key's
+    height splits unevenly between the flank buried in the shaft and the
+    flank standing in the hub, and the two bear at different radii. Each
+    flank gets its own height, its own force arm and its own allowable —
+    and the panel says which one governed.
+  - **The simplified calculation is offered as what it is**: the force at
+    the shaft radius, the bearing height at half the key, and the two
+    flanks not told apart. On the same joint it reads about 7 % under the
+    general one, and the Summary says what it threw away to get there.
+  - **Up to four keys, and they do not carry four times one.** Km is 1.00
+    for a single key and 0.75 for more, so two keys give 1.5 times one —
+    which is where the handbook's own "1.5 times" comes from. The angle
+    between them is yours for two (opposite, or 120° for a cyclical
+    moment) and taken for three and four.
+  - **Three groove types, and a rounded end carries nothing.** Both ends
+    rounded costs a whole key width of bearing length, one end costs half
+    of one, and a plain groove costs none — and the flank pressure moves by
+    exactly that ratio. **Select Existing** leaves a groove already in the
+    document alone and takes the groove type, the cutter radius and the
+    generate box out of your hands, because the key is then fitted to the
+    groove and not the groove to the key.
+  - **Fixed or flexible, with the four loading factors on their own
+    dialog.** Ka off the 3 × 4 application table, Kf off the torque-cycle
+    table, Kw off the revolutions table and Km from the key count. A fixed
+    joint reads Kf and a flexible one Kw — which is what the published
+    *formulas* do, even though the symbol list beside them swaps the two
+    names. The tables are read between their decades in **logs**, so
+    3.16×10⁵ cycles gives 0.450 and not the 0.45 a linear read would miss
+    by a tenth, and outside them the end value is held rather than
+    extrapolated.
+  - **Three materials, because three different parts yield.** The key, the
+    shaft groove and the hub groove each get their own allowable pressure
+    and their own safety, and each flank is checked against the *lower* of
+    the key's allowable and its own — the softer of the two is what gives.
+    A database row is grey and read-only; clear the box and your own number
+    goes in and is kept when the material changes under it.
+  - **A hollow shaft is sized twice.** The published rule sizes it as a
+    solid shaft and floors it at 1.5 × the bore. This also solves the tube
+    in torsion properly, and when the rule comes out light — it does on 9
+    of 15 test cases, by up to 4.7 % — the Summary says so, while the
+    Results pane still reports the published number so it can be compared
+    with Inventor's.
+  - **It reports the shear the published method leaves out.** A key is
+    checked for flank pressure there and not for shear across its own
+    width. That stress is computed and shown beside the safeties rather
+    than folded into them, and the Summary says the published method does
+    not include it.
+  - **It builds the key and both grooves** — the grooves as **tool solids**
+    to cut your own shaft and hub with, because there is no shaft in the
+    document to cut and a generator that invented one would put a part
+    there nobody asked for.
+  - **An impossible connection is called impossible.** A key as wide as its
+    shaft, a groove cut through the axis, a bore wider than the shaft, a
+    key shorter than the ends rounded off it, a speed asked for from no
+    torque, and a shaft too thin to carry the torque in torsion at all:
+    each is named in a sentence, nothing is drawn, and no safety is
+    printed.
 - **Splined Connection** — contact pressure at the mean diameter. The share
   factor k is the point: the teeth cannot all carry equally, so designing on
   k = 1 overstates a spline by a third.

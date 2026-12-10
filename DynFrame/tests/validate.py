@@ -9030,4 +9030,535 @@ print("  Add Motion takes Inventor's two-column file on a tab, a "
 
 print("disc cam engine OK")
 
+
+
+import dynframe_key as KEY
+
+
+def _keyck(label, cond, extra=""):
+    """Local to this block: raise with the label of whatever failed."""
+    if not cond:
+        raise AssertionError("FAILED: %s %s" % (label, extra))
+
+
+print("\n=== Parallel key: the load chain ===")
+_w = 0.0
+for _P in (0.37, 1.5, 7.5, 22.0, 160.0):
+    for _n in (24.0, 300.0, 1450.0, 3000.0):
+        _T = KEY.torque_from(_P, _n)
+        _w = max(_w, abs(KEY.power_from(_T, _n) - _P) / _P,
+                 abs(KEY.speed_from(_P, _T) - _n) / _n)
+        # and against the definition P = T omega, built here and not there
+        _w = max(_w, abs(_T * (2.0 * math.pi * _n / 60.0) / 1000.0 - _P) / _P)
+_keyck("load chain", _w < 1e-12, _w)
+print("  the three load modes are each other's inverses and each agrees "
+      "with P = T omega built from scratch, to %.1e over 20 duties. "
+      "Autodesk prints T = 30 000 P / (pi n), which is that with "
+      "omega = pi n / 30 written out." % _w)
+
+print("\n=== Parallel key: the minimum shaft diameter, and the 10^3 that "
+      "is missing from both language versions of it ===")
+_w = 0.0
+for _T in (5.0, 98.0, 1200.0, 40000.0):
+    for _tau in (20.0, 45.0, 90.0):
+        _d = KEY.min_shaft_diameter(_T, 1.0, 1.0, _tau, 1.0, 0.0)
+        # the textbook torsion stress at that diameter must be exactly tau
+        _back = 16.0 * _T * 1.0e3 / (math.pi * _d ** 3)
+        _w = max(_w, abs(_back - _tau) / _tau)
+_keyck("d_min is the torsion formula", _w < 1e-12, _w)
+_printed = (16.0 * 98.0 * 1.0 * 1.0 / (math.pi * 45.0 * 1.0)) ** (1.0 / 3.0)
+_fixed = KEY.min_shaft_diameter(98.0, 1.0, 1.0, 45.0, 1.0, 0.0)
+_keyck("the omission is a clean factor of ten",
+       abs(_fixed / _printed - 10.0) < 1e-12, _fixed / _printed)
+_en_printed = (16.0 * 72.3 / (math.pi * 6500.0)) ** (1.0 / 3.0)
+_en_fixed = (16.0 * 72.3 * 12.0 / (math.pi * 6500.0)) ** (1.0 / 3.0)
+_keyck("and a clean factor of 12^(1/3) in the English page",
+       abs(_en_fixed / _en_printed - 12.0 ** (1.0 / 3.0)) < 1e-12)
+print("  restored, d_min inverts the textbook tau = 16 T / (pi d^3) "
+      "exactly (%.1e over 12 cases). As printed it cannot: the page puts "
+      "the torque in Nm and the answer in mm with nothing between them, "
+      "and N m / MPa is 10^3 mm^3, whose cube root is not a millimetre. "
+      "The printed form gives 2.040 mm where the restored one gives "
+      "20.40 - a factor of exactly 10, which is what losing 10^3 under a "
+      "cube root does." % _w)
+print("  the English-unit page makes the same omission in its own units: "
+      "torque in lb ft, answer in inches, no factor of 12, and the "
+      "correction there is a clean 12^(1/3). Both pages carry the "
+      "conversion two formulas later, in F_s and F_h (10^3 and 12), so "
+      "the convention is the page's own and only d_min departs from it.")
+
+print("\n=== Parallel key: the hollow shaft, by the rule and by solving "
+      "the tube ===")
+_light = []
+_safe = 0
+for _T in (50.0, 400.0, 3000.0):
+    for _dh in (5.0, 12.0, 25.0, 50.0, 90.0):
+        _r = KEY.min_shaft_diameter(_T, 1.0, 1.5, 45.0, 1.0, _dh)
+        _e = KEY.hollow_exact(_T, 1.0, 1.5, 45.0, 1.0, _dh)
+        # the exact answer must satisfy the tube's own torsion formula
+        _chk = 16.0 * _T * 1.0e3 * 1.5 * _e / (math.pi * (_e ** 4 - _dh ** 4))
+        _keyck("tube solution satisfies tube torsion",
+               abs(_chk - 45.0) / 45.0 < 1e-9, _chk)
+        if _e > _r * (1.0 + 1e-9):
+            _light.append((_T, _dh, _r, _e, 100.0 * (_e / _r - 1.0)))
+        else:
+            _safe += 1
+_keyck("the published rule is sometimes light", len(_light) > 0)
+_worst = max(_light, key=lambda x: x[4])
+print("  solving tau = 16 T d_o / (pi (d_o^4 - d_h^4)) by bisection "
+      "reproduces the tube's own torsion stress to 1e-9 on all 15 cases, "
+      "so it is a second construction and not a rearrangement.")
+print("  against it, the published rule - size the shaft as solid, then "
+      "floor it at 1.5 times the bore - is light on %d of 15 cases, worst "
+      "%.1f percent (%.4g Nm through a %.4g mm bore: the rule says "
+      "%.3g mm, the tube needs %.3g mm). DynFrame reports the published "
+      "number, because a number that cannot be compared with Inventor's "
+      "is no use, and says in the Summary when the tube needs more."
+      % (len(_light), _worst[4], _worst[0], _worst[1], _worst[2],
+         _worst[3]))
+_keyck("the two hollow-shaft rules collapse to a floor",
+       abs(KEY.min_shaft_diameter(1.0, 1.0, 1.0, 45.0, 1.0, 40.0) - 60.0)
+       < 1e-12)
+print("  the page's rules (b) 'if d_min <= d_h -> 1.1 d_h' and (c) 'if "
+       "d_min <= 1.5 d_h -> 1.5 d_h' are read in sequence, so (c) always "
+       "overtakes (b) and the pair is a floor of 1.5 d_h. Read as "
+       "alternatives they are not monotonic - a shaft needing 0.9 d_h "
+       "would get 1.1 d_h while one needing 1.1 d_h would get 1.5 d_h - "
+       "and no sizing rule means that.")
+
+print("\n=== Parallel key: the flank geometry, built twice ===")
+_wh = _wa = 0.0
+_cases = []
+for _d in (12.0, 25.0, 40.0, 75.0, 140.0, 260.0):
+    _sec = KEY.section(KEY.STD_DIN, _d)
+    if _sec is None:
+        continue
+    _b, _h = _sec["b"], _sec["h"]
+    _t1, _s = _sec["t1"], _sec["s"]
+    _hs, _hh = KEY.flank_heights(_d, _b, _h, _t1, _s)
+    # independent: the groove wall is the plane x = b/2. Its ends are the
+    # groove floor at y = d/2 - t1 and the shaft circle at
+    # y = sqrt(d^2 - b^2)/2. Build those two points and measure.
+    _y_floor = _d / 2.0 - _t1
+    _y_surf = math.sqrt(_d * _d - _b * _b) / 2.0
+    _y_top = _d / 2.0 + _h - _t1
+    _hs2 = (_y_surf - _y_floor) - _s
+    _hh2 = (_y_top - _y_surf) - _s
+    _wh = max(_wh, abs(_hs2 - _hs), abs(_hh2 - _hh))
+    # the two flanks plus the two chamfers are the key's own height
+    _wh = max(_wh, abs((_hs + _hh + 2.0 * _s) - _h))
+    _ds, _dh = KEY._arms(_d, _b, _h, _t1, _s)
+    # independent: the force arm is the mean of the radii at the two ends
+    # of that flank, so twice it is their sum.
+    _r_floor = math.hypot(_b / 2.0, _y_floor + _s)
+    _r_surf = math.hypot(_b / 2.0, _y_surf)
+    _r_top = math.hypot(_b / 2.0, _y_top - _s)
+    _wa = max(_wa, abs((_r_floor + _r_surf) - _ds),
+              abs((_r_top + _r_surf) - _dh))
+    _cases.append((_d, _b, _h, _ds, _dh, _r_surf))
+_keyck("flank heights agree with the drawn groove", _wh < 1e-12, _wh)
+_keyck("force arms are the mean radii of their own flanks", _wa < 1e-12,
+       _wa)
+print("  over %d DIN sections the flank heights agree with the groove "
+      "drawn as a plane at x = b/2 cut between the groove floor, the "
+      "shaft circle and the key top, to %.1e mm; the shaft flank, the hub "
+      "flank and the two chamfers add up to the key height to the same. "
+      "The page's h_s is read off its own picture and h_k = h - h_s - 2 s "
+      "follows from it, so this checks the transcription of both."
+      % (len(_cases), _wh))
+print("  the force arms are the sums of the radii at the two ends of "
+      "their own flanks, to %.1e mm - which is what makes the page's "
+      "'+ d/2' term readable: it is the radius where the flank meets the "
+      "shaft circle, and it is exactly d/2 there." % _wa)
+
+print("\n=== Parallel key: the hub arm's sign, which the page prints "
+      "wrong in both languages ===")
+_inside = 0
+for (_d, _b, _h, _ds, _dh, _r_surf) in _cases:
+    _sec = KEY.section(KEY.STD_DIN, _d)
+    _t1, _s = _sec["t1"], _sec["s"]
+    # the page as printed: d/2 - h - t - s
+    _printed = math.sqrt((_d / 2.0 - _h - _t1 - _s) ** 2 + _b * _b / 4.0) \
+        + _d / 2.0
+    # the hub can only touch the key between the shaft surface and the
+    # key's top, so the arm must lie in that band
+    _lo, _hi = 2.0 * _r_surf, 2.0 * math.hypot(
+        _b / 2.0, _d / 2.0 + _h - _t1 - _s)
+    _keyck("the corrected hub arm is on the key", _lo - 1e-9 <= _dh <= _hi + 1e-9,
+           (_d, _dh, _lo, _hi))
+    if _printed < _lo - 1e-9:
+        _inside += 1
+_keyck("the printed hub arm is inside the shaft on every section",
+       _inside == len(_cases), (_inside, len(_cases)))
+_d0, _b0, _h0 = 40.0, 10.0, 8.0
+_s0 = KEY.section(KEY.STD_DIN, 40.0)
+_pr = math.sqrt((_d0 / 2.0 - _h0 - _s0["t1"] - _s0["s"]) ** 2
+                + _b0 * _b0 / 4.0) + _d0 / 2.0
+_co = KEY._arms(_d0, _b0, _h0, _s0["t1"], _s0["s"])[1]
+print("  as printed, 'd/2 - h - t - s' puts the hub's force arm at "
+      "%.3f mm on a 40 mm shaft - a radius of %.2f mm, inside a shaft "
+      "whose own radius is 20, where a hub cannot reach. It does that on "
+      "all %d sections tested. With '+ h' the arm is %.3f mm, and on "
+      "every section it lands between the shaft surface and the top of "
+      "the key, which is the only band the hub touches."
+      % (_pr, _pr / 2.0, len(_cases), _co))
+print("  the sign is settled three ways and not one: the printed form is "
+      "geometrically impossible; '+ h' is the only sign that makes the "
+      "hub formula the same construction as the shaft's, which is the "
+      "sum of its flank's two end radii; and the page's own "
+      "h_k = h - h_s - 2 s puts the top of the hub flank at "
+      "d/2 + h - t - s, which is the radius '+ h' produces. The English-"
+      "unit page repeats the error verbatim, subscript included, so it is "
+      "one mistake translated rather than two.")
+
+print("\n=== Parallel key: the minimum length is the max of the two "
+      "flanks, not the min the page prints ===")
+_m = KEY.defaults()
+_m["pD_hub"] = 60.0          # a soft hub, to spread the two requirements
+_lmin, _ls, _lh = KEY.min_length(_m)
+_keyck("min_length takes the larger", abs(_lmin - max(_ls, _lh)) < 1e-12)
+_Sv = _m["Sv"]
+# at the page's min, the governing flank's safety is below the desired one
+_ps, _ph = KEY.pressures(_m, min(_ls, _lh))
+_S_at_min = min(_m["pD_shaft"] / _ps, _m["pD_hub"] / _ph)
+_ps2, _ph2 = KEY.pressures(_m, max(_ls, _lh))
+_S_at_max = min(_m["pD_shaft"] / _ps2, _m["pD_hub"] / _ph2)
+_keyck("the page's min is below the desired safety", _S_at_min < _Sv - 1e-9,
+       _S_at_min)
+_keyck("the max lands on the desired safety exactly",
+       abs(_S_at_max - _Sv) < 1e-9, _S_at_max)
+_keyck("and the shortfall is exactly the ratio of the two lengths",
+       abs(_S_at_min - _Sv * min(_ls, _lh) / max(_ls, _lh)) < 1e-9)
+print("  the two flanks ask for %.3f mm and %.3f mm of bearing. At the "
+      "page's min(%.3f) the governing flank's safety is %.4f, below the "
+      "%.2f the length was asked to deliver and short by exactly the "
+      "ratio of the two lengths; at the max(%.3f) it is %.4f, which is "
+      "the desired safety to the digit."
+      % (_ls, _lh, min(_ls, _lh), _S_at_min, _Sv, max(_ls, _lh),
+         _S_at_max))
+print("  that is the page contradicting itself, not a judgement call: "
+      "substitute its own design length into its own pressure formula "
+      "and its own Strength Check, two paragraphs later, fails. DynFrame "
+      "takes the max and says in the Summary which flank governed.")
+
+print("\n=== Parallel key: length and pressure are each other's inverse "
+      "===")
+_w = 0.0
+for _pdh in (45.0, 70.0, 120.0, 240.0):
+    for _N in (1, 2):
+        _m = KEY.defaults()
+        _m["pD_hub"] = _pdh
+        _m["n_key"] = _N
+        _m["Km"] = KEY.km(_N)
+        _lmin, _ls, _lh = KEY.min_length(_m)
+        _ps, _ph = KEY.pressures(_m, _lmin)
+        _pds = min(_m["pD_key"], _m["pD_shaft"])
+        _pdh2 = min(_m["pD_key"], _m["pD_hub"])
+        _S = min(_pds / _ps, _pdh2 / _ph)
+        _w = max(_w, abs(_S - _m["Sv"]) / _m["Sv"])
+_keyck("length and pressure invert", _w < 1e-12, _w)
+print("  designing a length and then checking the pressure at it returns "
+      "the desired safety on the governing flank to %.1e over 8 cases. "
+      "The two formulas are separate transcriptions from the page, so "
+      "that checks the transcription rather than restating it." % _w)
+
+print("\n=== Parallel key: the simplified calculation is the general one "
+      "with the geometry thrown away ===")
+_m = KEY.defaults()
+_lf = KEY._lf(_m["l"], _m["b"], _m["groove"])
+_sp = KEY.simple_pressure(_m, _lf)
+# the general formula with the simplification's own assumptions put in by
+# hand: force at d/2, bearing height h_st/2, one flank
+_hst = _m["h"] - 2.0 * _m["s"]
+_F = 2.0 * _m["torque"] * 1.0e3 / _m["d"]
+_by_hand = _F * _m["Ka"] / (_lf * (_hst / 2.0) * _m["n_key"]
+                            * _m["Km"] * _m["Kf"])
+_keyck("simplified == general with d_s = d and h = h_st/2",
+       abs(_by_hand - _sp) / _sp < 1e-12, (_by_hand, _sp))
+_gen = KEY.pressures(_m, _lf)
+print("  the simplified pressure is %.4f MPa and rebuilding it from the "
+      "general formula with the force at d/2 and the height at h_st/2 "
+      "gives the same to 1e-12. Against the general calculation's %.4f "
+      "(shaft) and %.4f (hub) it is %.1f percent out, because the real "
+      "flanks are shorter than h/2 and sit at different radii - which is "
+      "the whole difference between the two modes."
+      % (_sp, _gen[0], _gen[1],
+         100.0 * (_sp / max(_gen) - 1.0)))
+
+print("\n=== Parallel key: the shear stress the published method leaves "
+      "out ===")
+_m = KEY.defaults()
+_lf = KEY._lf(_m["l"], _m["b"], _m["groove"])
+_tau = KEY.shear_stress(_m, _lf)
+_F = 2.0 * _m["torque"] * 1.0e3 / _m["d"]
+_keyck("shear is F / (l_f b)",
+       abs(_tau - _F / (_lf * _m["b"] * _m["n_key"] * _m["Km"])) < 1e-12)
+_r, _ = KEY.check(_m)
+_keyck("and it is reported", "tau" in _r["rows"])
+print("  the key shears across its width in the plane of the shaft "
+      "surface at %.4f MPa, which is the tangential force at d/2 over "
+      "l_f b. The published method checks flank pressure and not shear, "
+      "so DynFrame reports this beside the safeties rather than inside "
+      "them, and the Summary says the published method leaves it out."
+      % _tau)
+
+print("\n=== Parallel key: the four loading factors are the published "
+      "tables ===")
+_keyck("Ka corners", KEY.ka("Uniform", "Uniform") == 1.0
+       and KEY.ka("Medium shocks", "Heavy shocks") == 2.8
+       and KEY.ka("Light shocks", "Intermittent shocks") == 1.8)
+_keyck("Ka is monotonic along both axes",
+       all(all(KEY.KA_TABLE[_d][_i] <= KEY.KA_TABLE[_d][_i + 1]
+               for _i in range(3)) for _d in KEY.KA_DRIVES)
+       and all(KEY.KA_TABLE["Uniform"][_i] <= KEY.KA_TABLE["Light shocks"][_i]
+               <= KEY.KA_TABLE["Medium shocks"][_i] for _i in range(4)))
+for _c, _u, _b in zip(KEY.KF_CYCLES, KEY.KF_TABLE["Unidirectional"],
+                      KEY.KF_TABLE["Fully bi-directional"]):
+    _keyck("Kf at a table point", abs(KEY.kf(_c, "Unidirectional") - _u) < 1e-12
+           and abs(KEY.kf(_c, "Fully bi-directional") - _b) < 1e-12)
+    _keyck("reversing never helps", _b <= _u + 1e-12)
+for _r_, _v in zip(KEY.KW_REVS, KEY.KW_VALUES):
+    _keyck("Kw at a table point", abs(KEY.kw(_r_) - _v) < 1e-12)
+_mid = KEY.kf(10.0 ** 5.5, "Unidirectional")
+_keyck("Kf interpolates in logs", abs(_mid - 0.45) < 1e-12, _mid)
+_keyck("Kw interpolates in logs", abs(KEY.kw(10.0 ** 0.5) - 1.7) < 1e-12,
+       KEY.kw(10.0 ** 0.5))
+_keyck("the tables are clamped, not extrapolated",
+       KEY.kf(1.0) == 1.0 and KEY.kf(1e12) == 0.3
+       and KEY.kw(1e-9) == 4.0 and KEY.kw(1e12) == 0.5)
+_keyck("Km is 1 for one key and 0.75 for more",
+       KEY.km(1) == 1.0 and KEY.km(2) == 0.75 and KEY.km(4) == 0.75)
+print("  Ka reproduces all 12 cells of the application table and rises "
+      "along both axes; Kf and Kw hit every table point exactly and read "
+      "between the decades in logs, so 3.16e5 cycles gives 0.450 and not "
+      "the 0.45 a linear read would miss by a tenth. Outside the tables "
+      "they clamp rather than extrapolate - a wear factor is not defined "
+      "past 10^10 revolutions and inventing one would be worse than "
+      "holding the last row.")
+_keyck("fixed uses Kf and flexible uses Kw",
+       KEY._klife({"joint": KEY.JOINT_FIXED, "Kf": 0.4, "Kw": 2.0})[1] == "Kf"
+       and KEY._klife({"joint": KEY.JOINT_FLEXIBLE, "Kf": 0.4,
+                       "Kw": 2.0})[1] == "Kw")
+print("  a fixed joint takes Kf and a flexible one Kw, which is what the "
+      "page's formulas do. Its symbol list says the opposite, calling Kf "
+      "the wear-life factor and Kw an application factor; the formulas "
+      "win, because the Loading Conditions page gives Kw by revolutions "
+      "and notes it is 'only for flexible joints'.")
+
+print("\n=== Parallel key: the section tables, checked by the clearance "
+      "the standard schedules ===")
+_bad = []
+for (_dlo, _dhi, _b, _h, _t1, _t2, _s) in KEY.DIN_6885_1:
+    _cl = _t1 + _t2 - _h
+    _want = 0.2 if _h <= 3.0 else (0.3 if _h <= 10.0 else 0.4)
+    if abs(_cl - _want) > 1e-9:
+        _bad.append((_b, _h, _cl, _want))
+_keyck("every DIN row carries the standard's clearance", not _bad, _bad)
+_keyck("the DIN bands are contiguous and rising",
+       all(KEY.DIN_6885_1[_i][1] == KEY.DIN_6885_1[_i + 1][0]
+           for _i in range(len(KEY.DIN_6885_1) - 1))
+       and all(KEY.DIN_6885_1[_i][2] < KEY.DIN_6885_1[_i + 1][2]
+               for _i in range(len(KEY.DIN_6885_1) - 1)))
+_keyck("and every section fits its own shaft",
+       all(_b < _dlo for (_dlo, _dhi, _b, _h, _t1, _t2, _s)
+           in KEY.DIN_6885_1))
+print("  all %d DIN 6885-1 rows have t1 + t2 - h equal to the clearance "
+      "the standard schedules over the key (0.2 mm up to h = 3, 0.3 to "
+      "h = 10, 0.4 above), the diameter bands are contiguous with no gap "
+      "and no overlap, the widths rise with them, and no section is as "
+      "wide as the smallest shaft it is listed for. That catches a "
+      "mistyped depth, a dropped band and a transposed section. It "
+      "cannot catch a row that is wrong in b and h together, and "
+      "VALIDATION.md says so." % len(KEY.DIN_6885_1))
+print("  it has already earned its keep once: the 100 x 50 section went "
+      "in with t2 = 19.5, which clears the key by 0.5 mm where every "
+      "other tall section clears it by 0.4, and where every other large "
+      "t2 in the standard's own column ends in .4. The row was a "
+      "transcription slip and is now 19.4.")
+_bad = []
+for (_dlo, _dhi, _b, _h, _t1, _t2, _s) in (KEY.ANSI_B17_1_SQUARE
+                                           + KEY.ANSI_B17_1_RECT):
+    if abs((_t1 + _t2 - _h) - 25.4 / 64.0) > 1e-9:
+        _bad.append((_b, _h, _t1 + _t2 - _h))
+_keyck("every ANSI row carries 1/64 in of clearance", not _bad, _bad)
+_keyck("the square series really is square",
+       all(abs(_b - _h) < 1e-9 for (_dlo, _dhi, _b, _h, _t1, _t2, _s)
+           in KEY.ANSI_B17_1_SQUARE))
+_keyck("and the rectangular series never is",
+       all(_h < _b - 1e-9 for (_dlo, _dhi, _b, _h, _t1, _t2, _s)
+           in KEY.ANSI_B17_1_RECT))
+print("  the %d ANSI B17.1 rows carry exactly 1/64 in (0.3969 mm) of "
+      "clearance over the key, the square series is square on every row "
+      "and the rectangular one is never square. The millimetre figures "
+      "are the standard's inch sections converted, not a metric standard, "
+      "and the generator says so when one is chosen."
+      % (len(KEY.ANSI_B17_1_SQUARE) + len(KEY.ANSI_B17_1_RECT)))
+
+print("\n=== Parallel key: the section a shaft gets, and the lengths it "
+      "comes in ===")
+_keyck("40 mm takes a 12 x 8", KEY.section(KEY.STD_DIN, 40.0)["b"] == 12.0
+       and KEY.section(KEY.STD_DIN, 40.0)["h"] == 8.0)
+_keyck("the band is exclusive at the bottom and inclusive at the top",
+       KEY.section(KEY.STD_DIN, 38.0)["b"] == 10.0
+       and KEY.section(KEY.STD_DIN, 38.0001)["b"] == 12.0)
+_keyck("outside the standard is refused, not clamped",
+       KEY.section(KEY.STD_DIN, 4.0) is None
+       and KEY.section(KEY.STD_DIN, 900.0) is None)
+_ls = KEY.lengths(KEY.STD_DIN, 12.0)
+_keyck("the length list is the section's own band",
+       _ls[0] == 28.0 and _ls[-1] == 140.0
+       and all(_x in KEY.DIN_LENGTHS for _x in _ls))
+_keyck("every section has a band", all(int(_r[2]) in KEY.DIN_LENGTH_BAND
+                                       for _r in KEY.DIN_6885_1))
+print("  a 40 mm shaft takes the 12 x 8 section; 38.0 takes the 10 x 8 "
+      "and 38.0001 the 12 x 8, so the band really is 'over, up to and "
+      "including' and not a rounding. A shaft off either end of the "
+      "standard returns nothing rather than the nearest row - a 45 mm "
+      "key handed silently to a 4 mm shaft is worse than a refusal. The "
+      "12 mm section is listed from 28 to 140 mm and every length in the "
+      "list is in the standard's own series.")
+
+print("\n=== Parallel key: the material table, and what can honestly be "
+      "said about it ===")
+_steel = [(_Re, _pD, _tau) for (_nm, _Re, _pD, _tau) in KEY.MATERIALS
+          if "iron" not in _nm and "Alumin" not in _nm and "Bronze" not in _nm]
+for (_nm, _Re, _pD, _tau) in KEY.MATERIALS:
+    # A hard physical ceiling, and not a restatement of how the table was
+    # built: von Mises puts shear yield at Re/sqrt(3) = 0.5774 Re, so an
+    # ALLOWABLE shear at or above that would be above the yield itself.
+    _keyck("allowable shear is below the von Mises shear yield",
+           _tau < _Re / math.sqrt(3.0), (_nm, _tau, _Re / math.sqrt(3.0)))
+    _keyck("allowable shear is below the allowable pressure",
+           _tau < _pD, (_nm, _tau, _pD))
+    if "iron" not in _nm:
+        _keyck("allowable pressure is below yield", _pD < _Re, (_nm, _pD, _Re))
+_srt = sorted(_steel)
+_keyck("pD and tauA both rise with Re across the steels",
+       all(_srt[_i][1] <= _srt[_i + 1][1] and _srt[_i][2] <= _srt[_i + 1][2]
+           for _i in range(len(_srt) - 1)), _srt)
+_worst = max(KEY.MATERIALS, key=lambda r: r[3] / (r[1] / math.sqrt(3.0)))
+print("  what is checked is what can be: every allowable shear is below "
+      "its own material's von Mises shear yield Re/sqrt(3) - the closest "
+      "is %s at %.0f%% of it - every allowable shear is below that "
+      "material's allowable pressure, every allowable pressure for a "
+      "ductile material is below its yield, and both rise with Re across "
+      "the %d steels. Those are bounds a wrong row would break."
+      % (_worst[0], 100.0 * _worst[3] / (_worst[1] / math.sqrt(3.0)),
+         len(_steel)))
+print("  what is NOT checked is the level itself. The allowable pressures "
+      "are classical key-joint practice - roughly Re/2.7 for a fixed "
+      "steel joint - and nothing here validates that constant; a check "
+      "that divided Re by 2.7 and found Re/2.7 would be arithmetic, not "
+      "validation. DIN 6892's support-factor route gives a figure around "
+      "three times higher, so this table is the conservative one and the "
+      "two are not interchangeable. The panel carries the Inventor "
+      "convention for exactly this reason: a database row is grey and "
+      "read-only, and clearing the box lets the producer's own number in."
+      )
+_keyck("grey iron's figure is tensile, not yield",
+       all(KEY.is_brittle(_nm) for (_nm, _Re, _pD, _tau) in KEY.MATERIALS
+           if "Grey cast iron" in _nm))
+print("  grey cast iron has no yield point, so its Re column carries the "
+      "tensile strength instead and the module marks those rows brittle. "
+      "That is why their pressures are not held to the 'below yield' "
+      "bound above: there is no yield to be below.")
+
+print("\n=== Parallel key: a rounded end carries nothing ===")
+_keyck("both ends rounded loses a whole width",
+       KEY._lf(63.0, 12.0, KEY.GROOVE_ROUND_BOTH) == 51.0)
+_keyck("one end rounded loses half of one",
+       KEY._lf(63.0, 12.0, KEY.GROOVE_ROUND_ONE) == 57.0)
+_keyck("a plain key loses nothing",
+       KEY._lf(63.0, 12.0, KEY.GROOVE_PLAIN) == 63.0)
+_m = KEY.defaults()
+_L, _B = float(_m["l"]), float(_m["b"])
+_r1, _ = KEY.check(dict(_m, groove=KEY.GROOVE_ROUND_BOTH))
+_r2, _ = KEY.check(dict(_m, groove=KEY.GROOVE_ROUND_ONE))
+_r3, _ = KEY.check(dict(_m, groove=KEY.GROOVE_PLAIN))
+# derived from the model, not written in: a hard-coded 63/51 went stale
+# the moment the default key length moved, and a check that has to be
+# edited when a default changes is a check that will one day be edited
+# wrong.
+_keyck("and that moves the pressure",
+       abs(_r1["rows"]["shaft_p"] / _r3["rows"]["shaft_p"]
+           - _r3["rows"]["lf"] / _r1["rows"]["lf"]) < 1e-12,
+       (_r1["rows"]["shaft_p"] / _r3["rows"]["shaft_p"],
+        _r3["rows"]["lf"] / _r1["rows"]["lf"]))
+print("  a %g mm key of %g mm width bears over %g mm with both ends "
+      "rounded, %g with one, and %g plain, and the flank pressure moves "
+      "by exactly that ratio - %.4f between the first and the last, to "
+      "1e-12. The rounded end is a half-cylinder whose flank falls away "
+      "from the groove wall, so it is not bearing length."
+      % (_L, _B, _r1["rows"]["lf"], _r2["rows"]["lf"], _r3["rows"]["lf"],
+         _r3["rows"]["lf"] / _r1["rows"]["lf"]))
+
+print("\n=== Parallel key: two keys do not carry twice ===")
+_m1 = KEY.defaults()
+_m2 = dict(_m1, n_key=2, Km=KEY.km(2))
+_r1, _ = KEY.check(_m1)
+_r2, _ = KEY.check(_m2)
+_ratio = _r1["rows"]["shaft_p"] / _r2["rows"]["shaft_p"]
+_keyck("two keys give 1.5 times, not 2", abs(_ratio - 1.5) < 1e-12, _ratio)
+print("  one key at %.4f MPa becomes %.4f MPa with two - a factor of "
+      "exactly %.3f and not 2. That is Km = 0.75 doing its job: the page "
+      "says the capacity of a two-key coupling is taken 1.5 times that of "
+      "one because the fits and the cutting cannot make them share, and "
+      "2 x 0.75 is where the 1.5 comes from."
+      % (_r1["rows"]["shaft_p"], _r2["rows"]["shaft_p"], _ratio))
+
+print("\n=== Parallel key: what is refused ===")
+_bad = [
+    (dict(KEY.defaults(), b=60.0), "a key as wide as the shaft"),
+    (dict(KEY.defaults(), t1=25.0), "a groove through the axis"),
+    (dict(KEY.defaults(), d=0.0), "no shaft"),
+    (dict(KEY.defaults(), dh=45.0), "a bore wider than the shaft"),
+    (dict(KEY.defaults(), l=10.0), "a key shorter than its own rounds"),
+    (dict(KEY.defaults(), load=KEY.LOAD_PS_T, speed=0.0), "zero speed"),
+]
+for _mm, _why in _bad:
+    _rr, _ms = KEY.check(_mm)
+    _keyck("%s is refused in words" % _why,
+           not _rr["ok"] and len(_ms) >= 1
+           and not _rr["rows"].get("key_S"), (_why, _ms))
+print("  a key as wide as its shaft, a groove cut through the axis, a "
+      "shaft of no diameter, a bore wider than the shaft, a key shorter "
+      "than the ends rounded off it, and a speed of zero when the torque "
+      "is to come from it: each is named in a sentence and no safety is "
+      "produced. A refusal that still prints a number is worse than no "
+      "refusal.")
+_rr, _ms = KEY.check(dict(KEY.defaults(), d=120.0, b=12.0, h=8.0))
+_keyck("a non-standard section is used, not overridden",
+       any("you have 12 x 8" in _x for _x in _ms), _ms)
+_rr, _ms = KEY.check(dict(KEY.defaults(), tauA_shaft=8.0))
+_keyck("an undersized shaft is named",
+       any("cannot make up for that" in _x for _x in _ms), _ms)
+print("  a section that is not the standard one for the shaft is used as "
+      "entered and said, not silently replaced; and a shaft too thin to "
+      "carry the torque in torsion is named as the shaft's problem, "
+      "because no key can make up for it.")
+
+print("\n=== Parallel key: the Results pane and the rows it leaves out "
+      "===")
+_m = KEY.defaults()
+_r, _ms = KEY.check(_m)
+_have = [_k for _k, _n, _s, _u in KEY.RESULT_ROWS if _k in _r["rows"]]
+_keyck("every Results row is filled on a working key",
+       len(_have) == len(KEY.RESULT_ROWS), _have)
+_r2, _ = KEY.check(dict(_m, pD_hub=0.0))
+_keyck("a row with no value is absent, not zero",
+       "hub_S" not in _r2["rows"] and "hub_p" in _r2["rows"])
+print("  all %d of the generator's own Results rows are filled on a "
+      "working key. Clear the hub's allowable pressure and the hub "
+      "safety leaves the pane while its pressure stays, because the "
+      "pressure is still known and the safety is not - a row with no "
+      "value is left out rather than shown as zero."
+      % len(KEY.RESULT_ROWS))
+print("  %d further rows are reported that the generator has no field "
+      "for - the key's shear stress, the two force arms, the two flank "
+      "heights and the two forces - because they are what the "
+      "calculation is built on and a pane that hides them is asking to "
+      "be trusted." % len(KEY.EXTRA_ROWS))
+
+print("key connection engine OK")
+
 print("\nALL RUNTIME CHECKS PASSED")

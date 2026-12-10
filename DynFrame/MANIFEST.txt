@@ -19,6 +19,7 @@ dynframe_cfd_tree.py
 dynframe_cfd_ui.py
 dynframe_commands.py
 dynframe_gear.py
+dynframe_key.py
 dynframe_profiles.py
 dynframe_shaft.py
 dynframe_solver.py

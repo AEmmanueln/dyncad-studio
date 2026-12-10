@@ -769,6 +769,114 @@ the length and the cost becomes near-linear:
     away by the recalculation that followed, and the Delete-motion button
     could never fire, because selecting a motion in the list is how a
     segment is given it.
+- **Key connection generator** — the engine behind the component
+  generator. The strength side is transcription from a published page, so
+  the question is whether it was transcribed correctly; the geometry side
+  is computed, so the question is whether it is right. Three of the
+  published formulas turned out to be wrong, and each is proved wrong
+  rather than quietly replaced:
+  - **The minimum shaft diameter is short by a factor of ten.** Restored
+    with the 10³ the page omits, it inverts the textbook
+    `τ = 16T/(πd³)` exactly (**1.3e-15** over 12 cases). As printed it
+    cannot: the page puts the torque in Nm and the answer in mm with
+    nothing between them, and N·m/MPa is 10³ mm³, whose cube root is not
+    a millimetre — a 98 Nm shaft comes out **2.040 mm** instead of
+    **20.40**. The English-unit page makes the identical omission in its
+    own units (torque in lb·ft, answer in inches, no factor of 12), and
+    **both pages carry the conversion two formulas later**, in F_s and
+    F_h, so the convention is the page's own and only this formula
+    departs from it.
+  - **The hub's force arm is printed with the wrong sign, in both
+    languages.** `d/2 − h − t − s` puts the arm at **28.344 mm** on a
+    40 mm shaft — a radius of 14.17 mm, inside a shaft whose own radius
+    is 20, where a hub cannot reach — and it does that on every section
+    tested. Three things settle `+ h`: the printed form is geometrically
+    impossible; `+ h` is the only sign that makes the hub formula the
+    same construction as the shaft's, which is the sum of its flank's two
+    end radii; and the page's own `h_k = h − h_s − 2s` puts the top of
+    the hub flank at exactly `d/2 + h − t − s`, which is the radius
+    `+ h` produces. The English page repeats the error verbatim,
+    subscript included, so it is one mistake translated rather than two.
+  - **The minimum key length is the max of the two flanks, not the min.**
+    The page prints `L_min = min(L_mins, L_minh)`. On a test joint the two
+    flanks ask for **58.988 mm** and **94.677 mm**; at the page's min the
+    governing flank's safety is **0.9346** against the **1.50** the length
+    was asked to deliver — short by exactly the ratio of the two lengths —
+    and at the max it is **1.5000** to the digit. That is the page
+    contradicting itself: substitute its own design length into its own
+    pressure formula and its own Strength Check, two paragraphs later,
+    fails.
+  - **The flank geometry is built twice.** Over six DIN sections the flank
+    heights agree with the groove drawn as a plane at x = b/2 cut between
+    the groove floor, the shaft circle and the key top, to **7.1e-15 mm**,
+    and the two flanks plus the two chamfers add up to the key height to
+    the same. The force arms are the sums of the radii at the two ends of
+    their own flanks to **0.0e+00 mm** — which is what makes the page's
+    stray `+ d/2` term readable at all: it is the radius where the flank
+    meets the shaft circle, and it is exactly d/2 there.
+  - **Length and pressure are each other's inverse.** Designing a length
+    and then checking the pressure at it returns the desired safety on the
+    governing flank to **1.5e-16** over 8 cases. They are separate
+    transcriptions from the page, so that checks the transcription rather
+    than restating it.
+  - **The simplified calculation is the general one with the geometry
+    thrown away**, and that is shown rather than asserted: rebuilding it
+    from the general formula with the force at d/2 and the height at
+    h_st/2 gives the same number to 1e-12, and against the general
+    calculation it is **6.9 %** out because the real flanks are shorter
+    than h/2 and sit at different radii.
+  - **A hollow shaft is solved as well as ruled.** Bisecting
+    `τ = 16 T d_o / (π(d_o⁴ − d_h⁴))` reproduces the tube's own torsion
+    stress to 1e-9 on all 15 cases, so it is a second construction and not
+    a rearrangement. Against it the published rule — size as solid, floor
+    at 1.5 × the bore — is **light on 9 of 15 cases, worst 4.7 %**. The
+    panel reports the published number, so it can be compared with
+    Inventor's, and names the shortfall. The page's two hollow-shaft rules
+    are read in sequence, which collapses them to that floor; read as
+    alternatives they are not monotonic — a shaft needing 0.9 d_h would be
+    given 1.1 d_h while one needing 1.1 d_h would be given 1.5 d_h — and
+    no sizing rule means that.
+  - **The four loading factors are the published tables.** Ka reproduces
+    all 12 cells of the application table and rises along both axes; Kf
+    and Kw hit every table point exactly and read between the decades in
+    logs; outside the tables they clamp rather than extrapolate. A fixed
+    joint takes Kf and a flexible one Kw, which is what the page's
+    *formulas* do — its symbol list says the opposite, and the Loading
+    Conditions page settles it by giving Kw in revolutions and noting it
+    is "only for flexible joints".
+  - **The section tables are checked by the clearance the standard
+    schedules.** All 26 DIN 6885-1 rows have `t1 + t2 − h` equal to the
+    standard's own clearance over the key (0.2 mm up to h = 3, 0.3 to
+    h = 10, 0.4 above), the diameter bands are contiguous with no gap and
+    no overlap, the widths rise with them, and no section is as wide as
+    the smallest shaft it is listed for. **That check has already earned
+    its keep**: the 100 × 50 section went in with t2 = 19.5, which clears
+    the key by 0.5 mm where every other tall section clears it by 0.4 and
+    where every other large t2 in the standard's own column ends in .4.
+    It was a transcription slip and is now 19.4. The 25 ANSI rows carry
+    exactly 1/64 in of clearance, the square series is square on every row
+    and the rectangular one never is.
+  - **Two keys give 1.5 times one, not twice**, to 1e-12 — which is
+    Km = 0.75 doing its job and is where the page's own "1.5 times" comes
+    from. A rounded end carries nothing, and the flank pressure moves by
+    exactly the bearing-length ratio to 1e-12.
+  - **The panel is tested as a panel.** 19 sections drive the real widget
+    tree against a mocked Qt: the three standards and what each gives a
+    40 mm shaft, the Update button lighting only when the section is off
+    the diameter, the length list narrowing to the section's band, the
+    angle live only for two keys, each groove type's bearing length, an
+    existing groove taking four controls out of your hands, the derived
+    load going grey and being written back, the material fields locking to
+    the database and keeping your own number through a material change,
+    the Loading Conditions dialog's four tables, and the Results pane
+    *leaving out* a row that has no value instead of showing it as zero.
+    Three real defects came out of it: a profile frame whose three axes
+    were not independent — which lays the key's outline down on a line and
+    which nothing downstream noticed — a spin box range that could not be
+    read back at all, and a "nothing was built, see the messages above"
+    note that erased the messages above. All three are fixed, and the
+    first two are now refused at source rather than left to be noticed.
+
 - **Cams** — every law moves the follower exactly h; only cycloidal and the
   polynomials start **and** finish at zero acceleration; peak accelerations
   are asserted in order (parabolic 40.5 < harmonic 50.0 < 3-4-5 58.5 <
@@ -1126,6 +1234,71 @@ Said here rather than left to be discovered:
   life, or the cage — and when κ < 1 the panel says in words that wear will
   end the bearing before fatigue does, so the life number above it is not
   the one to design to.
+
+### What the key generator does *not* do
+
+- **The section tables are a transcription, not a reading of the
+  standards.** DIN 6885-1 and ANSI B17.1 are not reachable from this
+  workbench. What is checked is each table's internal consistency — the
+  clearance schedule, contiguous bands, rising widths — which catches a
+  mistyped depth, a dropped band and a transposed section, and which did
+  catch one. It cannot catch a row that is wrong in b and h together.
+- **The allowable pressures are classical practice and are not
+  validated.** They sit at roughly Re/2.7 for a fixed steel joint, and
+  nothing here validates that constant; a check that divided Re by 2.7 and
+  found Re/2.7 would be arithmetic, not validation. What *is* checked are
+  bounds a wrong row would break: every allowable shear is below its own
+  material's von Mises shear yield, every allowable shear is below that
+  material's allowable pressure, every allowable pressure for a ductile
+  material is below its yield, and both rise with Re across the steels.
+  **DIN 6892's support-factor route gives a figure around three times
+  higher**, so this table is the conservative one and the two are not
+  interchangeable. Autodesk says the same of its own database — empirical,
+  minimum for a group of materials, replace it with the producer's data
+  for a final calculation — and the panel's grey/white convention is there
+  so you can.
+- **The key is not checked for shear, in the safeties.** The published
+  method checks flank pressure and nothing else. The shear across the
+  key's width is computed and reported beside the safeties, but it does
+  not enter them, because folding it in would stop the numbers being
+  comparable with Inventor's. On a normally proportioned key the pressure
+  governs anyway; on a very short, very wide one it may not, and then the
+  reported shear is the number to look at.
+- **Nothing checks the shaft for anything but torsion.** The minimum shaft
+  diameter is a pure torsion sizing with the application and life factors
+  on it. Bending, combined stress, the stress concentration the keyway
+  itself puts in the shaft, and fatigue at the groove's corner radius are
+  all outside it — and the keyway is one of the sharper notches a shaft
+  carries, so a shaft that passes here can still fail there. The shaft
+  generator is where that calculation lives.
+- **The grooves are tool solids, not cuts, and not constraints.** There is
+  no shaft and no hub in the document to cut, so the generator makes the
+  solids to boolean out with and says so. Inventor's own fixing of the
+  shaft and hub grooves to one another by a constraint has no equivalent
+  here: FreeCAD has no assembly feature this could attach to, so Reference
+  1, Reference 2 and Orientation record the intent and place the geometry
+  rather than binding it.
+- **Select Existing does not read a groove out of the document.** Choosing
+  it records that the groove is not the generator's to make, takes the
+  groove type and the cutter radius out of your hands and stops the shaft
+  groove being generated. It does not go and measure the groove that is
+  there; the section on the Calculation tab is still the one the
+  calculation uses.
+- **The key is assumed to bear over its whole functional length.** A key
+  longer than about 1.6 times the shaft diameter does not: the shaft
+  twists away from the far end and the near end takes nearly everything.
+  Nothing here models that, so a long key's safety is optimistic, and a
+  second key or a spline is the answer rather than a longer one.
+- **No fits, no tolerances, no press-fit share.** The section is nominal
+  throughout. A key is in practice a transition or interference fit in the
+  shaft groove and a clearance fit in the hub, and an interference hub
+  carries part of the torque by friction before the key sees it; none of
+  that is here, and all of it makes the real joint stronger than this
+  says.
+- **Kf and Kw are life factors, not a life.** They take the capacity down
+  for a number of cycles or revolutions you supply. The panel reports a
+  safety at that factor; it does not report a life, and running past the
+  cycle count you entered is not a result it can give you.
 
 ### What the disc cam generator does *not* do
 

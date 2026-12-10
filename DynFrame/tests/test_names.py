@@ -24,15 +24,19 @@ It is a real scope walk rather than a grep because a grep cannot tell a
 deleted helper from a local variable, and a check that cries wolf gets
 switched off.
 """
-import sys, os, ast, builtins
+import sys, os, ast, glob, builtins
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 DF = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-MODULES = ["dynframe_commands.py", "dynframe_profiles.py",
-           "dynframe_shaft.py", "dynframe_gear.py",
-           "dynframe_bearing.py", "dynframe_vbelt.py", "InitGui.py",
-           "update_dynframe.py"]
+# Every .py the workbench ships, found rather than listed. The list was
+# hand-written and three engine modules - the cam, the key and the spline
+# - were added to the workbench without being added to it, so the one
+# check that would have caught an undefined name in them was not looking
+# at them. A list that has to be edited when a file is added will one day
+# not be.
+MODULES = sorted(os.path.basename(f)
+                 for f in glob.glob(os.path.join(DF, "*.py")))
 
 
 def _target_names(node, out):

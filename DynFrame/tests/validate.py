@@ -9561,4 +9561,485 @@ print("  %d further rows are reported that the generator has no field "
 
 print("key connection engine OK")
 
+
+# --------------------------------------------------------------------------
+# PARALLEL SPLINE CONNECTIONS
+#
+# The generator follows Autodesk's Parallel Splines Component Generator
+# (metric formulas GUID-B502BB45-60F8-4523-A97C-F7BFD33B19E3, English
+# GUID-F1051D00-C288-446C-ACA3-DAE9840B37E7, Loading Conditions
+# GUID-F7107A92-F574-4DC6-8472-8CD55EDA0E57).
+#
+# Everything below is built a second way and the two are compared. Where
+# something cannot be built a second way, that is said in words rather
+# than dressed up as a check.
+# --------------------------------------------------------------------------
+
+import dynframe_spline as SPL
+
+print("\n--- PARALLEL SPLINE CONNECTIONS ---")
+
+_spl_fail = []
+
+
+def _splck(label, cond, extra=""):
+    print("  %-62s %s%s" % (label, "ok" if cond else "FAIL",
+                            ("   " + extra) if extra else ""))
+    if not cond:
+        _spl_fail.append(label)
+
+
+def _spl_model(**kw):
+    """A fully-populated model: defaults plus the two materials resolved,
+    which is what the panel hands the engine."""
+    m = SPL.defaults()
+    ms = SPL.material(m["mat_shaft"])
+    mh = SPL.material(m["mat_hub"])
+    m["pD_shaft"] = ms["pD"]
+    m["tauA_shaft"] = ms["tauA"]
+    m["pD_hub"] = mh["pD"]
+    m.update(kw)
+    if "torque" in kw and "load" not in kw:
+        # The default mode derives torque from power and speed, which
+        # would quietly throw away the torque the caller asked for. Read
+        # the load the other way round so the asked-for torque stands.
+        m["load"] = SPL.LOAD_TS_P
+    SPL.resolve_load(m)
+    return m
+
+
+# ---------------------------------------------------------------- loads
+print("\n  Load chain")
+
+_worst = 0.0
+for _p in (0.75, 4.0, 15.0, 55.0, 160.0):
+    for _n in (60.0, 740.0, 1450.0, 2900.0):
+        _t = SPL.torque_from(_p, _n)
+        # P = T omega with omega in rad/s is a different construction
+        # from the page's 30 000 P / (pi n); they must agree exactly.
+        _omega = 2.0 * math.pi * _n / 60.0
+        _worst = max(_worst, abs(_t - _p * 1.0e3 / _omega))
+        _worst = max(_worst, abs(SPL.power_from(_t, _n) - _p))
+        _worst = max(_worst, abs(SPL.speed_from(_p, _t) - _n))
+_splck("power, speed and torque are each other's inverses, and agree "
+       "with P = T omega", _worst < 1e-9, "worst %.1e" % _worst)
+
+for _mode, _derived in ((SPL.LOAD_PS_T, "torque"),
+                        (SPL.LOAD_TS_P, "power"),
+                        (SPL.LOAD_PT_N, "speed")):
+    _m = SPL.defaults()
+    _m["load"] = _mode
+    _m[_derived] = -1.0
+    _ok, _msg = SPL.resolve_load(_m)
+    _splck("mode %-22s derives %s and says so"
+           % (_mode, _derived),
+           _ok and _m[_derived] > 0 and _derived in _msg.lower())
+
+
+# --------------------------------------------------- minimum diameter
+print("\n  Minimum shaft diameter - the page's missing 10^3")
+
+_worst = 0.0
+for _T in (25.0, 120.0, 480.0, 1900.0):
+    for _tau in (40.0, 90.0, 110.0):
+        _d = SPL.min_shaft_diameter(_T, 1.0, 1.0, _tau, 1.0, 0.0)
+        # Independent construction: solid-shaft torsion, tau = 16 T / (pi d^3)
+        # with T in N mm. Invert it and the two must land on the same
+        # diameter.
+        _back = 16.0 * _T * 1.0e3 / (math.pi * _d ** 3)
+        _worst = max(_worst, abs(_back - _tau))
+_splck("d_min inverts tau = 16 T / (pi d^3) exactly",
+       _worst < 1e-9, "worst %.1e MPa" % _worst)
+
+_printed = (16.0 * 300.0 * 1.0 * 1.0 / (math.pi * 90.0 * 1.0)) ** (1.0 / 3.0)
+_fixed = SPL.min_shaft_diameter(300.0, 1.0, 1.0, 90.0, 1.0, 0.0)
+_splck("the page's printed form is short by exactly a factor of ten",
+       abs(_fixed / _printed - 10.0) < 1e-12,
+       "printed %.4g mm, corrected %.4g mm" % (_printed, _fixed))
+
+# The page prints two hollow-shaft rules. (b) raises d_min to 1.1 d_h,
+# (c) to 1.5 d_h. Read in sequence (c) always overtakes (b), so the pair
+# is one floor; this checks that reading holds at every diameter, not
+# just at a convenient one.
+_collapsed = True
+for _dh in (5.0, 18.0, 40.0, 95.0):
+    for _T in (10.0, 200.0, 5000.0):
+        _d = SPL.min_shaft_diameter(_T, 1.0, 1.5, 90.0, 1.0, _dh)
+        _raw = SPL.min_shaft_diameter(_T, 1.0, 1.5, 90.0, 1.0, 0.0)
+        if abs(_d - max(_raw, 1.5 * _dh)) > 1e-12:
+            _collapsed = False
+_splck("the two printed hollow-shaft rules collapse to one 1.5 d_h floor",
+       _collapsed)
+
+_worst = 0.0
+for _dh in (10.0, 30.0, 60.0):
+    for _T in (150.0, 900.0, 4000.0):
+        _do = SPL.hollow_exact(_T, 1.0, 1.0, 90.0, 1.0, _dh)
+        # Tube torsion: tau = 16 T d_o / (pi (d_o^4 - d_h^4)).
+        _back = (16.0 * _T * 1.0e3 * _do
+                 / (math.pi * (_do ** 4 - _dh ** 4)))
+        _worst = max(_worst, abs(_back - 90.0))
+_splck("the solved tube satisfies tube torsion", _worst < 1e-8,
+       "worst %.1e MPa" % _worst)
+
+_light = 0
+_cases = 0
+_biggest = 0.0
+for _dh in (10.0, 25.0, 50.0):
+    for _T in (150.0, 900.0, 3000.0):
+        _cases += 1
+        _rule = SPL.min_shaft_diameter(_T, 1.0, 1.0, 90.0, 1.0, _dh)
+        _exact = SPL.hollow_exact(_T, 1.0, 1.0, 90.0, 1.0, _dh)
+        if _rule < _exact - 1e-9:
+            _light += 1
+            _biggest = max(_biggest, (_exact - _rule) / _exact * 100.0)
+print("  %-62s %s" % ("the published 1.5 d_h floor is light on %d of %d "
+                      "hollow cases" % (_light, _cases),
+                      "worst %.1f %% thin" % _biggest))
+print("      -> reported as published, with the solved tube named beside "
+      "it in the panel")
+
+
+# ------------------------------------------------- pressure from statics
+print("\n  Flank pressure, built from statics instead of the formula")
+
+_worst = 0.0
+for _std in (SPL.STD_ISO14_LIGHT, SPL.STD_ISO14_MEDIUM):
+    for _row in SPL.table(_std):
+        _m = _spl_model(std=_std, section=_row,
+                        designation=SPL.designation(_row),
+                        Ka=1.0, Km=1.0, Kf=1.0, torque=180.0)
+        _lf = SPL.active_length(_m)
+        _p = SPL.pressure(_m, _lf)
+        # Independent construction. N flanks, each l_f long and h_st
+        # high, all bearing p, each pushing at radius d_s / 2:
+        #     T = p * (l_f * h_st) * N * (d_s / 2)
+        # Solve that for p and compare with what the engine returns.
+        _n, _d, _D, _b = _row
+        _hst = SPL.contact_height(_row, _m["s"])
+        _ds = SPL.middle_diameter(_row)
+        _stat = (180.0 * 1.0e3) / (_lf * _hst * _n * (_ds / 2.0))
+        _worst = max(_worst, abs(_p - _stat) / _stat)
+_splck("pressure equals T / (N l_f h_st d_s/2) on all %d tabulated "
+       "sections" % (len(SPL.ISO14_LIGHT) + len(SPL.ISO14_MEDIUM)),
+       _worst < 1e-12, "worst %.1e relative" % _worst)
+
+# The page's d_s * (h_st / 2) is not d_s / 2 * h_st by accident: the two
+# differ by nothing, and that is why the printed form is right. Say it
+# out loud so a later reader does not "fix" it.
+_sec = SPL.section(SPL.STD_ISO14_MEDIUM, "8 x 42 x 48")
+_splck("the page's d_s (h_st/2) is the statics' (d_s/2) h_st",
+       abs(SPL.middle_diameter(_sec) * (SPL.contact_height(_sec) / 2.0)
+           - (SPL.middle_diameter(_sec) / 2.0)
+           * SPL.contact_height(_sec)) < 1e-15)
+
+
+# ------------------------------------------------ length <-> pressure
+print("\n  Length and pressure are one relation read two ways")
+
+_worst = 0.0
+for _T in (60.0, 250.0, 900.0):
+    for _sv in (1.3, 1.5, 2.2):
+        _m = _spl_model(torque=_T, Sv=_sv, load=SPL.LOAD_TS_P)
+        _lmin, _pd, _which = SPL.min_length(_m)
+        # At exactly L_min the pressure must come out at the allowable
+        # divided by the safety - that is what "minimum length" means.
+        _p = SPL.pressure(_m, _lmin)
+        _worst = max(_worst, abs(_p - _pd / _sv) / (_pd / _sv))
+_splck("at L_min the pressure is exactly p_Dmin / S_v",
+       _worst < 1e-12, "worst %.1e relative" % _worst)
+
+_m = _spl_model()
+_lmin, _pd, _which = SPL.min_length(_m)
+_at_min = dict(_m)
+_at_min["l"] = _lmin
+_r = SPL.check(_at_min)
+_gov = min(_r["rows"]["s_shaft"], _r["rows"]["s_hub"])
+_splck("and the governing safety at L_min is the desired safety",
+       abs(_gov - _m["Sv"]) < 1e-12, "%.6f" % _gov)
+
+# Doubling the length must exactly halve the pressure: the method is
+# linear in l_f and nothing else moves.
+_a = SPL.pressure(_m, 30.0)
+_b = SPL.pressure(_m, 60.0)
+_splck("doubling the active length halves the pressure",
+       abs(_a / _b - 2.0) < 1e-12, "%.4g / %.4g" % (_a, _b))
+
+
+# ------------------------------------------------------ fixed vs flexible
+print("\n  Fixed and flexible joints differ in exactly one factor")
+
+_fix = _spl_model(joint=SPL.JOINT_FIXED, Kf=SPL.kf(1.0e6, "Unidirectional"))
+_flx = _spl_model(joint=SPL.JOINT_FLEXIBLE, Kw=SPL.kw(100.0))
+_kf, _nf = SPL.life_factor(_fix)
+_kw, _nw = SPL.life_factor(_flx)
+_splck("a fixed joint reads Kf and a flexible one reads Kw",
+       _nf == "Kf" and _nw == "Kw" and _kf == SPL.kf(1.0e6, "Unidirectional")
+       and _kw == SPL.kw(100.0), "Kf %.3g, Kw %.3g" % (_kf, _kw))
+
+_lf_fix = SPL.min_length(_fix)[0]
+_lf_flx = SPL.min_length(_flx)[0]
+_splck("and the two lengths are in exactly the ratio of those factors",
+       abs(_lf_fix / _lf_flx - _kw / _kf) < 1e-12,
+       "%.4g mm / %.4g mm = %.6f" % (_lf_fix, _lf_flx, _lf_fix / _lf_flx))
+
+_flx2 = _spl_model(joint=SPL.JOINT_FLEXIBLE, Kw=SPL.kw(100.0))
+_fix2 = _spl_model(joint=SPL.JOINT_FIXED, Kf=SPL.kf(1.0e4, "Unidirectional"))
+# Kw(100 million) = 1.0 and Kf(10^4) = 1.0, so with equal factors the
+# two joint types must give numerically identical answers.
+_splck("with equal factors the two joint types give identical lengths",
+       abs(SPL.min_length(_flx2)[0] - SPL.min_length(_fix2)[0]) < 1e-12,
+       "Kw %.3g = Kf %.3g" % (SPL.kw(100.0), SPL.kf(1.0e4, "Unidirectional")))
+
+
+# ------------------------------------------------------ the ISO 14 tables
+print("\n  ISO 14 light and medium, checked against each other")
+
+_shared = 0
+_agree = True
+_grows = True
+_med = dict((r[1], r) for r in SPL.ISO14_MEDIUM)
+for _row in SPL.ISO14_LIGHT:
+    _n, _d, _D, _b = _row
+    _mrow = _med.get(_d)
+    if _mrow is None:
+        continue
+    _shared += 1
+    if _mrow[0] != _n or abs(_mrow[3] - _b) > 1e-12:
+        _agree = False
+    if not _mrow[2] > _D:
+        _grows = False
+_splck("the two series share %d inner diameters" % _shared, _shared == 15,
+       "%d" % _shared)
+_splck("for every shared diameter the tooth count and width agree", _agree)
+_splck("and the medium series always has the larger outside diameter",
+       _grows)
+
+_lo = 1.0
+_hi = 0.0
+for _std in (SPL.STD_ISO14_LIGHT, SPL.STD_ISO14_MEDIUM):
+    for _row in SPL.table(_std):
+        _f = SPL.fill_ratio(_row)
+        _lo = min(_lo, _f)
+        _hi = max(_hi, _f)
+_splck("every row puts between 40 and 60 per cent of the circumference "
+       "under tooth", 0.40 < _lo and _hi < 0.60,
+       "%.3f to %.3f" % (_lo, _hi))
+
+for _std in (SPL.STD_ISO14_LIGHT, SPL.STD_ISO14_MEDIUM):
+    _rows = SPL.table(_std)
+    _mono = all(_rows[i][1] < _rows[i + 1][1] for i in range(len(_rows) - 1))
+    _dmono = all(_rows[i][2] < _rows[i + 1][2] for i in range(len(_rows) - 1))
+    _nmono = all(_rows[i][0] <= _rows[i + 1][0] for i in range(len(_rows) - 1))
+    # The spline width is NOT monotonic, and should not be: where the
+    # tooth count steps up the teeth get narrower, so B drops from 7 to
+    # 6 at d = 32 in both series. What must rise is the total tooth
+    # width N B, which is what actually carries the torque, and B within
+    # a run of constant N.
+    _nb = all(_rows[i][0] * _rows[i][3] <= _rows[i + 1][0] * _rows[i + 1][3]
+              for i in range(len(_rows) - 1))
+    _brun = all(_rows[i][3] <= _rows[i + 1][3]
+                for i in range(len(_rows) - 1)
+                if _rows[i][0] == _rows[i + 1][0])
+    _pos = all(r[2] > r[1] for r in _rows)
+    _cnt = all(r[0] in (6, 8, 10) for r in _rows)
+    _splck("%-22s rises in d, D, N and total tooth width N B, D > d"
+           % _std, _mono and _dmono and _nmono and _nb and _brun
+           and _pos and _cnt)
+    _splck("   and its width only ever drops where the tooth count rises",
+           not all(_rows[i][3] <= _rows[i + 1][3]
+                   for i in range(len(_rows) - 1)))
+
+_splck("a designation that is not in the standard returns nothing",
+       SPL.section(SPL.STD_ISO14_MEDIUM, "8 x 43 x 49") is None)
+_splck("and the smallest section at or above a bore is found, "
+       "not the nearest",
+       SPL.section_for_bore(SPL.STD_ISO14_MEDIUM, 40.0)[1] == 42.0
+       and SPL.section_for_bore(SPL.STD_ISO14_MEDIUM, 42.0)[1] == 42.0)
+_splck("off the end of the standard nothing is suggested",
+       SPL.section_for_bore(SPL.STD_ISO14_MEDIUM, 130.0) is None)
+
+
+# ------------------------------------------------------------ SAE J499
+print("\n  SAE J499, a ratio standard")
+
+_bad = []
+for _n in SPL.SAE_COUNTS:
+    for _fit, (_w, _h, _d) in SPL.SAE_J499[_n].items():
+        # The standard prints the depth and the minor diameter as
+        # separate ratios. They are not independent: d = D - 2h. If any
+        # one of the eleven had been mistyped, this would catch it.
+        if abs(_d - (1.0 - 2.0 * _h)) > 1e-12:
+            _bad.append((_n, _fit))
+_combos = sum(len(v) for v in SPL.SAE_J499.values())
+_splck("d = D - 2h holds for all %d spline-count and fit combinations"
+       % _combos, not _bad and _combos == 11, "%d" % _combos)
+
+_splck("a four-spline shaft has no slide-under-load fit, and none is "
+       "offered", SPL.sae_section(4, SPL.SAE_SLIDE_LOAD, 50.0) is None
+       and SPL.sae_section(4, SPL.SAE_PERMANENT, 50.0) is not None)
+
+_a = SPL.sae_section(10, SPL.SAE_SLIDE_FREE, 40.0)
+_b = SPL.sae_section(10, SPL.SAE_SLIDE_FREE, 80.0)
+_splck("every dimension scales exactly with the major diameter",
+       all(abs(_b[i] - 2.0 * _a[i]) < 1e-12 for i in (1, 2, 3))
+       and _a[0] == _b[0],
+       "%s -> %s" % (SPL.designation(_a), SPL.designation(_b)))
+
+_deep = [SPL.groove_height(SPL.sae_section(6, f, 60.0))
+         for f in (SPL.SAE_PERMANENT, SPL.SAE_SLIDE_FREE,
+                   SPL.SAE_SLIDE_LOAD)]
+_splck("the sliding fits cut deeper than the permanent one, in order",
+       _deep[0] < _deep[1] < _deep[2],
+       "%.3g < %.3g < %.3g mm" % tuple(_deep))
+
+_fills = sorted(SPL.fill_ratio(SPL.sae_section(n, SPL.SAE_PERMANENT, 60.0))
+                for n in SPL.SAE_COUNTS)
+_splck("every SAE tooth count fits round the shaft",
+       0.15 < _fills[0] and _fills[-1] < 0.60,
+       "%.3f to %.3f" % (_fills[0], _fills[-1]))
+
+
+# ------------------------------------------------------------- chamfer
+print("\n  The chamfer")
+
+_sec = SPL.section(SPL.STD_ISO14_MEDIUM, "6 x 16 x 20")
+_splck("h_st is h less two chamfers",
+       abs(SPL.contact_height(_sec, 0.3) - (SPL.groove_height(_sec) - 0.6))
+       < 1e-15, "h %.3g -> h_st %.3g mm"
+       % (SPL.groove_height(_sec), SPL.contact_height(_sec, 0.3)))
+
+_m0 = _spl_model(std=SPL.STD_ISO14_MEDIUM, section=_sec,
+                 designation="6 x 16 x 20", s=0.0, torque=25.0)
+_m3 = dict(_m0)
+_m3["s"] = 0.3
+_p0 = SPL.pressure(_m0, 30.0)
+_p3 = SPL.pressure(_m3, 30.0)
+_splck("and the pressure moves by exactly the ratio of the two heights",
+       abs(_p3 / _p0 - SPL.contact_height(_sec, 0.0)
+           / SPL.contact_height(_sec, 0.3)) < 1e-12,
+       "%.4g -> %.4g MPa, up %.1f %%"
+       % (_p0, _p3, (_p3 / _p0 - 1.0) * 100.0))
+
+_splck("a chamfer that eats the flank returns nothing, not a tiny height",
+       SPL.contact_height(_sec, 1.0) is None)
+_mx = dict(_m0)
+_mx["s"] = 1.0
+_r = SPL.check(_mx)
+_splck("and the panel is told in a sentence why, with no safety printed",
+       not _r["ok"] and "s_shaft" not in _r["rows"]
+       and any("chamfer" in x and "no flank" in x for x in _r["msgs"]))
+
+
+# -------------------------------------------------------------- factors
+print("\n  Loading Conditions - Inventor's own dialog, shared with the key")
+
+_splck("the application table is the key generator's, not a second copy",
+       SPL.KA_TABLE is KEY.KA_TABLE and SPL.MATERIALS is KEY.MATERIALS)
+_splck("Km refuses a one-groove spline rather than returning the "
+       "single-key 1.0", SPL.km(1) is None and SPL.km(6) == SPL.KM_DEFAULT)
+_splck("no straight-sided section in any table standard has fewer than "
+       "four grooves",
+       min(r[0] for s in (SPL.STD_ISO14_LIGHT, SPL.STD_ISO14_MEDIUM)
+           for r in SPL.table(s)) >= 4)
+
+
+# --------------------------------------------------------- design modes
+print("\n  The three strength calculations")
+
+_m = _spl_model(torque=249.1, l=30.0)
+_want, _msg = SPL.design_length(_m)
+_at = dict(_m)
+_at["l"] = _want
+_splck("Length Design returns a whole millimetre that passes",
+       SPL.check(_at)["ok"] and float(_want) == int(_want), "%d mm" % _want)
+_under = dict(_m)
+_under["l"] = _want - 1.0
+_splck("and one millimetre less does not",
+       not SPL.check(_under)["ok"], "%g mm" % (_want - 1.0))
+
+_m = _spl_model(torque=249.1, l=30.0)
+_row, _msg = SPL.design_section(_m)
+_splck("Diameter Design returns a section from the standard's own list",
+       _row in SPL.table(_m["std"]), SPL.designation(_row))
+_rows = SPL.table(_m["std"])
+_earlier_all_fail = True
+for _r2 in _rows[:_rows.index(_row)]:
+    _t = dict(_m)
+    _t["section"] = _r2
+    if SPL.check(_t)["ok"]:
+        _earlier_all_fail = False
+_splck("and every smaller section in the list really does fail",
+       _earlier_all_fail, "%d tried" % _rows.index(_row))
+
+_t = dict(_m)
+_t["section"] = _row
+_splck("while the one returned really does pass", SPL.check(_t)["ok"])
+
+_sae = _spl_model(std=SPL.STD_SAE_J499)
+_row2, _msg2 = SPL.design_section(_sae)
+_splck("Diameter Design on a ratio standard refuses in words rather than "
+       "searching an empty list",
+       _row2 is None and "size list" in _msg2)
+
+_huge = _spl_model(torque=90000.0, l=10.0)
+_row3, _msg3 = SPL.design_section(_huge)
+_splck("and a torque no section carries is named, not rounded to the "
+       "biggest one", _row3 is None and "No section" in _msg3)
+
+
+# ----------------------------------------------------------- refusals
+print("\n  Six refusals, each named in words with no number produced")
+
+for _label, _kw in (
+        ("no section chosen", {"section": None}),
+        ("bore as wide as the spline", {"dh": 42.0}),
+        ("bore wider than the spline", {"dh": 60.0}),
+        ("zero active length", {"l": 0.0}),
+        ("no allowable pressure anywhere", {"pD_shaft": 0.0, "pD_hub": 0.0}),
+        ("chamfer deeper than the flank", {"s": 2.0}),
+):
+    _m = _spl_model(**_kw)
+    _r = SPL.check(_m)
+    _worded = any(len(x.split()) > 6 for x in _r["msgs"])
+    _splck("%-34s is refused in a sentence" % _label,
+           not _r["ok"] and _worded and "s_shaft" not in _r["rows"])
+
+
+# ------------------------------------------------------- results pane
+print("\n  The Results pane")
+
+_m = _spl_model()
+_r = SPL.check(_m)
+_have = [k for k, _l, _s, _u in SPL.RESULT_ROWS if k in _r["rows"]]
+_splck("all %d rows of the generator's own pane are filled"
+       % len(SPL.RESULT_ROWS), len(_have) == len(SPL.RESULT_ROWS),
+       "%d of %d" % (len(_have), len(SPL.RESULT_ROWS)))
+
+_nohub = _spl_model(pD_hub=0.0)
+_r2 = SPL.check(_nohub)
+_splck("clearing the hub allowable drops its safety but keeps the "
+       "pressure",
+       "s_hub" not in _r2["rows"] and "p" in _r2["rows"]
+       and "s_shaft" in _r2["rows"],
+       "p %.4g MPa" % _r2["rows"]["p"])
+
+_splck("and the governing allowable is named as the lower of the two",
+       any("lower of the two" in x for x in _r["msgs"]))
+
+_notau = _spl_model(tauA_shaft=0.0)
+_r3 = SPL.check(_notau)
+_splck("with no allowable shear the minimum diameter is left out, not "
+       "zeroed", "dmin" not in _r3["rows"]
+       and any("not calculated" in x for x in _r3["msgs"]))
+
+
+print("\n  what the spline tables are NOT checked against")
+print("    " + SPL.SECTION_NOTE.replace(". ", ".\n    "))
+print("    " + SPL.CHAMFER_NOTE.replace(". ", ".\n    "))
+
+if _spl_fail:
+    raise SystemExit("spline checks failed: %r" % (_spl_fail,))
+
+
 print("\nALL RUNTIME CHECKS PASSED")

@@ -428,9 +428,60 @@ that float around for springs are a minefield of unit conventions.
     torque, and a shaft too thin to carry the torque in torsion at all:
     each is named in a sentence, nothing is drawn, and no safety is
     printed.
-- **Splined Connection** — contact pressure at the mean diameter. The share
-  factor k is the point: the teeth cannot all carry equally, so designing on
-  k = 1 overstates a spline by a third.
+- **Parallel Splines** — the Parallel Splines Component Generator, as
+  Inventor builds it: a Design tab and a Calculation tab, a Results pane on
+  the right-hand chevron and a Summary of Messages on the bottom one.
+  - **Three standards, two kinds.** ISO 14 light and ISO 14 medium are size
+    lists you pick from — 15 and 20 sections. SAE J499 is not a list at
+    all: the standard gives every dimension as a fraction of the major
+    diameter, so you type the diameter, pick 4, 6, 10 or 16 splines and the
+    fit, and the width and depth follow. The Spline list goes dead on that
+    standard rather than pretending to be a catalogue.
+  - **The fits the standard really defines.** A four-spline SAE shaft is
+    offered two fits, a six-spline one three: there is no slide-under-load
+    fit for four splines, and none is offered.
+  - **Reference 1 suggests, it does not retype.** Select a cylindrical face
+    and the panel names the smallest section in the standard that fits it
+    and lights **Update** to offer it. Update takes it and goes dark again.
+    Past the end of the standard nothing is suggested, and it says so.
+  - **One length, two tabs.** The Design tab's Length and the Calculation
+    tab's Spline Length are the same number; moving either moves the other.
+    Lengths are offered scaled to the section — a straight-sided spline has
+    no standard length list the way a key does — and a length that is not
+    offered is simply used.
+  - **The chamfer is visible, not buried.** The method takes it off the
+    contact height twice over, `h_st = h − 2s`, so on a small spline a
+    0.3 mm chamfer costs a quarter of the capacity. The preview draws where
+    it bites, and the panel says the value is a default and not a table
+    lookup.
+  - **Three strength calculations**, as the generator has them: Check
+    Calculation, Length Design — the shortest whole millimetre that carries
+    the load — and Diameter Design, which walks the standard's own size
+    list and stops at the first section that passes, naming how many
+    smaller ones did not. The Design button is dark on Check, because
+    Check designs nothing.
+  - **Fixed, flexible, and one factor between them.** The published length
+    and pressure formulas differ in a single symbol: `K_f` on a fixed
+    joint, `K_w` on a flexible one. The Loading Conditions dialog is
+    Inventor's own shared one, and so are the tables behind it — the same
+    `K_a`, `K_f`, `K_w` and `K_m` the key generator reads.
+  - **Two materials, two safeties, one pressure.** A spline has only two
+    parts, so there is one flank pressure checked against the shaft's and
+    the hub's own allowables. The lower governs, and the panel names which.
+    The shaft also carries an allowable shear stress, which is not in the
+    pressure check at all — it sizes the minimum shaft diameter in torsion.
+  - **Tool solids, not cuts.** The hub groove tool is the male spline
+    itself and carries the bore with it, so the hub wants no hole
+    beforehand — which is what the generator recommends. The shaft groove
+    tool is a blank with that spline cut out of it, so the groove floor is
+    a true arc and not a polygon that approximates one.
+  - **A failing spline is built, and said to be failing.** The generator
+    lets you insert one that does not pass. One that does not *calculate*
+    — no section, a bore as wide as the shaft, a chamfer that has eaten
+    the flank — builds nothing and is named in a sentence.
+  - **What the table is not.** The ISO 14 rows were not read off a licensed
+    copy of the standard. They are checked against each other instead, and
+    the panel says so where you can see it. See VALIDATION.md.
 - **O-Ring Groove** — depth from squeeze, **width from fill**: rubber is
   incompressible, so the gland is a volume problem before it is a sealing
   one. Stretch, extrusion gap against pressure, and the squeeze band for

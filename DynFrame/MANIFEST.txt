@@ -23,6 +23,7 @@ dynframe_key.py
 dynframe_profiles.py
 dynframe_shaft.py
 dynframe_solver.py
+dynframe_spline.py
 dynframe_vbelt.py
 icons/aisc.svg
 icons/alu.svg

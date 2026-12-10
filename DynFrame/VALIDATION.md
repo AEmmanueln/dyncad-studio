@@ -769,6 +769,84 @@ the length and the cost becomes near-linear:
     away by the recalculation that followed, and the Delete-motion button
     could never fire, because selecting a motion in the list is how a
     segment is given it.
+- **Parallel spline generator** — the engine behind the Parallel Splines
+  Component Generator. The published page repeats the key page's one real
+  error and is otherwise sound, and the sound part is not taken on trust:
+  the whole strength method is rebuilt from statics and compared.
+  - **The pressure formula is right, and that is shown, not assumed.** The
+    page prints `p = T·10³·K_a / (d_s · l_f · (h_st/2) · N · K_m · K)`.
+    Built the other way — N flanks each `l_f × h_st`, all bearing `p`, each
+    pushing at radius `d_s/2`, so `T = p · l_f · h_st · N · d_s/2` — and
+    solved for `p`, the two agree to **1.7e-16 relative on all 35
+    tabulated sections of both ISO 14 series**. The page's `d_s · (h_st/2)`
+    is the statics' `(d_s/2) · h_st`; they differ by nothing, which is why
+    the printed form is correct and why a later reader should not "fix"
+    it.
+  - **The minimum shaft diameter is short by a factor of ten, again.** The
+    spline page makes the identical omission the key page makes, in both
+    its metric and its English form. Corrected, it inverts
+    `τ = 16T/(πd³)` to **9.9e-14 MPa** over 12 cases; as printed it gives
+    **2.57 mm** where **25.7 mm** is needed — a factor of exactly ten,
+    which is what dropping 10³ under a cube root does. That the same
+    omission appears on two unrelated generators' pages, in two unit
+    systems, is itself the corroboration.
+  - **The two hollow-shaft rules collapse to one.** `d_min ≤ d_h → 1.1 d_h`
+    and `d_min ≤ 1.5 d_h → 1.5 d_h` are checked at every diameter and
+    torque tried: read in sequence the second always overtakes the first,
+    so the pair is a 1.5 d_h floor. Against a tube solved exactly in
+    torsion (`τ = 16 T d_o/(π(d_o⁴ − d_h⁴))`, satisfied to **1.1e-12 MPa**)
+    that floor is **light on 5 of 9 cases, worst 4.7 % thin**. The panel
+    reports the published number and names the solved one beside it.
+  - **Length and pressure are one relation read two ways.** At exactly
+    `L_min` the pressure comes out at `p_Dmin / S_v` to **1.5e-16
+    relative**, so the governing safety at the minimum length is the
+    desired safety to six decimals. Doubling the active length halves the
+    pressure exactly.
+  - **Fixed and flexible differ in one symbol and nothing else.** The two
+    minimum lengths are in exactly the ratio `K_w / K_f`, and where the two
+    factors are numerically equal the two joint types give identical
+    answers — which is what "the formulas swap `K_f` for `K_w`" has to mean
+    if it is true.
+  - **The ISO 14 tables check each other.** The standard gives its two
+    series the same inner diameters; for all **15 shared diameters** the
+    tooth count and the spline width agree between the series and the
+    medium series always has the larger outside diameter. Every row of
+    both series puts between **44 % and 53 %** of the circumference under
+    tooth, a band tight enough that a mistyped width or tooth count would
+    stand out. `d`, `D`, `N` and the total tooth width `N·B` all rise down
+    each table; `B` alone does not, and must not — it drops from 7 to 6
+    where the tooth count steps from 6 to 8, which is the table being
+    sensible.
+  - **SAE J499 checks itself exactly.** The standard prints the tooth depth
+    and the minor diameter as separate ratios of the major diameter. They
+    are not independent: `d = D − 2h` must hold, and it holds for **all 11
+    spline-count and fit combinations** to machine precision. A mistyped
+    ratio could not survive that. Every dimension scales exactly with the
+    diameter, the sliding fits cut deeper than the permanent one in order,
+    and every tooth count fits round the shaft.
+  - **Six refusals are named in words with no number produced**: no
+    section, a bore as wide as the spline, a bore wider than it, a zero
+    active length, no allowable pressure anywhere, and a chamfer deeper
+    than the flank. Each is marked *fatal* — distinct from a spline that
+    calculates and fails its strength check, which the generator still
+    lets you insert, in red.
+  - **The panel is checked separately** (`tests/test_spline_panel.py`, 19
+    sections): the two tabs, the Splines Type dialog with its two kinds of
+    spline list, the fits the standard really defines, Reference 1
+    suggesting rather than retyping, one length across two tabs, the
+    chamfer's exact cost, Select Existing locking four controls at once,
+    the three load modes, the three strength calculations, two material
+    groups with the shaft alone carrying an allowable shear, the Loading
+    Conditions dialog, the Results pane leaving out a row that has no
+    value, and an OK that builds the right solids. Three real defects came
+    out of it: the Design button was live on Check Calculation, which
+    designs nothing; the Splines Type dialog opened on whatever landed at
+    index 0 rather than on the spline already chosen; and OK built solids
+    from a model that had refused to calculate. A fourth was in the test
+    harness — `QListWidget.currentItem()` was not modelled, so the
+    selected standard came back as a widget and every comparison against
+    it was false, which meant the dialog silently took the same branch
+    whatever was picked.
 - **Key connection generator** — the engine behind the component
   generator. The strength side is transcription from a published page, so
   the question is whether it was transcribed correctly; the geometry side
@@ -1234,6 +1312,46 @@ Said here rather than left to be discovered:
   life, or the cage — and when κ < 1 the panel says in words that wear will
   end the bearing before fatigue does, so the life number above it is not
   the one to design to.
+
+### What the parallel spline generator does *not* do
+
+- **The ISO 14 tables were not read off the standard.** No licensed copy of
+  ISO 14, BS 5686 or DIN 5462/5463 was reachable from this machine; two
+  attempts to fetch published reproductions were refused. What is checked
+  is the two series against each other and each row against the
+  circumference, which catches a mistyped width, a mistyped tooth count and
+  a transposed row. It would **not** catch an outside diameter wrong by a
+  millimetre in both series at once. Check a dimension against the standard
+  before cutting metal. SAE J499 does not have this problem: it is defined
+  by ratios, and the ratios check each other exactly.
+- **The heavy series and the other national standards are not here.** DIN
+  5464 heavy, DIN 5471 and 5472 (machine-tool splines), GOST 1139 and JIS
+  B 1601 are real standards this generator does not offer. They are left
+  out rather than reconstructed from memory: a wrong dimension produces a
+  wrong part, and the internal checks that make ISO 14 and SAE J499
+  defensible have no counterpart for a table that stands alone.
+- **The chamfer is a default, not a table lookup.** `h_st = h − 2s` is the
+  page's, but `s = 0.3 mm` is this panel's choice. On a small spline it
+  carries a quarter of the capacity, so it is drawn in the preview and
+  named in the Summary rather than left to be discovered.
+- **No tolerances and no fit.** The teeth are built to the nominal section
+  with no side clearance. ISO 14 centres a spline on its inner diameter and
+  tolerances the width separately; neither is in this table. Inventor's
+  tolerance dialogs are for involute splines, and there is no parallel-spline
+  equivalent in its help.
+- **The grooves are tool solids, not cuts.** There is no shaft and no hub in
+  the document to cut. A generator that invented one would put a part there
+  nobody asked for.
+- **Select Existing records intent; it does not measure.** Nothing goes and
+  reads the groove already on the shaft.
+- **Shear across the teeth is not checked.** The published method is a
+  pressure method. A spline's teeth are short and wide and pressure governs
+  in practice, but that is a judgement this generator inherits rather than
+  one it verifies.
+- **The involute spline generator is a separate tool and is not this one.**
+  ANSI B92.1, ANSI B92.2M, ISO 4156, CSN and GOST involute splines, the
+  crowned joint type, the tooth-side contact factor K_s and the five
+  tolerance dialogs belong to it.
 
 ### What the key generator does *not* do
 

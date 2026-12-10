@@ -717,6 +717,16 @@ class ListW(W):
     def clear(s): s.items = []; s.row = -1
     def count(s): return len(s.items)
     def item(s, i): return W(s.items[i])
+    # currentItem() is how a real QListWidget is read - a panel asks the
+    # widget what is selected, not what row index is selected. Left to
+    # W.__getattr__ it came back as an invented widget, so
+    # currentItem().text() was a widget too: every string comparison
+    # against it was false, and a dialog that switches on the selected
+    # standard silently took the same branch whatever was picked. The
+    # test could not have caught it; it could only have been written
+    # around it.
+    def currentItem(s):
+        return W(s.items[s.row]) if 0 <= s.row < len(s.items) else None
     def currentRow(s): return s.row
     def setCurrentRow(s, i):
         s.row = int(i); s.currentRowChanged.emit(int(i))

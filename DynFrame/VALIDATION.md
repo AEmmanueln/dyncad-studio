@@ -635,6 +635,140 @@ the length and the cost becomes near-linear:
     are each reported **in words** — while a sound case, *and the limit
     value itself*, report nothing at all. A pane that always has something
     in it is a pane people stop reading.
+- **Disc cam generator** — the engine behind the component generator. The
+  motion side is transcription from a published handbook, so the question is
+  whether it was transcribed correctly; the geometry side is computed, so the
+  question is whether it is right. Neither is answered by inspection:
+  - **Every published maximum of every motion is reproduced.** 33 values
+    over 12 motions against the handbook's own *Comparison of maximal
+    relative values*, worst difference **2.2e-02** — inside the rounding of
+    a table printed to two decimals. The numbers being matched are
+    Autodesk's, not DynFrame's. The thirteenth motion has no published row,
+    so it is held against its own closed form over 7 pairs of band ratios
+    (worst **4.4e-16**) and its three pieces are shown to join with no step
+    in lift or speed (worst **1.2e-08**).
+  - **Speed, acceleration and pulse really are the derivatives of the
+    lift.** They are four separate transcriptions from the handbook, so
+    differentiating one into the next checks the transcription rather than
+    restating it: over **1230 positions across all 13 motions** they agree
+    to **3.2e-11, 9.2e-10 and 1.0e-08** relative. The three motions whose
+    acceleration is piecewise constant have no pulse to check — the
+    handbook says plainly that the true value is infinite and that the
+    calculation substitutes zero, and `MAX_RELATIVE` keeps it `None` so no
+    report quotes the substitute as a result.
+  - **Two published formulas are wrong, and the proof is three-fold.** The
+    4th-degree polynomial's second-half pulse `194z − 144` is not the
+    derivative of the page's own second-half acceleration (off by up to
+    2.0); `192z − 144` is, to **3.2e-09**. Only 192 joins the first half at
+    z = ½ (−48.000 both sides), and only 192 reaches the 48 the page's own
+    comparison table quotes for that motion. The
+    parabolic-with-linear-part band edge printed `r/kz + kl` only joins as
+    `k_r/kz + k_l`. Both are used corrected and said at the formula.
+  - **The two "requires combination of part 1 and part 2" motions are coded
+    once**, as part 2 read backwards and upside down. The handbook's own
+    part 1 formulas, transcribed separately for the test only, agree with
+    that mirror to **2.7e-14** over all four quantities. A rise on part 1
+    followed by a fall on part 2 reverses the follower with the
+    acceleration continuous through the peak: part 1 ends at −9.8696 and
+    part 2 starts at +9.8696, which cancel once the fall's lift change is
+    negative.
+  - **The geometry is stated twice, by constructions that do not share a
+    formula.** The pressure angle and the curvature both come out of one
+    rotating-frame construction — the contact normal is perpendicular to
+    `C' − σJC`, the contact point's velocity relative to the cam — which
+    is told nothing about how the follower is mounted. Over **8 layouts and
+    721 cam positions each** it agrees with Inventor's closed form
+    `tanγ = (ds/dφ − e)/(s₀ + s)` to **5.6e-17 rad**, and the signed
+    curvature agrees with the polar formula
+    `(r²+r'²)^1.5 / (r²+2r'² − r r'')` to **8.5e-14 mm**. Turning the cam
+    the other way mirrors the geometry and changes no scalar result, which
+    both halves of that comparison are held to — and finding that it did
+    *not* is what turned up two sign errors.
+  - **A dwell is an arc about the cam axis, and the construction returns
+    exactly that**: 70.000 mm at the top of the rise (base + roller + lift)
+    and 56.000 mm on the base circle, with the cut surface at 59.000 and
+    45.000 mm. A check at a dwell alone would prove nothing, which is why
+    the moving part is checked above and the envelope below.
+  - **The cut profile really is the roller's envelope.** The surface is
+    built by offsetting each roller centre along the contact normal.
+    Measured the other way round — the shortest distance from every 7th
+    roller centre to the whole delivered profile polyline, over 428 of them
+    — it is the roller radius to **1.4e-14 mm**. That is the envelope
+    property, and it is not how the profile was built.
+  - **Stronger: the motion is got back out of the cam.** Rolling the 11 mm
+    roller along the delivered polyline and solving for where the follower
+    then sits recovers the commanded lift at 24 cam positions, each
+    deliberately half a step off any vertex, to **2.0e-04 mm** — which is
+    the chordal error of the model, not an error in the cam. That reads
+    only the final surface. Pushing the pitch curve in along the *radius*
+    instead, the mistake that hides itself because the two agree at every
+    dwell, cuts into itself by **0.659 mm** and hands the follower a lift
+    wrong by **0.601 mm**.
+  - **Undercut is named, not cut.** A 12 mm roller on a 12 mm base circle
+    lifting 30 mm in 45° folds the profile back through itself. The
+    generator names it and says where, and the envelope test confirms it
+    independently: the delivered profile comes **0.316 mm** closer to a
+    roller centre than the roller's own radius, which is a surface that
+    cannot exist.
+  - **A swinging arm, checked by a route that uses no formula for an arm.**
+    The pivot sits 95.0000 mm from the cam axis and 62.0000 mm from the
+    roller centre, as asked. The analytic contact normal agrees with one
+    taken by central differences off the cam-frame pitch curve to
+    **1.0e-07 rad** over 718 positions and both rotation senses. Pushing
+    the pivot 200 m away turns the arm into a straight line and the
+    pressure angles close on the translating follower's to **2.9e-04 rad**
+    — a limit, not an arrangement, because the two mountings are one
+    construction.
+  - **The force chain and the torque.** `F = F + ma + cy` and
+    `Fn = F/cosγ` to **0.0e+00 N** over 720 points. The torque is taken
+    from the power balance `T = F ds/dφ`, which is exact — the shaft cannot
+    deliver less work than the follower takes. With no eccentricity that is
+    Inventor's `T = F r tanγ` to **1.8e-12 N·mm**; with 9 mm of it the two
+    differ by exactly `F e`, up to 2376 N·mm, and the power balance is the
+    one that is right.
+  - **The specific pressure, both contacts.** The line contact is the
+    textbook `p = √(Fn E* / (π b R))` with `1/R = 1/r_roller + 1/r_cam`, to
+    **1.6e-16** relative over 18 cases including a concave stretch — which
+    is the handbook's `1/r_k − 1/r_ci` once r_ci carries the opposite sign.
+    A roller sitting in a hollow at least as wide as itself returns **no
+    pressure at all** rather than a number, because there is no Hertzian
+    line contact to quote.
+  - **The ball follower's elliptical contact is checked from first
+    principles.** It is solved from the complete elliptic integrals by the
+    arithmetic–geometric mean, and reproduces the ball-on-flat closed form
+    `(6 Fn E*² / (π³ R²))^(1/3)` to **5.1e-16**. Then, with nothing in the
+    solver told to expect it, integrating its own pressure distribution
+    over the contact gives a surface that closes the gap to the *same
+    approach everywhere inside the ellipse*, to **1.8e-06** relative over
+    three very different ellipses. It also matches the published Hertz
+    coefficients m and n from 90° down to 30° to 0.0011 and 0.0021 — about
+    a quarter of a percent, which is what three-figure tables support, and
+    why the table is the secondary check and the integral the primary one.
+  - **The real-time chain is the right way up.** At 300 rpm the speed and
+    acceleration match the lift differentiated in real time to **3.0e-11**
+    and **3.9e-05** relative, over nine positions in five motions — so the
+    `360ω/dl` factor and the millimetre-to-metre divide are not inverted.
+    Cycle Time and Speed are each other's reciprocal both ways (240 rpm is
+    0.25 s a turn), and Velocity is refused in words rather than taken as
+    zero.
+  - **What is refused is refused in a sentence.** A cycle covering 200°
+    instead of 360°, an eccentricity wider than the roller circle, an arm
+    that cannot reach the cam, and a follower whose contact force goes to
+    **−1176 N** at 900 rpm — the last of which says the follower leaves the
+    cam rather than reporting a negative contact force as if it meant
+    something.
+  - **The panel is tested as a panel.** 19 sections drive the real widget
+    tree against a mocked Qt: the motion list's 13 entries, the k_r and k_l
+    fields living only on the two motions that read them, the segment
+    buttons holding the revolution at 360.000°, each mounting leaving live
+    only the fields it reads, the three cycle quantities following one
+    another, the material fields locking to the database and freeing on a
+    cleared box, 360 × 19 export rows, and the Results pane *leaving out* a
+    row that has no value instead of showing it as zero. Two real defects
+    came out of it: a message the panel had just composed was being thrown
+    away by the recalculation that followed, and the Delete-motion button
+    could never fire, because selecting a motion in the list is how a
+    segment is given it.
 - **Cams** — every law moves the follower exactly h; only cycloidal and the
   polynomials start **and** finish at zero acceleration; peak accelerations
   are asserted in order (parabolic 40.5 < harmonic 50.0 < 3-4-5 58.5 <
@@ -642,7 +776,9 @@ the length and the cost becomes near-linear:
   and a agree with a finite difference of s to 6e-5 and 8e-6 (the parabolic
   *acceleration* is excluded on purpose — it steps at mid-rise, which is the
   law, not an error); and the peak pressure angle falls 31.8° → 15.9° as the
-  base circle grows.
+  base circle grows. This routine and the one below predate the disc cam
+  generator and are kept, because they exercise the older `DiscCam` path and
+  because an independent second check of the same physics costs nothing.
 - **Generated gear geometry** — the tooth is drawn and then *measured*: the
   thickness is read off the generated outline by counting where the polygon
   crosses a circle, and compared with s_y = d_y(s/d + inv α − inv α_y), which
@@ -990,6 +1126,62 @@ Said here rather than left to be discovered:
   life, or the cage — and when κ < 1 the panel says in words that wear will
   end the bearing before fatigue does, so the life number above it is not
   the one to design to.
+
+### What the disc cam generator does *not* do
+
+- **The motion library is the handbook's, and the handbook is a cam
+  handbook, not a standard.** The thirteen functions and their maxima come
+  from Autodesk's published formula page, which is itself a transcription of
+  the classical literature. Matching it to 2.2e-02 means this workbench
+  agrees with that page; it does not make either of us a normative source,
+  and the two formulas corrected above are a reminder that the page can be
+  wrong.
+- **The torque is the power balance, not Inventor's formula, and they
+  differ.** `T = F ds/dφ` is exact. Inventor prints `T = F r tanγ`, which
+  is that expression's zero-eccentricity case; on an eccentric follower the
+  two differ by exactly `F e` — up to 2376 N·mm on the test cam. Numbers
+  from this panel will therefore not match Inventor's on an eccentric
+  layout, and the deviation is stated in the Summary of Messages rather
+  than hidden.
+- **A spherical follower's pressure is not the handbook's.** The handbook
+  prints only the line-contact formula and offers it for both follower
+  shapes. A ball has no width, so this workbench solves Hertz's elliptical
+  point contact instead and says so. On the same cam that is 2014 MPa
+  against 314 — a factor of six, so the two cannot both be used for
+  comparison, and the line formula is the one not to use for a ball.
+- **Swinging-arm lift is measured along the arm.** `h = l_a Δθ`. The
+  handbook does not say which arm the lift is quoted on — the arm to the
+  roller centre or the reaction arm — and the choice scales every lift. The
+  panel states which it used.
+- **The blank radius and the groove depth are not generator inputs.** An
+  inner or both-path cam has to be cut from a blank, and a groove has to
+  have a depth; the generator's Design tab offers neither. This workbench
+  derives both from the profile it just computed and names the value it
+  chose in the Summary, which is the honest form of a number nobody asked
+  for.
+- **A spring is a rate and a preload, not a spring.** Follower force takes
+  `c` and the preload as given. It does not check the spring, its natural
+  frequency, or whether it surges — and follower lift-off is reported from
+  the static force balance at the quoted speed, so a cam that holds contact
+  on the balance may still skip on a resonance this does not look for.
+- **Contact pressure is Hertzian and therefore elastic.** It carries no
+  lubricant film, no EHL correction, no surface finish, no subsurface shear
+  and no contact fatigue life. The material table's allowable pressure is
+  an indicative figure at a stated condition, not a certified one, and a
+  margin against it is a sizing check rather than a durability prediction.
+- **The follower is rigid and the cam is rigid.** There is no shaft
+  torsion, no follower bending, no backlash and no clearance in the guide,
+  so the acceleration the panel reports is the cam's command and not what a
+  real follower would be measured doing at speed.
+- **The cut solid is a prism.** The profile is extruded to the roller
+  width; it carries no lead-in, no chamfer, no hub, no keyway and no bore
+  unless something else puts one there. It is the cam surface, correctly
+  built, and not a finished part drawing.
+- **Insert as decides whether a solid is built.** Component is built, No
+  Model keeps every number and builds nothing, and the panel says which it
+  did. Neither is an assembly constraint: FreeCAD has no assembly feature
+  this could attach to, and selecting a cylindrical face or a start plane
+  records the intent and places the cam, rather than binding it.
 
 On the generated gear and cam solids: the **profiles** are validated above
 without FreeCAD, which is where the geometry actually lives. The few lines

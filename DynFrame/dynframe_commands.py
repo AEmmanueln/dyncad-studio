@@ -29,6 +29,10 @@ try:
 except Exception:                       # pragma: no cover
     vbmod = None
 try:
+    import dynframe_cam as cammod     # disc cam motions + geometry (pure)
+except Exception:
+    cammod = None
+try:
     import dynframe_cfd as cfd            # OpenFOAM case driver (pure, testable)
 except Exception:                         # keep the workbench loading if absent
     cfd = None
@@ -31228,189 +31232,1741 @@ class SpurGearPair:
             return
         _GDialog().show()
 
+
+def _disccam_axis(axis):
+    """Unit vector of the cam axis letter."""
+    a = str(axis or "Z").upper()
+    if a == "X":
+        return (1.0, 0.0, 0.0)
+    if a == "Y":
+        return (0.0, 1.0, 0.0)
+    return (0.0, 0.0, 1.0)
+
+
+def _disccam_frame(axis):
+    """(u, v, n) for the cam plane: the profile's x and y in space, and
+    the extrusion direction."""
+    n = _disccam_axis(axis)
+    if abs(n[2]) > 0.5:
+        return (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), n
+    if abs(n[0]) > 0.5:
+        return (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), n
+    return (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), n
+
+
+def _disccam_wire(pts, axis, base):
+    """A closed Part wire through cam-plane points, laid in the cam plane
+    at `base`. The profile is already as fine as the Model split-point
+    count asks for, so it goes in as the polyline it is rather than being
+    fitted to arcs that would move it."""
+    u, v, _n = _disccam_frame(axis)
+    vecs = []
+    for (x, y) in pts:
+        vecs.append(FreeCAD.Vector(base[0] + u[0] * x + v[0] * y,
+                                   base[1] + u[1] * x + v[1] * y,
+                                   base[2] + u[2] * x + v[2] * y))
+    edges = []
+    for i in range(len(vecs)):
+        a, b = vecs[i], vecs[(i + 1) % len(vecs)]
+        if (a - b).Length < 1e-9:
+            continue
+        edges.append(Part.LineSegment(a, b).toShape())
+    return Part.Wire(edges)
+
+
+def _disccam_prism(pts, axis, base, width):
+    """A solid of thickness `width` with that profile."""
+    _u, _v, n = _disccam_frame(axis)
+    w = _disccam_wire(pts, axis, base)
+    f = Part.Face(w)
+    return f.extrude(FreeCAD.Vector(n[0] * width, n[1] * width,
+                                    n[2] * width))
+
+
+def _disccam_solid(m, r, axis="Z", base=(0.0, 0.0, 0.0)):
+    """The disc cam, as a list of (label, shape).
+
+    Outer: the cam IS the profile, extruded to the cam width. Inner: the
+    track is cut out of a blank, because a roller running on the inside of
+    a curve needs material outside it. Both: the same blank with the slot
+    between the two flanks taken out of it - the slot goes right through
+    the width, which is the only depth the generator has been given."""
+    C = cammod
+    made = []
+    bc = float(m.get("bc", 0.0))
+    if bc <= 0.0:
+        return made
+    path = m.get("path", C.PATH_OUTER)
+    prof = r.get("profile_pts") or {}
+    if m.get("kind", C.KIND_COMPONENT) != C.KIND_COMPONENT:
+        return [("__skipped__", m.get("kind", C.KIND_NO_MODEL))]
+    if path == C.PATH_OUTER:
+        made.append(("Cam", _disccam_prism(prof[1], axis, base, bc)))
+        return made
+    blank_r = float(r.get("blank_r") or 0.0)
+    if blank_r <= 0.0:
+        return made
+    u, v, n = _disccam_frame(axis)
+    disc = Part.makeCylinder(
+        blank_r, bc,
+        FreeCAD.Vector(base[0], base[1], base[2]),
+        FreeCAD.Vector(n[0], n[1], n[2]))
+    if path == C.PATH_INNER:
+        hole = _disccam_prism(prof[-1], axis, base, bc)
+        made.append(("Cam", disc.cut(hole)))
+        return made
+    outer = _disccam_prism(prof[1], axis, base, bc)
+    inner = _disccam_prism(prof[-1], axis, base, bc)
+    slot = inner.cut(outer)
+    made.append(("Cam", disc.cut(slot)))
+    return made
+
+
+def _disccam_build(doc, m, r):
+    """Put the cam in the document. Returns (made, notes)."""
+    C = cammod
+    made, notes = [], []
+    if doc is None:
+        return made, ["There is no active document, so nothing was built."]
+    if not r or not r.get("profile_pts"):
+        return made, ["There is no solved cam to build."]
+    try:
+        shapes = _disccam_solid(m, r, m.get("axis", "Z"),
+                               m.get("origin", (0.0, 0.0, 0.0)))
+    except Exception as e:
+        return made, ["The cam could not be built: %s" % e]
+    for lab, sh in shapes:
+        if lab == "__skipped__":
+            notes.append("Insert as is %s, so the calculation was kept and "
+                         "no solid was built." % sh)
+            continue
+        name = "DiscCam_r%.0f_h%.1f" % (float(m.get("r0", 0.0)),
+                                        r.get("h_max") or 0.0)
+        try:
+            o = doc.addObject("Part::Feature", name)
+            o.Shape = sh
+            made.append(o)
+        except Exception as e:
+            notes.append("%s could not be added: %s" % (name, e))
+    if made:
+        notes.append(
+            "The cam is %d points round, which is the Model split-point "
+            "count; raise it under More for a finer surface. There is no "
+            "shaft bore: a bore is not one of the generator's inputs, so "
+            "none was invented." % len(r.get("path_pts") or []))
+    if m.get("path", C.PATH_OUTER) == C.PATH_BOTH:
+        notes.append(
+            "The groove is cut right through the cam's width. Its depth is "
+            "not one of the generator's inputs, so the only depth it could "
+            "be given is all of it.")
+    return made, notes
+
+
+def _disccam_classes():
+    """The Disc Cam Component Generator panel, built the way Inventor
+    builds it: a Design tab carrying the cam, the follower and the list of
+    motion segments with their graphs, a Calculation tab carrying the
+    cycle, the follower loads and the two materials, a Results pane on the
+    right chevron and a Summary of Messages on the bottom one.
+
+    Built in a factory so the Qt classes only exist when a panel is asked
+    for - the module has to import under a test harness with no Qt."""
+    import math
+    from PySide import QtCore
+
+    C = cammod
+
+    def _qt(name, fallback):
+        try:
+            v = getattr(QtCore.Qt, name)
+        except Exception:
+            return fallback
+        return v if isinstance(v, int) or hasattr(v, "__int__") else fallback
+
+    PEN_CAM = (150, 158, 170)
+    PEN_FILL = (78, 84, 94)
+    PEN_PITCH = (120, 200, 255)
+    PEN_ROLLER = (225, 170, 90)
+    PEN_AXIS = (140, 140, 150)
+    PEN_WARN = (190, 110, 90)
+    PEN_SEG = (96, 150, 110)
+    CURVE_RGB = ((225, 170, 90), (120, 200, 255), (150, 220, 140),
+                 (235, 130, 130), (200, 160, 235), (235, 205, 120),
+                 (130, 210, 205), (190, 190, 190), (230, 150, 200),
+                 (160, 200, 110))
+
+    #: the quantity buttons over the graph area, in the order Inventor
+    #: writes them to file
+    GRAPHS = (("s", "Lift", "mm"),
+              ("v", "Speed", "m/s"),
+              ("a", "Acceleration", "m/s2"),
+              ("j", "Pulse", "m/s3"),
+              ("gamma_deg", "Pressure Angle", "deg"),
+              ("F", "Follower Force", "N"),
+              ("Fn", "Normal Force", "N"),
+              ("T_Nm", "Torque", "N m"),
+              ("rc", "Radius of Curvature", "mm"),
+              ("p", "Specific Pressure", "MPa"))
+
+    def _dsp(lo, hi, val, dec=3, step=0.5):
+        s = QW.QDoubleSpinBox()
+        s.setDecimals(dec); s.setRange(lo, hi)
+        s.setSingleStep(step); s.setValue(val)
+        return s
+
+    def _grey(w, from_catalogue):
+        """Inventor's convention: a field carrying database data is grey
+        and a field you must fill is white. Grey also means read-only
+        here - a database figure quietly edited is how a wrong rating
+        gets believed."""
+        try:
+            w.setStyleSheet("background:#4a4e57;" if from_catalogue
+                            else "background:#2b2f36;")
+            w.setReadOnly(bool(from_catalogue))
+        except Exception:
+            pass
+        return w
+
+    def _ok_cancel(dlg, on_ok):
+        row = QW.QHBoxLayout()
+        row.addStretch(1)
+        ok = QW.QPushButton("OK")
+        ok.clicked.connect(on_ok)
+        row.addWidget(ok)
+        ca = QW.QPushButton("Cancel")
+        ca.clicked.connect(dlg.reject)
+        row.addWidget(ca)
+        return row
+
+    # ================================================= the preview
+    class _CCanvas(QW.QWidget):
+        """Two drawings. "cam" is the cam in its own plane, drawn from the
+        very points the solid is extruded from, so the picture cannot
+        flatter a profile the builder would get wrong; the roller and the
+        follower are drawn at the segment the list has selected. "graph"
+        is Inventor's graph area: every quantity whose button is down,
+        against cam position, with the segment boundaries marked."""
+
+        def __init__(self, ui, mode="cam"):
+            super(_CCanvas, self).__init__()
+            self.ui = ui
+            self.mode = mode
+            self.setMinimumHeight(220 if mode == "cam" else 180)
+            try:
+                self.setMouseTracking(True)
+            except Exception:
+                pass
+
+        def sizeHint(self):
+            try:
+                return QtCore.QSize(520, 260 if self.mode == "cam" else 210)
+            except Exception:
+                return QW.QWidget.sizeHint(self)
+
+        def paintEvent(self, _ev):
+            try:
+                self._draw()
+            except Exception as e:
+                FreeCAD.Console.PrintError(
+                    "DynFrame: disc cam preview draw failed (%s)\n" % e)
+
+        def _pen(self, rgb, width=1, style=None):
+            p = QtGui.QPen(QtGui.QColor(*rgb))
+            p.setWidth(width)
+            if style is not None:
+                try:
+                    p.setStyle(style)
+                except Exception:
+                    pass
+            return p
+
+        def _draw(self):
+            pa = QtGui.QPainter(self)
+            try:
+                pa.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            except Exception:
+                pass
+            w, h = max(1, self.width()), max(1, self.height())
+            pa.fillRect(0, 0, w, h, QtGui.QColor(34, 37, 43))
+            try:
+                if self.mode == "cam":
+                    self._draw_cam(pa, w, h)
+                else:
+                    self._draw_graph(pa, w, h)
+            finally:
+                try:
+                    pa.end()
+                except Exception:
+                    pass
+
+        # ---- the cam in its own plane ---------------------------
+        def _draw_cam(self, pa, w, h):
+            r = self.ui.res or {}
+            prof = r.get("profile_pts")
+            if not prof:
+                pa.setPen(self._pen(PEN_AXIS))
+                pa.drawText(12, h // 2, "No cam to draw yet.")
+                return
+            m = self.ui.model
+            rr = float(m.get("rr", 0.0))
+            pts = []
+            for sd in r.get("sides", (1,)):
+                pts.extend(prof[sd])
+            pts.extend(r.get("path_pts") or [])
+            blank = float(r.get("blank_r") or 0.0)
+            lim = max([math.hypot(x, y) for (x, y) in pts] + [blank, 1.0])
+            P = r.get("pivot")
+            if P:
+                lim = max(lim, math.hypot(*P) + rr)
+            lim *= 1.12
+            sc = min(w, h) / (2.0 * lim)
+            cx, cy = w * 0.5, h * 0.5
+
+            def X(p):
+                return cx + p[0] * sc
+
+            def Y(p):
+                return cy - p[1] * sc
+
+            # the blank, where there is one
+            if blank > 0.0 and m.get("path") != C.PATH_OUTER:
+                pa.setPen(self._pen(PEN_AXIS, 1, _qt("DotLine", 3)))
+                pa.drawEllipse(int(cx - blank * sc), int(cy - blank * sc),
+                               int(2 * blank * sc), int(2 * blank * sc))
+            # the cut profile, filled
+            for sd in r.get("sides", (1,)):
+                poly = prof[sd]
+                path = QtGui.QPainterPath()
+                path.moveTo(X(poly[0]), Y(poly[0]))
+                for p in poly[1:]:
+                    path.lineTo(X(p), Y(p))
+                path.closeSubpath()
+                if sd > 0 and m.get("path") == C.PATH_OUTER:
+                    pa.fillPath(path, QtGui.QColor(*PEN_FILL))
+                pa.setPen(self._pen(PEN_CAM, 2))
+                pa.drawPath(path)
+            # the follower path
+            pp = r.get("path_pts") or []
+            if pp:
+                pa.setPen(self._pen(PEN_PITCH, 1, _qt("DashLine", 2)))
+                pth = QtGui.QPainterPath()
+                pth.moveTo(X(pp[0]), Y(pp[0]))
+                for p in pp[1:]:
+                    pth.lineTo(X(p), Y(p))
+                pth.closeSubpath()
+                pa.drawPath(pth)
+            # base circle and axis
+            r0 = float(m.get("r0", 0.0))
+            pa.setPen(self._pen(PEN_AXIS, 1, _qt("DotLine", 3)))
+            pa.drawEllipse(int(cx - r0 * sc), int(cy - r0 * sc),
+                           int(2 * r0 * sc), int(2 * r0 * sc))
+            pa.drawLine(int(cx - 10), int(cy), int(cx + 10), int(cy))
+            pa.drawLine(int(cx), int(cy - 10), int(cx), int(cy + 10))
+            # the roller where the selected segment starts, in the cam frame
+            rows = r.get("rows") or []
+            if rows:
+                i = self.ui.preview_index()
+                x = rows[min(i, len(rows) - 1)]
+                cc = x["Ccam"]
+                pa.setPen(self._pen(PEN_ROLLER, 2))
+                pa.drawEllipse(int(X(cc) - rr * sc), int(Y(cc) - rr * sc),
+                               int(2 * rr * sc), int(2 * rr * sc))
+                pa.drawLine(int(cx), int(cy), int(X(cc)), int(Y(cc)))
+                pa.setPen(self._pen(PEN_SEG))
+                pa.drawText(int(X(cc)) + 6, int(Y(cc)) - 6,
+                            "%.0f deg, lift %.3f" % (x["phi"], x["s"]))
+            pa.setPen(self._pen(PEN_AXIS))
+            pa.drawText(8, 14, "%s follower, %s path, %s"
+                        % (m.get("follower"), m.get("path"),
+                           m.get("dir")))
+
+        # ---- the graph area -------------------------------------
+        def _draw_graph(self, pa, w, h):
+            r = self.ui.res or {}
+            rows = C.export_rows(self.ui.model, r) if r.get("rows") else []
+            on = [k for (k, _l, _u) in GRAPHS if self.ui.graph_on.get(k)]
+            if not rows or not on:
+                pa.setPen(self._pen(PEN_AXIS))
+                pa.drawText(12, h // 2,
+                            "No graph selected." if rows else
+                            "No cam to graph yet.")
+                return
+            L, Rt, T, B = 44, 10, 14, 22
+            gw, gh = max(1, w - L - Rt), max(1, h - T - B)
+            pa.setPen(self._pen(PEN_AXIS))
+            pa.drawRect(L, T, gw, gh)
+            segs = self.ui.model.get("segs") or []
+            # segment boundaries, and the selected one shaded
+            sel = self.ui.seg_index()
+            for i, s in enumerate(segs):
+                x0 = L + gw * s["l0"] / 360.0
+                x1 = L + gw * s["l"] / 360.0
+                if i == sel:
+                    pa.fillRect(int(x0), T, int(max(1, x1 - x0)), gh,
+                                QtGui.QColor(60, 66, 76))
+                pa.setPen(self._pen(PEN_AXIS, 1, _qt("DotLine", 3)))
+                pa.drawLine(int(x0), T, int(x0), T + gh)
+            for k, key in enumerate(on):
+                vals = [x.get(key) for x in rows]
+                good = [v for v in vals if v is not None]
+                if not good:
+                    continue
+                lo, hi = min(good), max(good)
+                if self.ui.zoom:
+                    pad = 0.08 * (hi - lo or 1.0)
+                    lo, hi = lo - pad, hi + pad
+                else:
+                    sp = max(abs(lo), abs(hi)) or 1.0
+                    lo, hi = -sp, sp
+                rgb = CURVE_RGB[k % len(CURVE_RGB)]
+                pa.setPen(self._pen(rgb, 2))
+                prev = None
+                for i, v in enumerate(vals):
+                    if v is None:
+                        prev = None
+                        continue
+                    x = L + gw * rows[i]["phi"] / 360.0
+                    y = T + gh * (1.0 - (v - lo) / (hi - lo or 1.0))
+                    if prev is not None:
+                        pa.drawLine(int(prev[0]), int(prev[1]), int(x),
+                                    int(y))
+                    prev = (x, y)
+                lab = [g for g in GRAPHS if g[0] == key][0]
+                pa.drawText(L + 6, T + 14 + 13 * k,
+                            "%s  %.4g to %.4g %s"
+                            % (lab[1], min(good), max(good), lab[2]))
+            pa.setPen(self._pen(PEN_AXIS))
+            pa.drawText(L, h - 6, "0")
+            pa.drawText(L + gw // 2 - 8, h - 6, "180")
+            pa.drawText(L + gw - 22, h - 6, "360")
+            pa.drawText(4, T + 10, "cam position, deg")
+
+    # ================================================= More Options
+    class _CMoreDlg(QW.QDialog):
+        """Inventor's More button: the two split-point counts, the cam
+        direction, the path type, the follower type and its shape."""
+
+        def __init__(self, ui):
+            super(_CMoreDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Disc Cam - More Options")
+            v = QW.QVBoxLayout(self)
+            m = ui.model
+
+            sb = QW.QGroupBox("Number of Split Points")
+            sf = QW.QFormLayout(sb)
+            self.sp_calc = QW.QSpinBox()
+            self.sp_calc.setRange(24, 100000)
+            self.sp_calc.setValue(int(m.get("npts_calc", 360)))
+            self.sp_calc.setToolTip(
+                "Number of calculated points. The angle between points is "
+                "360 divided by this, so 360 means one degree.")
+            sf.addRow("Calculation", self.sp_calc)
+            self.sp_model = QW.QSpinBox()
+            self.sp_model.setRange(24, 100000)
+            self.sp_model.setValue(int(m.get("npts_model", 360)))
+            self.sp_model.setToolTip(
+                "Number of points generated in the model. This is the "
+                "accuracy of the solid, and nothing else reads it.")
+            sf.addRow("Model", self.sp_model)
+            v.addWidget(sb)
+
+            f = QW.QFormLayout()
+            self.cb_dir = QW.QComboBox()
+            self.cb_dir.addItems([C.DIR_CW, C.DIR_CCW])
+            self.cb_dir.setCurrentIndex(
+                0 if m.get("dir") == C.DIR_CW else 1)
+            self.cb_dir.setToolTip(
+                "Which way the cam turns. It mirrors the profile and "
+                "changes no number: every result below is the same cam "
+                "read in a mirror.")
+            f.addRow("Cam Direction", self.cb_dir)
+
+            self.cb_path = QW.QComboBox()
+            self.cb_path.addItems([C.PATH_INNER, C.PATH_OUTER, C.PATH_BOTH])
+            self.cb_path.setCurrentIndex(
+                [C.PATH_INNER, C.PATH_OUTER,
+                 C.PATH_BOTH].index(m.get("path", C.PATH_OUTER)))
+            self.cb_path.setToolTip(
+                "Outer: the roller rides on the outside of the cam. "
+                "Inner: it rides inside a track cut out of a blank. "
+                "Both: a groove between the two flanks, which drives the "
+                "follower in each direction without a spring.")
+            f.addRow("Path Type", self.cb_path)
+
+            self.cb_fol = QW.QComboBox()
+            self.cb_fol.addItems([C.FOLLOWER_TRANSLATING,
+                                  C.FOLLOWER_SWINGING])
+            self.cb_fol.setCurrentIndex(
+                0 if m.get("follower") == C.FOLLOWER_TRANSLATING else 1)
+            self.cb_fol.setToolTip(
+                "Translating slides along a line; Swinging Arm turns "
+                "about a pivot. The eccentricity belongs to the first "
+                "and the pivot, arm and reaction arm to the second.")
+            f.addRow("Follower Type", self.cb_fol)
+
+            self.cb_shape = QW.QComboBox()
+            self.cb_shape.addItems([C.SHAPE_CYLINDER, C.SHAPE_SPHERE])
+            self.cb_shape.setCurrentIndex(
+                0 if m.get("shape") == C.SHAPE_CYLINDER else 1)
+            self.cb_shape.setToolTip(
+                "A cylinder touches along a line and takes the handbook's "
+                "specific-pressure formula; a sphere touches at a point "
+                "and takes Hertz's elliptical contact instead, which "
+                "reads far higher for the same load.")
+            f.addRow("Follower Shape", self.cb_shape)
+            v.addLayout(f)
+            v.addLayout(_ok_cancel(self, self._accept))
+
+        def _accept(self):
+            m = self.ui.model
+            m["npts_calc"] = int(self.sp_calc.value())
+            m["npts_model"] = int(self.sp_model.value())
+            m["dir"] = self.cb_dir.currentText()
+            m["path"] = self.cb_path.currentText()
+            m["follower"] = self.cb_fol.currentText()
+            m["shape"] = self.cb_shape.currentText()
+            self.accept()
+            self.ui.follower_changed()
+            self.ui.calculate()
+
+    # ================================================= Add Motion
+    class _CMotionDlg(QW.QDialog):
+        """Inventor's Add Motion: a name and a two-column file. The file
+        is read here and refused in words if it breaks one of the rules,
+        rather than being accepted and then behaving oddly."""
+
+        def __init__(self, ui):
+            super(_CMotionDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Add Motion")
+            self.rows = None
+            v = QW.QVBoxLayout(self)
+            f = QW.QFormLayout()
+            self.ed_name = QW.QLineEdit("User motion %d"
+                                        % (len(ui.user_motions) + 1))
+            f.addRow("Motion Name", self.ed_name)
+            row = QW.QHBoxLayout()
+            self.ed_file = QW.QLineEdit("")
+            self.ed_file.setToolTip(
+                "A text file of two columns separated by a tab, a "
+                "semicolon or a bar: relative position then relative "
+                "lift. The first position must be 0 and the last 1; a "
+                "last position that is not 1 scales the whole column.")
+            row.addWidget(self.ed_file, 1)
+            b = QW.QPushButton("...")
+            b.setMaximumWidth(32)
+            b.clicked.connect(self._browse)
+            row.addWidget(b)
+            f.addRow("File Name", row)
+            v.addLayout(f)
+            self.note = QW.QLabel("")
+            self.note.setWordWrap(True)
+            v.addWidget(self.note)
+            v.addLayout(_ok_cancel(self, self._accept))
+
+        def _browse(self):
+            try:
+                p, _f = QW.QFileDialog.getOpenFileName(
+                    self, "Motion file", "", "Text files (*.txt *.csv);;"
+                    "All files (*)")
+            except Exception:
+                p = ""
+            if p:
+                self.ed_file.setText(p)
+
+        def load(self, path):
+            """Read and validate; returns True when the motion is usable."""
+            try:
+                txt = open(path, "r").read()
+            except Exception as e:
+                self.note.setText("That file could not be read: %s" % e)
+                return False
+            rows, notes = C.parse_motion_file(txt)
+            if rows is None:
+                self.note.setText(" ".join(notes) or
+                                  "That file is not a motion.")
+                return False
+            self.rows = rows
+            self.note.setText(
+                ("%d points read. " % len(rows)) + " ".join(notes))
+            return True
+
+        def _accept(self):
+            name = self.ed_name.text().strip()
+            if not name:
+                self.note.setText("The motion needs a name.")
+                return
+            if name in C.LAWS or name in self.ui.user_motions:
+                self.note.setText("There is already a motion called %r."
+                                  % name)
+                return
+            if not self.load(self.ed_file.text().strip()):
+                return
+            self.ui.user_motions[name] = self.rows
+            self.ui.fill_motions(select=name)
+            self.accept()
+            self.ui.calculate()
+
+    # ================================================= the panel
+    class _CUi(object):
+        """The panel. The model is a plain dict throughout, so every
+        control edits data the engine, the check and the solid read
+        directly and nothing is scraped back out of a widget at
+        Calculate time."""
+
+        def __init__(self, on_done):
+            self.on_done = on_done
+            self.model = C.defaults()
+            self.model["axis"] = "Z"
+            self.model["origin"] = (0.0, 0.0, 0.0)
+            self.model["offset"] = 0.0
+            self.res = None
+            self.msgs = []
+            # Notes the panel itself has to make - a segment split, a
+            # motion deleted out from under a segment - are put here and
+            # the next calculation carries them into the Summary. Written
+            # straight into self.msgs they were silently thrown away: the
+            # recalculation that always follows such an edit replaces the
+            # list with the engine's own messages, and the one sentence
+            # saying what the panel had just done to the model went with
+            # it.
+            self.pending = []
+            self.made = []
+            self.canvases = []
+            self.user_motions = {}
+            self.graph_on = {"s": True, "a": True}
+            self.zoom = True
+            self._loading = True
+            self.root = self._build()
+            self._loading = False
+            self.fill_motions()
+            self.fill_segments()
+            self.follower_changed()
+            self.calculate()
+
+        # ---- construction -------------------------------------------
+        def _build(self):
+            root = QW.QWidget()
+            lay = QW.QVBoxLayout(root)
+            self.tabs = QW.QTabWidget()
+            self.tabs.addTab(self._design_tab(), "Design")
+            self.tabs.addTab(self._calc_tab(), "Calculation")
+            try:
+                self.tabs.currentChanged.connect(self._tab_changed)
+            except Exception:
+                pass
+            split = QW.QHBoxLayout()
+            split.addWidget(self.tabs, 1)
+            self.results = self._results_pane()
+            split.addWidget(self.results)
+            lay.addLayout(split)
+            self.messages = self._messages_pane()
+            lay.addWidget(self.messages)
+
+            row = QW.QHBoxLayout()
+            self.btn_chev = QW.QPushButton(">>")
+            self.btn_chev.setToolTip("Show or hide the Results pane")
+            self.btn_chev.setMaximumWidth(34)
+            self.btn_chev.clicked.connect(self._toggle_results)
+            row.addWidget(self.btn_chev)
+            self.btn_msg = QW.QPushButton("v")
+            self.btn_msg.setToolTip("Show or hide the Summary of Messages")
+            self.btn_msg.setMaximumWidth(34)
+            self.btn_msg.clicked.connect(self._toggle_messages)
+            row.addWidget(self.btn_msg)
+            bq = QW.QPushButton("Calculate")
+            bq.setToolTip("Build the profile, run the strength check and "
+                          "fill the Results pane")
+            bq.clicked.connect(self.calculate)
+            row.addWidget(bq)
+            row.addStretch(1)
+            ok = QW.QPushButton("OK")
+            ok.setToolTip("Build the cam and write the calculation to the "
+                          "document")
+            ok.clicked.connect(self._ok)
+            row.addWidget(ok)
+            ca = QW.QPushButton("Cancel")
+            ca.clicked.connect(self._cancel)
+            row.addWidget(ca)
+            lay.addLayout(row)
+            self.results.setVisible(False)
+            self.messages.setVisible(False)
+            return root
+
+        # ---- Design tab ---------------------------------------------
+        def _design_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            top = QW.QHBoxLayout()
+            cb = QW.QGroupBox("Cam")
+            cf = QW.QFormLayout(cb)
+            self.cb_kind = QW.QComboBox()
+            self.cb_kind.addItems([C.KIND_COMPONENT, C.KIND_NO_MODEL])
+            self.cb_kind.setCurrentIndex(
+                0 if m.get("kind") == C.KIND_COMPONENT else 1)
+            self.cb_kind.setToolTip(
+                "Component creates a new solid. No Model inserts only the "
+                "calculation - the numbers are the same either way.")
+            self.cb_kind.currentIndexChanged.connect(self._kind_changed)
+            cf.addRow("Insert as", self.cb_kind)
+            self.b_face = QW.QPushButton("Cylindrical Face")
+            self.b_face.setToolTip(
+                "Take the cam axis and centre from a cylindrical face or "
+                "an axis selected in the 3D view.")
+            self.b_face.clicked.connect(self._pick_face)
+            cf.addRow("", self.b_face)
+            prow = QW.QHBoxLayout()
+            self.b_plane = QW.QPushButton("Start Plane")
+            self.b_plane.setToolTip(
+                "Take the face the cam starts from out of the selection.")
+            self.b_plane.clicked.connect(self._pick_plane)
+            prow.addWidget(self.b_plane, 1)
+            self.ck_flip = QW.QCheckBox("Flip")
+            self.ck_flip.setToolTip("Flip the orientation of the start "
+                                    "plane.")
+            self.ck_flip.stateChanged.connect(self._flip_changed)
+            prow.addWidget(self.ck_flip)
+            cf.addRow("", prow)
+            self.cb_axis = QW.QComboBox()
+            self.cb_axis.addItems(["X", "Y", "Z"])
+            self.cb_axis.setCurrentIndex(2)
+            self.cb_axis.setToolTip(
+                "The cam axis, for when nothing is selected to take it "
+                "from. Picking a cylindrical face above overwrites it.")
+            self.cb_axis.currentIndexChanged.connect(self._axis_changed)
+            cf.addRow("Axis", self.cb_axis)
+            self.sp_off = _dsp(-100000.0, 100000.0, 0.0, 3, 1.0)
+            self.sp_off.setToolTip("Offset of the start plane along the "
+                                   "axis.")
+            self.sp_off.valueChanged.connect(self._off_changed)
+            cf.addRow("Offset (mm)", self.sp_off)
+            self.sp_r0 = _dsp(0.1, 100000.0, float(m["r0"]), 4, 1.0)
+            self.sp_r0.setToolTip(
+                "Basic Radius: the smallest radius of the cut surface, "
+                "which is the base circle the follower rests on at zero "
+                "lift. The roller centre runs at r0 + roller radius.")
+            self.sp_r0.valueChanged.connect(self._geom_edited)
+            cf.addRow("Basic Radius (mm)", self.sp_r0)
+            self.sp_bc = _dsp(0.0, 100000.0, float(m["bc"]), 4, 1.0)
+            self.sp_bc.setToolTip(
+                "Cam Width: the thickness of the disc, and one half of "
+                "the contact width in the specific pressure.")
+            self.sp_bc.valueChanged.connect(self._geom_edited)
+            cf.addRow("Cam Width (mm)", self.sp_bc)
+            top.addWidget(cb)
+
+            pv = QW.QGroupBox("Preview")
+            pl = QW.QVBoxLayout(pv)
+            self.canvas = _CCanvas(self, "cam")
+            self.canvases.append(self.canvas)
+            pl.addWidget(self.canvas)
+            top.addWidget(pv, 1)
+            lay.addLayout(top)
+
+            fb = QW.QGroupBox("Follower")
+            ff = QW.QFormLayout(fb)
+            self.sp_rr = _dsp(0.01, 100000.0, float(m["rr"]), 4, 0.5)
+            self.sp_rr.setToolTip(
+                "Roller Radius. It sets how far the cut surface sits in "
+                "from the follower path, and it is the radius a convex "
+                "stretch has to stay wider than or the profile undercuts.")
+            self.sp_rr.valueChanged.connect(self._geom_edited)
+            ff.addRow("Roller Radius (mm)", self.sp_rr)
+            self.sp_br = _dsp(0.0, 100000.0, float(m["br"]), 4, 0.5)
+            self.sp_br.setToolTip(
+                "Roller Width, for a cylindrical follower only. The "
+                "contact width is the smaller of this and the cam width.")
+            self.sp_br.valueChanged.connect(self._geom_edited)
+            ff.addRow("Roller Width (mm)", self.sp_br)
+            self.sp_e = _dsp(-100000.0, 100000.0, float(m["e"]), 4, 0.5)
+            self.sp_e.setToolTip(
+                "Eccentricity: how far the follower's line of travel "
+                "misses the cam axis. Offsetting it the right way takes "
+                "pressure angle off the rise and puts it on the return.")
+            self.sp_e.valueChanged.connect(self._geom_edited)
+            ff.addRow("Eccentricity (mm)", self.sp_e)
+            self.sp_y = _dsp(0.0, 100000.0, float(m["y"]), 4, 1.0)
+            self.sp_y.setToolTip("Pivot Distance: cam axis to the arm's "
+                                 "centre of rotation.")
+            self.sp_y.valueChanged.connect(self._geom_edited)
+            ff.addRow("Pivot Distance (mm)", self.sp_y)
+            self.sp_la = _dsp(0.0, 100000.0, float(m["la"]), 4, 1.0)
+            self.sp_la.setToolTip("Arm Length: pivot to roller centre. The "
+                                  "lift is measured along this arm.")
+            self.sp_la.valueChanged.connect(self._geom_edited)
+            ff.addRow("Arm Length (mm)", self.sp_la)
+            self.sp_lr = _dsp(0.0, 100000.0, float(m["lr"]), 4, 1.0)
+            self.sp_lr.setToolTip(
+                "Reaction Arm: where the output is taken off the swinging "
+                "arm. None of the handbook's result rows depends on it; "
+                "the Summary says what the swing comes to there.")
+            self.sp_lr.valueChanged.connect(self._geom_edited)
+            ff.addRow("Reaction Arm (mm)", self.sp_lr)
+            bmore = QW.QPushButton("More...")
+            bmore.setToolTip("Split points, cam direction, path type, "
+                             "follower type and follower shape")
+            bmore.clicked.connect(self._more)
+            ff.addRow("", bmore)
+            lay.addWidget(fb)
+
+            sb = QW.QGroupBox("Actual Segment")
+            sv = QW.QVBoxLayout(sb)
+            srow = QW.QHBoxLayout()
+            self.cb_seg = QW.QComboBox()
+            self.cb_seg.setToolTip("Which segment the fields and the "
+                                   "motion list below belong to.")
+            self.cb_seg.currentIndexChanged.connect(self._seg_changed)
+            srow.addWidget(self.cb_seg, 1)
+            for lab, fn, tip in (
+                    ("Add Before", self._add_before,
+                     "Add a segment before the current one"),
+                    ("Delete", self._del_seg,
+                     "Delete the current segment"),
+                    ("Add After", self._add_after,
+                     "Add a segment after the current one")):
+                b = QW.QPushButton(lab)
+                b.setToolTip(tip)
+                b.clicked.connect(fn)
+                srow.addWidget(b)
+            sv.addLayout(srow)
+
+            mrow = QW.QHBoxLayout()
+            self.lst_motion = QW.QListWidget()
+            self.lst_motion.setToolTip(
+                "The motion function this segment follows. A cam is "
+                "chosen by its acceleration, not its lift: all of these "
+                "move the follower the same distance in the same angle, "
+                "and what separates them is what happens at the ends.")
+            self.lst_motion.currentRowChanged.connect(self._law_changed)
+            mrow.addWidget(self.lst_motion, 1)
+            bcol = QW.QVBoxLayout()
+            self.b_plus = QW.QPushButton("+")
+            self.b_plus.setMaximumWidth(32)
+            self.b_plus.setToolTip("Add Motion: read a motion of your own "
+                                   "out of a two-column file")
+            self.b_plus.clicked.connect(self._add_motion)
+            bcol.addWidget(self.b_plus)
+            self.b_minus = QW.QPushButton("-")
+            self.b_minus.setMaximumWidth(32)
+            self.b_minus.setToolTip("Delete the selected user motion. The "
+                                    "handbook's own motions cannot be "
+                                    "deleted.")
+            self.b_minus.clicked.connect(self._del_motion)
+            bcol.addWidget(self.b_minus)
+            bcol.addStretch(1)
+            mrow.addLayout(bcol)
+            sf = QW.QFormLayout()
+            self.sp_l = _dsp(0.0, 360.0, 90.0, 3, 5.0)
+            self.sp_l.setToolTip("Motion End Position: where this segment "
+                                 "hands over to the next one.")
+            self.sp_l.valueChanged.connect(self._seg_edited)
+            sf.addRow("Motion End Position (deg)", self.sp_l)
+            self.sp_h = _dsp(-100000.0, 100000.0, 0.0, 4, 1.0)
+            self.sp_h.setToolTip("Lift at End. The segment's own lift is "
+                                 "this less the lift it started at.")
+            self.sp_h.valueChanged.connect(self._seg_edited)
+            sf.addRow("Lift at End (mm)", self.sp_h)
+            self.sp_kr = _dsp(C.KR_MIN, C.KR_MAX, 0.5, 3, 0.05)
+            self.sp_kr.setToolTip(
+                "Reverse Ratio: where the acceleration turns into "
+                "deceleration. Only the two parabolic motions read it.")
+            self.sp_kr.valueChanged.connect(self._seg_edited)
+            sf.addRow("Reverse Ratio kr", self.sp_kr)
+            self.sp_kl = _dsp(C.KL_MIN, C.KL_MAX, 0.0, 3, 0.05)
+            self.sp_kl.setToolTip(
+                "Linear Part: how much of the segment runs at constant "
+                "speed. Only Parabolic with linear part reads it.")
+            self.sp_kl.valueChanged.connect(self._seg_edited)
+            sf.addRow("Linear Part kl", self.sp_kl)
+            self.lab_seg = QW.QLabel("")
+            self.lab_seg.setWordWrap(True)
+            sf.addRow("", self.lab_seg)
+            mrow.addLayout(sf)
+            sv.addLayout(mrow)
+            lay.addWidget(sb)
+
+            gb = QW.QGroupBox("Graphic display of segments")
+            gv = QW.QVBoxLayout(gb)
+            trow = QW.QHBoxLayout()
+            self.graph_btns = {}
+            for key, lab, unit in GRAPHS:
+                b = QW.QPushButton(lab)
+                b.setCheckable(True)
+                b.setChecked(bool(self.graph_on.get(key)))
+                b.setToolTip("Draw %s, in %s, against cam position"
+                             % (lab.lower(), unit))
+                b.clicked.connect(
+                    (lambda k: (lambda *_a: self._graph_toggled(k)))(key))
+                trow.addWidget(b)
+                self.graph_btns[key] = b
+            self.b_zoom = QW.QPushButton("Zoom")
+            self.b_zoom.setCheckable(True)
+            self.b_zoom.setChecked(True)
+            self.b_zoom.setToolTip(
+                "Zoom each curve to its own range. With it off every "
+                "curve is drawn about a common zero, so their signs line "
+                "up.")
+            self.b_zoom.clicked.connect(self._zoom_toggled)
+            trow.addWidget(self.b_zoom)
+            self.b_save = QW.QPushButton("Save graph data to file")
+            self.b_save.setToolTip(
+                "Write every calculated point to a tab delimited text "
+                "file: the nineteen columns of graph, profile and "
+                "follower-path data, ready for a spreadsheet.")
+            self.b_save.clicked.connect(self._save_graph)
+            trow.addWidget(self.b_save)
+            trow.addStretch(1)
+            gv.addLayout(trow)
+            self.graphcanvas = _CCanvas(self, "graph")
+            self.canvases.append(self.graphcanvas)
+            gv.addWidget(self.graphcanvas)
+            lay.addWidget(gb)
+            return page
+
+        # ---- Calculation tab ----------------------------------------
+        def _calc_tab(self):
+            page = QW.QWidget()
+            lay = QW.QVBoxLayout(page)
+            m = self.model
+
+            cb = QW.QGroupBox("Cycle Data")
+            cf = QW.QFormLayout(cb)
+            self.cb_cycle = QW.QComboBox()
+            self.cb_cycle.addItems([C.CYCLE_TIME, C.CYCLE_SPEED,
+                                    C.CYCLE_VELOCITY])
+            self.cb_cycle.setCurrentIndex(
+                [C.CYCLE_TIME, C.CYCLE_SPEED,
+                 C.CYCLE_VELOCITY].index(m.get("cycle", C.CYCLE_SPEED)))
+            self.cb_cycle.setToolTip(
+                "Which of the three you give. The other two follow from "
+                "it and go grey - a panel that lets all three be typed "
+                "lets them disagree.")
+            self.cb_cycle.currentIndexChanged.connect(self._cycle_changed)
+            cf.addRow("Enter", self.cb_cycle)
+            self.sp_t = _dsp(0.0, 100000.0, float(m["t"]), 5, 0.05)
+            self.sp_t.valueChanged.connect(self._cycle_edited)
+            cf.addRow("Cycle Time (s)", self.sp_t)
+            self.sp_n = _dsp(0.0, 1000000.0, float(m["n"]), 3, 10.0)
+            self.sp_n.valueChanged.connect(self._cycle_edited)
+            cf.addRow("Speed (rpm)", self.sp_n)
+            self.sp_vel = _dsp(0.0, 100000.0, float(m.get("vel") or 0.0),
+                               4, 0.1)
+            self.sp_vel.setToolTip(
+                "Velocity is a linear cam's cycle datum. A disc cam "
+                "turns, so this is not its to give.")
+            self.sp_vel.valueChanged.connect(self._cycle_edited)
+            cf.addRow("Velocity (m/s)", self.sp_vel)
+            lay.addWidget(cb)
+
+            lb = QW.QGroupBox("Follower Loads")
+            lf = QW.QFormLayout(lb)
+            self.sp_F = _dsp(0.0, 1000000.0, float(m["F"]), 3, 10.0)
+            self.sp_F.setToolTip("Force on Roller: the load the follower "
+                                 "carries at zero lift, spring preload "
+                                 "included.")
+            self.sp_F.valueChanged.connect(self._load_edited)
+            lf.addRow("Force on Roller (N)", self.sp_F)
+            self.sp_mass = _dsp(0.0, 100000.0, float(m["mass"]), 4, 0.1)
+            self.sp_mass.setToolTip(
+                "Accelerated Weight: everything the cam has to accelerate "
+                "- follower, rod, spring seat. It enters the force as "
+                "m times the acceleration, and it is what makes a fast "
+                "cam heavy.")
+            self.sp_mass.valueChanged.connect(self._load_edited)
+            lf.addRow("Accelerated Weight (kg)", self.sp_mass)
+            self.sp_spring = _dsp(0.0, 100000.0, float(m["spring"]), 4, 0.5)
+            self.sp_spring.setToolTip(
+                "Spring Rating: the spring gets stiffer with lift, so it "
+                "adds c times the lift to the force.")
+            self.sp_spring.valueChanged.connect(self._load_edited)
+            lf.addRow("Spring Rating (N/mm)", self.sp_spring)
+            lay.addWidget(lb)
+
+            self.mat_w = {}
+            for tag, title in (("cam", "Cam Material"),
+                               ("fol", "Follower Material")):
+                g = QW.QGroupBox(title)
+                gf = QW.QFormLayout(g)
+                cbm = QW.QComboBox()
+                for nm, _pa, _e, _mu in C.MATERIALS:
+                    cbm.addItem(nm, nm)
+                key = "cam_mat" if tag == "cam" else "fol_mat"
+                names = [x[0] for x in C.MATERIALS]
+                cbm.setCurrentIndex(max(0, names.index(m[key])
+                                        if m[key] in names else 0))
+                cbm.currentIndexChanged.connect(
+                    (lambda t: (lambda *_a: self._mat_changed(t)))(tag))
+                gf.addRow("Material", cbm)
+                ck = QW.QCheckBox("From Material Database")
+                ck.setChecked(True)
+                ck.setToolTip(
+                    "With this ticked the three fields below carry the "
+                    "database's figures and are read-only. Clear it to "
+                    "type your own.")
+                ck.stateChanged.connect(
+                    (lambda t: (lambda *_a: self._mat_db(t)))(tag))
+                gf.addRow("", ck)
+                sp_pa = _grey(_dsp(0.0, 100000.0, 0.0, 2, 10.0), True)
+                sp_pa.valueChanged.connect(self._mat_edited)
+                gf.addRow("Allowable Pressure (MPa)", sp_pa)
+                sp_E = _grey(_dsp(0.0, 1000000.0, 0.0, 1, 1000.0), True)
+                sp_E.valueChanged.connect(self._mat_edited)
+                gf.addRow("Modulus of Elasticity (MPa)", sp_E)
+                sp_mu = _grey(_dsp(0.0, 0.5, 0.3, 4, 0.01), True)
+                sp_mu.valueChanged.connect(self._mat_edited)
+                gf.addRow("Poisson's Ratio", sp_mu)
+                self.mat_w[tag] = (cbm, ck, sp_pa, sp_E, sp_mu)
+                lay.addWidget(g)
+                self._mat_changed(tag)
+
+            note = QW.QLabel(C.MATERIAL_NOTE)
+            note.setWordWrap(True)
+            lay.addWidget(note)
+            lay.addStretch(1)
+            return page
+
+        # ---- Results / messages -------------------------------------
+        def _results_pane(self):
+            box = QW.QGroupBox("Results")
+            v = QW.QVBoxLayout(box)
+            self.res_tree = QW.QTreeWidget()
+            self.res_tree.setColumnCount(3)
+            self.res_tree.setHeaderLabels(["Quantity", "Value", "Unit"])
+            for i, wd in enumerate((240, 100, 54)):
+                try:
+                    self.res_tree.setColumnWidth(i, wd)
+                except Exception:
+                    pass
+            v.addWidget(self.res_tree)
+            self.res_verdict = QW.QLabel("")
+            self.res_verdict.setWordWrap(True)
+            v.addWidget(self.res_verdict)
+            try:
+                box.setMinimumWidth(430)
+            except Exception:
+                pass
+            return box
+
+        def _messages_pane(self):
+            box = QW.QGroupBox("Summary of Messages")
+            v = QW.QVBoxLayout(box)
+            self.msg_box = QW.QPlainTextEdit()
+            self.msg_box.setReadOnly(True)
+            self.msg_box.setMinimumHeight(110)
+            v.addWidget(self.msg_box)
+            return box
+
+        def _toggle_results(self):
+            self.results.setVisible(not self.results.isVisible())
+            self.btn_chev.setText("<<" if self.results.isVisible() else ">>")
+
+        def _toggle_messages(self):
+            self.messages.setVisible(not self.messages.isVisible())
+            self.btn_msg.setText("^" if self.messages.isVisible() else "v")
+
+        def note(self, txt):
+            self.msgs = [txt]
+            self._show_messages()
+
+        def _tab_changed(self, *_a):
+            """The two tabs show different Results rows, as Inventor's
+            do: the Design tab the shape and the motion with every
+            segment under it, the Calculation tab the seventeen the
+            strength check turns on."""
+            if self.res:
+                self._show_results(self.res)
+
+        # ---- the segment list ---------------------------------------
+        def seg_index(self):
+            try:
+                i = int(self.cb_seg.currentIndex())
+            except Exception:
+                i = 0
+            return max(0, min(i, len(self.model.get("segs") or []) - 1))
+
+        def preview_index(self):
+            """Which calculated point the preview draws the roller at:
+            the start of the selected segment."""
+            r = self.res or {}
+            rows = r.get("rows") or []
+            if not rows:
+                return 0
+            segs = self.model.get("segs") or []
+            if not segs:
+                return 0
+            phi = segs[self.seg_index()]["l0"]
+            return min(range(len(rows)),
+                       key=lambda i: abs(rows[i]["phi"] - phi))
+
+        def motion_names(self):
+            return list(C.LAWS) + sorted(self.user_motions)
+
+        def fill_motions(self, select=None):
+            _was = self._loading
+            self._loading = True
+            try:
+                self.lst_motion.clear()
+                for nm in self.motion_names():
+                    self.lst_motion.addItem(nm)
+            finally:
+                self._loading = _was
+            if select is None:
+                segs = self.model.get("segs") or []
+                select = segs[self.seg_index()]["law"] if segs else None
+            if select is not None:
+                names = self.motion_names()
+                if select in names:
+                    _was = self._loading
+                    self._loading = True
+                    try:
+                        self.lst_motion.setCurrentRow(names.index(select))
+                    finally:
+                        self._loading = _was
+                    if select in self.user_motions:
+                        segs = self.model.get("segs") or []
+                        if segs:
+                            s = segs[self.seg_index()]
+                            s["law"] = select
+                            s["table"] = self.user_motions[select]
+
+        def fill_segments(self, select=None):
+            segs = self.model.get("segs") or []
+            keep = self.seg_index() if select is None else select
+            _was = self._loading
+            self._loading = True
+            try:
+                self.cb_seg.clear()
+                for i, s in enumerate(segs):
+                    self.cb_seg.addItem(
+                        "%d:  %.1f to %.1f deg,  %.3f to %.3f mm,  %s"
+                        % (i + 1, s["l0"], s["l"], s["h0"], s["hmax"],
+                           s["law"]), i)
+                self.cb_seg.setCurrentIndex(max(0, min(keep, len(segs) - 1)))
+            finally:
+                self._loading = _was
+            self._seg_changed()
+
+        def _seg_changed(self, *_a):
+            segs = self.model.get("segs") or []
+            if not segs:
+                return
+            i = self.seg_index()
+            s = segs[i]
+            last = (i == len(segs) - 1)
+            _was = self._loading
+            self._loading = True
+            try:
+                self.sp_l.setValue(s["l"])
+                self.sp_h.setValue(s["hmax"])
+                self.sp_kr.setValue(s.get("kr", 0.5))
+                self.sp_kl.setValue(s.get("kl", 0.0))
+                names = self.motion_names()
+                if s["law"] in names:
+                    self.lst_motion.setCurrentRow(names.index(s["law"]))
+                self.sp_l.setEnabled(not last)
+                _grey(self.sp_l, last)
+                self.sp_kr.setEnabled(s["law"] in C.LAWS_KR)
+                self.sp_kl.setEnabled(s["law"] in C.LAWS_KL)
+            finally:
+                self._loading = _was
+            self.lab_seg.setText(
+                ("Segment %d of %d: %.1f degrees, %+.4f mm of lift.%s"
+                 % (i + 1, len(segs), s["l"] - s["l0"],
+                    s["hmax"] - s["h0"],
+                    "  The last segment always ends at 360: a disc cam "
+                    "closes on itself." if last else "")))
+            for c in self.canvases:
+                c.update()
+
+        def _law_changed(self, *_a):
+            if self._loading:
+                return
+            segs = self.model.get("segs") or []
+            if not segs:
+                return
+            try:
+                row = int(self.lst_motion.currentRow())
+            except Exception:
+                return
+            names = self.motion_names()
+            if row < 0 or row >= len(names):
+                return
+            s = segs[self.seg_index()]
+            s["law"] = names[row]
+            s["table"] = self.user_motions.get(names[row])
+            self.calculate()
+
+        def _seg_edited(self, *_a):
+            if self._loading:
+                return
+            segs = self.model.get("segs") or []
+            if not segs:
+                return
+            i = self.seg_index()
+            s = segs[i]
+            if i < len(segs) - 1:
+                lim_lo = s["l0"] + 0.001
+                lim_hi = segs[i + 1]["l"] - 0.001
+                s["l"] = min(max(float(self.sp_l.value()), lim_lo), lim_hi)
+            s["hmax"] = float(self.sp_h.value())
+            s["kr"] = float(self.sp_kr.value())
+            s["kl"] = float(self.sp_kl.value())
+            C.chain(segs)
+            self.calculate()
+
+        def _add_before(self):
+            self._split(self.seg_index(), before=True)
+
+        def _add_after(self):
+            self._split(self.seg_index(), before=False)
+
+        def _split(self, i, before):
+            """A new segment is cut out of the current one at its middle,
+            in position and in lift together. The revolution still comes
+            to 360 and the cam still reaches the same lifts; only the
+            motion between them is re-parameterised, which is said in the
+            Summary rather than left to be noticed."""
+            segs = self.model.get("segs") or []
+            if not segs:
+                return
+            s = segs[i]
+            mid_l = 0.5 * (s["l0"] + s["l"])
+            mid_h = 0.5 * (s["h0"] + s["hmax"])
+            new = C.new_segment(s["law"], s["l"], s["hmax"],
+                                s.get("kr", 0.5), s.get("kl", 0.0))
+            new["table"] = s.get("table")
+            s["l"] = mid_l
+            s["hmax"] = mid_h
+            segs.insert(i + 1, new)
+            C.chain(segs)
+            self.fill_segments(select=i if before else i + 1)
+            self.pending.append(
+                "Segment %d was split at its middle into two of %.1f "
+                "degrees each. The cam reaches the same lifts; the motion "
+                "between them is now two runs of %s instead of one."
+                % (i + 1, mid_l - segs[i]["l0"], s["law"]))
+            self.calculate()
+
+        def _del_seg(self):
+            segs = self.model.get("segs") or []
+            if len(segs) <= 1:
+                self.note("A disc cam needs at least one segment; this is "
+                          "the only one, so it was kept.")
+                return
+            i = self.seg_index()
+            segs.pop(i)
+            segs[-1]["l"] = 360.0
+            C.chain(segs)
+            self.fill_segments(select=max(0, i - 1))
+            self.calculate()
+
+        def _add_motion(self):
+            d = self._motion_dlg()
+            try:
+                d.exec_()
+            except Exception:
+                d.show()
+
+        def _motion_dlg(self):
+            return _CMotionDlg(self)
+
+        def _del_motion(self):
+            names = self.motion_names()
+            try:
+                row = int(self.lst_motion.currentRow())
+            except Exception:
+                row = -1
+            if row < 0 or row >= len(names):
+                return
+            nm = names[row]
+            if nm not in self.user_motions:
+                self.note("%s is one of the handbook's own motions, so it "
+                          "cannot be deleted. Only a motion added from a "
+                          "file can." % nm)
+                return
+            segs = self.model.get("segs") or []
+            used = [i + 1 for i, s in enumerate(segs) if s["law"] == nm]
+            del self.user_motions[nm]
+            for s in segs:
+                if s["law"] == nm:
+                    s["law"] = C.LAW_CYCLOIDAL
+                    s["table"] = None
+            self.fill_motions()
+            self.fill_segments(select=self.seg_index())
+            if used:
+                # Selecting a motion in the list is how a segment is given
+                # that motion, so a user motion is always in use by the
+                # time Delete can reach it. Refusing on that ground made
+                # the button unreachable; leaving a segment pointing at a
+                # motion that no longer exists would be worse. It goes,
+                # and the segments it held are said.
+                self.pending.append(
+                    "%s was deleted. Segment %s had it, and now has %s "
+                    "instead: a segment cannot be left pointing at a "
+                    "motion that is gone."
+                    % (nm, ", ".join(str(x) for x in used),
+                       C.LAW_CYCLOIDAL))
+            self.calculate()
+
+        # ---- cam, follower and placement ----------------------------
+        def _kind_changed(self, *_a):
+            self.model["kind"] = self.cb_kind.currentText()
+            self.calculate()
+
+        def _axis_changed(self, *_a):
+            self.model["axis"] = self.cb_axis.currentText()
+
+        def _off_changed(self, *_a):
+            self.model["offset"] = float(self.sp_off.value())
+
+        def _flip_changed(self, *_a):
+            self.model["flip"] = bool(self.ck_flip.isChecked())
+
+        def _geom_edited(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            m["r0"] = float(self.sp_r0.value())
+            m["bc"] = float(self.sp_bc.value())
+            m["rr"] = float(self.sp_rr.value())
+            m["br"] = float(self.sp_br.value())
+            m["e"] = float(self.sp_e.value())
+            m["y"] = float(self.sp_y.value())
+            m["la"] = float(self.sp_la.value())
+            m["lr"] = float(self.sp_lr.value())
+            self.calculate()
+
+        def follower_changed(self):
+            """Only the fields the chosen mounting and shape actually
+            read stay live. A control that does nothing is worse than no
+            control: it invites a number that will be ignored."""
+            m = self.model
+            tr = m.get("follower") == C.FOLLOWER_TRANSLATING
+            cyl = m.get("shape") == C.SHAPE_CYLINDER
+            for w, on, why in (
+                    (self.sp_e, tr, "Eccentricity belongs to a translating "
+                                    "follower."),
+                    (self.sp_y, not tr, "Pivot Distance belongs to a "
+                                        "swinging arm."),
+                    (self.sp_la, not tr, "Arm Length belongs to a swinging "
+                                         "arm."),
+                    (self.sp_lr, not tr, "Reaction Arm belongs to a "
+                                         "swinging arm."),
+                    (self.sp_br, cyl, "Roller Width is read only for a "
+                                      "cylindrical follower.")):
+                w.setEnabled(on)
+                _grey(w, not on)
+                if not on:
+                    w.setToolTip(why + " It is not read as things stand.")
+
+        def _pick_face(self):
+            """Take the cam axis out of the selection."""
+            try:
+                sel = FreeCADGui.Selection.getSelectionEx()
+            except Exception:
+                sel = []
+            if not sel:
+                self.note("Select a cylindrical face or an axis in the 3D "
+                          "view first, then press Cylindrical Face. "
+                          "Nothing is selected, so the Axis box below "
+                          "still says where the cam goes.")
+                return
+            try:
+                sub = sel[0].SubObjects[0]
+                d = sub.Surface.Axis
+                c = sub.Surface.Center
+            except Exception:
+                self.note("That selection has no cylindrical face to take "
+                          "an axis from, so the Axis box below still says "
+                          "where the cam goes.")
+                return
+            best = max((("X", abs(d.x)), ("Y", abs(d.y)), ("Z", abs(d.z))),
+                       key=lambda t: t[1])[0]
+            self.model["axis"] = best
+            self.model["origin"] = (c.x, c.y, c.z)
+            _was = self._loading
+            self._loading = True
+            try:
+                self.cb_axis.setCurrentIndex(["X", "Y", "Z"].index(best))
+            finally:
+                self._loading = _was
+            self.note("The cam axis is the selected face's: %s through "
+                      "(%.3f, %.3f, %.3f)." % (best, c.x, c.y, c.z))
+
+        def _pick_plane(self):
+            try:
+                sel = FreeCADGui.Selection.getSelectionEx()
+                sub = sel[0].SubObjects[0]
+                p = sub.Surface.Position
+            except Exception:
+                self.note("Select the planar face the cam starts from, "
+                          "then press Start Plane. Nothing usable is "
+                          "selected, so the Offset box still says where "
+                          "the cam starts.")
+                return
+            ax = _bearing_axis_dir(self.model.get("axis", "Z"))
+            self.model["offset"] = p.x * ax[0] + p.y * ax[1] + p.z * ax[2]
+            _was = self._loading
+            self._loading = True
+            try:
+                self.sp_off.setValue(self.model["offset"])
+            finally:
+                self._loading = _was
+            self.note("The cam starts at %.3f mm along %s, off the "
+                      "selected face." % (self.model["offset"],
+                                          self.model.get("axis", "Z")))
+
+        def _more_dlg(self):
+            return _CMoreDlg(self)
+
+        def _more(self):
+            d = self._more_dlg()
+            try:
+                d.exec_()
+            except Exception:
+                d.show()
+
+        # ---- graphs --------------------------------------------------
+        def _graph_toggled(self, key):
+            self.graph_on[key] = bool(self.graph_btns[key].isChecked())
+            self.graphcanvas.update()
+
+        def _zoom_toggled(self, *_a):
+            self.zoom = bool(self.b_zoom.isChecked())
+            self.graphcanvas.update()
+
+        def save_graph_data(self, path):
+            """Inventor's Save graph data to file, as a method so it can
+            be driven without a file chooser. Returns (ok, message)."""
+            if not self.res or not self.res.get("rows"):
+                return False, ("There is nothing calculated to save: the "
+                               "cam has not solved.")
+            try:
+                f = open(path, "w")
+                try:
+                    f.write(C.export_text(self.model, self.res))
+                finally:
+                    f.close()
+            except Exception as e:
+                return False, "That file could not be written: %s" % e
+            return True, ("%d points written to %s, %d columns, tab "
+                          "delimited."
+                          % (len(self.res["rows"]), path,
+                             len(C.EXPORT_COLUMNS)))
+
+        def _save_graph(self):
+            try:
+                p, _f = QW.QFileDialog.getSaveFileName(
+                    None, "Save graph data", "cam_data.txt",
+                    "Text files (*.txt);;All files (*)")
+            except Exception:
+                p = ""
+            if not p:
+                return
+            ok, msg = self.save_graph_data(p)
+            self.note(msg)
+
+        # ---- cycle, loads and materials ------------------------------
+        def _cycle_changed(self, *_a):
+            self.model["cycle"] = self.cb_cycle.currentText()
+            self._cycle_fields()
+            self.calculate()
+
+        def _cycle_fields(self):
+            """Exactly one of the three is yours to give; the other two
+            are computed and go grey. Velocity is a linear cam's datum
+            and stays grey on a disc cam whichever is chosen."""
+            which = self.model.get("cycle", C.CYCLE_SPEED)
+            for w, mine in ((self.sp_t, which == C.CYCLE_TIME),
+                            (self.sp_n, which == C.CYCLE_SPEED),
+                            (self.sp_vel, False)):
+                w.setEnabled(mine)
+                _grey(w, not mine)
+            self.sp_vel.setToolTip(
+                "Velocity is a linear cam's cycle datum. A disc cam "
+                "turns, so this is never its to give.")
+
+        def _cycle_edited(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            m["t"] = float(self.sp_t.value())
+            m["n"] = float(self.sp_n.value())
+            m["vel"] = float(self.sp_vel.value())
+            self.calculate()
+
+        def _load_edited(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            m["F"] = float(self.sp_F.value())
+            m["mass"] = float(self.sp_mass.value())
+            m["spring"] = float(self.sp_spring.value())
+            self.calculate()
+
+        def _mat_changed(self, tag):
+            cbm, ck, sp_pa, sp_E, sp_mu = self.mat_w[tag]
+            nm = cbm.currentText()
+            rec = C.material(nm)
+            m = self.model
+            m["cam_mat" if tag == "cam" else "fol_mat"] = nm
+            if rec and ck.isChecked():
+                _was = self._loading
+                self._loading = True
+                try:
+                    sp_pa.setValue(rec[0]); sp_E.setValue(rec[1])
+                    sp_mu.setValue(rec[2])
+                finally:
+                    self._loading = _was
+            self._mat_edited()
+
+        def _mat_db(self, tag):
+            cbm, ck, sp_pa, sp_E, sp_mu = self.mat_w[tag]
+            on = bool(ck.isChecked())
+            for w in (sp_pa, sp_E, sp_mu):
+                _grey(w, on)
+            self.model["cam_db" if tag == "cam" else "fol_db"] = on
+            if on:
+                self._mat_changed(tag)
+
+        def _mat_edited(self, *_a):
+            if self._loading:
+                return
+            m = self.model
+            for tag, keys in (("cam", ("pA1", "E1", "mu1")),
+                              ("fol", ("pA2", "E2", "mu2"))):
+                if tag not in self.mat_w:
+                    continue          # the other group is not built yet
+                _c, _k, sp_pa, sp_E, sp_mu = self.mat_w[tag]
+                m[keys[0]] = float(sp_pa.value())
+                m[keys[1]] = float(sp_E.value())
+                m[keys[2]] = float(sp_mu.value())
+            self.calculate()
+
+        # ---- calculate ----------------------------------------------
+        def calculate(self, *_a):
+            if self._loading:
+                return
+            try:
+                self._calculate()
+            except Exception as e:
+                self.res = None
+                self.note("The cam could not be calculated: %s" % e)
+                for c in self.canvases:
+                    c.update()
+
+        def _calculate(self):
+            r, msgs = C.check(self.model)
+            self.res = r if r.get("rows") else None
+            self.msgs = list(self.pending) + list(msgs)
+            self.pending = []
+            self._show_results(r)
+            self._show_messages()
+            self._cycle_sync(r)
+            self.fill_segments(select=self.seg_index())
+            for c in self.canvases:
+                c.update()
+
+        def _cycle_sync(self, r):
+            """Show the two cycle figures the engine worked out, so the
+            grey boxes carry the real numbers and not stale ones."""
+            if not r.get("rev_s"):
+                return
+            _was = self._loading
+            self._loading = True
+            try:
+                if self.model.get("cycle") != C.CYCLE_TIME:
+                    self.sp_t.setValue(r["t"])
+                if self.model.get("cycle") != C.CYCLE_SPEED:
+                    self.sp_n.setValue(r["n"])
+            finally:
+                self._loading = _was
+
+        def _show_results(self, r):
+            self.res_tree.clear()
+            if not r or not r.get("rows"):
+                self.res_verdict.setText(
+                    "Nothing is calculated: see the Summary of Messages.")
+                return
+            design = (self.tabs.currentIndex() == 0)
+            keys = C.DESIGN_ROWS if design else C.CALC_ROWS
+            top = QW.QTreeWidgetItem(["Results", "", ""])
+            self.res_tree.addTopLevelItem(top)
+            byk = dict((k, (lab, unit, dec))
+                       for k, lab, unit, dec in C.RESULT_ROWS)
+            for k in keys:
+                v = r.get(k)
+                if v is None:
+                    continue
+                lab, unit, dec = byk[k]
+                top.addChild(QW.QTreeWidgetItem(
+                    [lab, "%.*f" % (dec, v), unit]))
+            try:
+                top.setExpanded(True)
+            except Exception:
+                pass
+            if design:
+                for i, b in enumerate(r.get("segments") or []):
+                    node = QW.QTreeWidgetItem(
+                        ["Segment %d" % (i + 1), b.get("law", ""), ""])
+                    self.res_tree.addTopLevelItem(node)
+                    for k, lab, unit, dec in C.SEGMENT_ROWS:
+                        v = b.get(k)
+                        if v is None:
+                            continue
+                        node.addChild(QW.QTreeWidgetItem(
+                            [lab, "%.*f" % (dec, v), unit]))
+                    try:
+                        node.setExpanded(i == self.seg_index())
+                    except Exception:
+                        pass
+            if r.get("ok") is None:
+                self.res_verdict.setText(
+                    "No strength check: there is no allowable pressure, or "
+                    "no contact to rate.")
+            else:
+                self.res_verdict.setText(
+                    "Strength check %s: %.1f MPa against %.1f MPa."
+                    % ("passed" if r["ok"] else "FAILS", r["p_max"],
+                       r["pA"]))
+
+        def _show_messages(self):
+            self.msg_box.setPlainText("\n\n".join(self.msgs))
+
+        # ---- OK / Cancel ---------------------------------------------
+        def _resolved(self):
+            """The model with the start-plane offset folded into the
+            origin, which is what the builder places against."""
+            m = dict(self.model)
+            ax = _bearing_axis_dir(m.get("axis", "Z"))
+            if m.get("flip"):
+                ax = (-ax[0], -ax[1], -ax[2])
+            o = m.get("origin") or (0.0, 0.0, 0.0)
+            off = float(m.get("offset") or 0.0)
+            m["origin"] = (o[0] + ax[0] * off, o[1] + ax[1] * off,
+                           o[2] + ax[2] * off)
+            return m
+
+        def _ok(self):
+            doc = FreeCAD.ActiveDocument
+            if self.res is None:
+                self.calculate()
+            r = self.res
+            if not r or not r.get("profile_pts"):
+                self.note("There is no solved cam, so there is nothing to "
+                          "build.")
+                return
+            if any("cannot be cut" in x for x in self.msgs):
+                self.note("The profile folds back through itself - see the "
+                          "messages above. Nothing was built.")
+                return
+            made, notes = _disccam_build(doc, self._resolved(), r)
+            self.made = made
+            if doc is not None:
+                try:
+                    rows = list(C.result_values(r))
+                    _sheet_out(doc, "DiscCam",
+                               "DISC CAM r0 %.1f mm, lift %.3f mm, %s"
+                               % (float(self.model.get("r0", 0.0)),
+                                  r.get("h_max") or 0.0,
+                                  self.model.get("follower")),
+                               ["Quantity", "Value", "Unit"], rows)
+                except Exception as e:
+                    notes.append("The results sheet could not be written: "
+                                 "%s" % e)
+                try:
+                    doc.recompute()
+                except Exception:
+                    pass
+            if notes:
+                self.msgs.extend(notes)
+                self._show_messages()
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+        def _cancel(self):
+            try:
+                self.on_done()
+            except Exception:
+                pass
+
+    class _CTask(object):
+        """Docked Task-panel host, beside the 3D view where it belongs."""
+
+        def __init__(self):
+            self.ui = _CUi(self._done)
+            self.form = self.ui.root
+
+        def _done(self):
+            _close_task_dialog()
+
+        def getStandardButtons(self):
+            return 0                  # the panel carries its own buttons
+
+        def isAllowedAlterDocument(self):
+            return True
+
+        def accept(self):
+            _close_task_dialog(); return True
+
+        def reject(self):
+            _close_task_dialog(); return True
+
+    class _CDialog(QW.QDialog):
+        """Floating fallback for when the Task panel is unavailable."""
+
+        def __init__(self):
+            super(_CDialog, self).__init__(_mw())
+            self.setWindowTitle("Disc Cam Component Generator")
+            self.ui = _CUi(self.close)
+            v = QW.QVBoxLayout(self)
+            v.addWidget(self.ui.root)
+            try:
+                self.resize(1240, 940)
+            except Exception:
+                pass
+
+    return _CUi, _CTask, _CDialog
+
+
 class DiscCam:
+    """The Disc Cam Component Generator: lay the revolution out as motion
+    segments on any of the handbook's eleven motion functions or one of
+    your own, and have the generator cut the profile a roller of that size
+    really traces, check the pressure angle, the curvature, the follower
+    force and the contact pressure, and say when the profile cannot be
+    cut at all."""
+
     def GetResources(self):
         return {"Pixmap": _icon("cam"), "MenuText": "Disc Cam",
-                "ToolTip": "Cam profile from a motion law, with the pressure "
-                           "angle and the undercut check.", "Accel": "M, C"}
+                "ToolTip": "Disc Cam Component Generator - the eleven "
+                           "motion functions, translating or swinging "
+                           "followers, inner, outer or grooved paths, the "
+                           "pressure angle, the curvature and the "
+                           "undercut check, the follower force, torque "
+                           "and Hertz contact pressure, and the profile "
+                           "built in the document.",
+                "Accel": "M, C"}
 
     def IsActive(self):
         return True
 
     def Activated(self):
-        import math
-        doc = FreeCAD.ActiveDocument
-        vals = form_dialog("Disc Cam", [
-            {"key": "_i", "kind": "info", "default":
-             "A cam is chosen by its ACCELERATION, not its lift. All the "
-             "laws below move the follower the same distance in the same "
-             "angle; what separates them is the ends. Constant velocity has "
-             "infinite acceleration there, constant acceleration has "
-             "infinite jerk, simple harmonic has an acceleration step - and "
-             "only the cycloidal and the polynomials start and finish at "
-             "zero, which is why they run quietly.\n\nThe smoother laws pay "
-             "for it in peak acceleration, and the summary says by how "
-             "much."},
-            {"key": "law", "label": "Motion law", "kind": "combo",
-             "options": list(_CAM_LAWS), "default": "Cycloidal"},
-            {"key": "h", "label": "Rise h (mm)", "kind": "float",
-             "default": 25.0},
-            {"key": "beta", "label": "Rise angle (deg)", "kind": "float",
-             "default": 90.0},
-            {"key": "Rb", "label": "Base circle radius (mm)", "kind": "float",
-             "default": 40.0},
-            {"key": "Rr", "label": "Roller radius (mm)", "kind": "float",
-             "default": 10.0},
-            {"key": "e", "label": "Follower offset (mm)", "kind": "float",
-             "default": 0.0},
-            {"key": "rpm", "label": "Cam speed (rev/min)", "kind": "float",
-             "default": 300.0},
-            {"key": "mass", "label": "Follower mass (kg)", "kind": "float",
-             "default": 2.0},
-            {"key": "phimax", "label": "Permissible pressure angle (deg)",
-             "kind": "float", "default": 30.0},
-            {"key": "_c", "kind": "info", "default":
-             "A cam is a CLOSED curve, so the rise is only part of it. The "
-             "return gets its own law - a cam often rises on one and comes "
-             "back on another - and the bottom dwell takes up whatever is "
-             "left of the turn. Everything below is reported over the whole "
-             "revolution, because a steep return is every bit as bad as a "
-             "steep rise."},
-            {"key": "dwell", "label": "Dwell at the top (deg)",
-             "kind": "float", "default": 60.0},
-            {"key": "lawf", "label": "Return law", "kind": "combo",
-             "options": list(_CAM_LAWS), "default": "Cycloidal"},
-            {"key": "bfall", "label": "Return angle (deg)", "kind": "float",
-             "default": 120.0},
-            {"key": "gen", "label": "Generate the cam as a solid",
-             "kind": "combo", "options": ["Yes", "No"], "default": "Yes"},
-            {"key": "width", "label": "Cam width (mm)", "kind": "float",
-             "default": 20.0},
-            {"key": "bore", "label": "Bore (mm, 0 = none)", "kind": "float",
-             "default": 25.0},
-        ])
-        if not vals:
+        if cammod is None:
+            err("The disc cam module could not be loaded, so the generator "
+                "cannot open."); return
+        try:
+            _CUi, _CTask, _CDialog = _disccam_classes()
+        except Exception as e:
+            err("The disc cam panel could not be built:\n\n%s" % e); return
+        if _cfd_dock(lambda: _CTask()):
             return
-        beta = math.radians(max(1.0, vals["beta"]))
-        dwell = math.radians(max(0.0, vals["dwell"]))
-        bfall = math.radians(max(1.0, vals["bfall"]))
-        if beta + dwell + bfall > 2.0 * math.pi + 1e-9:
-            err("The rise, the dwell and the return come to %.1f degrees. "
-                "There is only 360 to go round."
-                % math.degrees(beta + dwell + bfall)); return
-        prof = _cam_cycle(vals["law"], vals["h"], beta, dwell, vals["lawf"],
-                          bfall, vals["Rb"], vals["Rr"], vals["e"])
-        if prof is None:
-            err("The offset is larger than the base plus roller radius - "
-                "the follower cannot reach the cam."); return
-        pts, cut, phimax, rhomin, d2, th_ph, th_rho = prof
-        w = 2.0 * math.pi * vals["rpm"] / 60.0            # rad/s
-        rows = []
-        amax = 0.0; vmax = 0.0; jmax = 0.0
-        nrow = 72
-        for i in range(nrow + 1):
-            th = 2.0 * math.pi * i / float(nrow)
-            sv, v, acc = _cam_lift(th, vals["law"], vals["h"], beta, dwell,
-                                   vals["lawf"], bfall)
-            # the jerk belongs to whichever law is working at this angle
-            jt = 0.0
-            if th <= beta:
-                jt = _cam_motion(vals["law"], th / beta, vals["h"],
-                                 beta)[3] * w ** 3 / 1000.0
-            elif beta + dwell < th <= beta + dwell + bfall:
-                jt = -_cam_motion(vals["lawf"], (th - beta - dwell) / bfall,
-                                  vals["h"], bfall)[3] * w ** 3 / 1000.0
-            vt = v * w / 1000.0                            # m/s
-            at = acc * w * w / 1000.0                       # m/s2
-            vmax = max(vmax, abs(vt)); amax = max(amax, abs(at))
-            jmax = max(jmax, abs(jt))
-            ph = _cam_pressure_angle(sv, v, vals["Rb"], vals["Rr"],
-                                     vals["e"])
-            rows.append((math.degrees(th), sv, vt, at,
-                         math.degrees(ph) if ph is not None else 0.0))
-        Fin = vals["mass"] * amax
-        msgs = []
-        if math.degrees(phimax) > vals["phimax"]:
-            msgs.append("Peak pressure angle %.1f deg, at %.0f deg of "
-                        "rotation, is over the %.0f allowed. A bigger base "
-                        "circle is the cure - it is the only one that always "
-                        "works." % (math.degrees(phimax),
-                                    math.degrees(th_ph), vals["phimax"]))
-        if rhomin <= vals["Rr"]:
-            msgs.append("UNDERCUT at %.0f deg of rotation: the pitch curve "
-                        "gets down to a radius of %.2f mm where the roller "
-                        "is %.2f. The cutter cannot reach into a curve "
-                        "tighter than itself and the flank will be eaten "
-                        "away." % (math.degrees(th_rho), rhomin,
-                                   vals["Rr"]))
-        elif rhomin < 1.5 * vals["Rr"]:
-            msgs.append("Minimum radius of curvature %.2f mm against a %.2f "
-                        "roller - close to undercutting, and the contact "
-                        "stress there will be high." % (rhomin, vals["Rr"]))
-        if vals["law"].startswith("Constant velocity"):
-            msgs.append("Constant velocity means an infinite acceleration at "
-                        "each end: it only works if the rise is blended into "
-                        "the dwells.")
-        if vals["law"].startswith("Constant acceleration"):
-            msgs.append("Constant acceleration steps at the middle and at "
-                        "both ends, so the jerk is infinite there - audible "
-                        "at any speed.")
-        geo = ""
-        if doc is not None and vals.get("gen") == "Yes":
-            solid, vol = _disc_solid(cut, vals["width"], vals["bore"])
-            if solid is not None:
-                o = _place_disc(doc, solid, "DiscCam")
-                _set(o, "App::PropertyFloat", "CamBaseRadius", vals["Rb"])
-                _set(o, "App::PropertyFloat", "CamRise", vals["h"])
-                _set(o, "App::PropertyString", "CamRiseLaw", vals["law"])
-                _set(o, "App::PropertyString", "CamReturnLaw", vals["lawf"])
-                kvol = 0.0
-                try:
-                    kvol = float(solid.Volume)
-                except Exception:
-                    pass
-                rc = [math.hypot(q[0], q[1]) for q in cut]
-                geo = ("\n\nCut from %d profile points, %.1f mm3 of blank"
-                       % (len(cut), vol))
-                if kvol > 0.0 and vol > 0.0:
-                    geo += " (the kernel measures %.1f, %+.4f%%)" % (
-                        kvol, 100.0 * (kvol - vol) / vol)
-                geo += ("\nThe cut profile runs from %.4f mm to %.4f mm of "
-                        "radius; the bottom dwell should sit exactly on the "
-                        "%.4f mm base circle" % (min(rc), max(rc),
-                                                 vals["Rb"]))
-        if doc is not None:
-            _sheet_out(doc, "CamMotion",
-                       "DISC CAM - rise %g mm over %g deg on %s, return "
-                       "over %g deg on %s, at %g rpm"
-                       % (vals["h"], vals["beta"], vals["law"],
-                          vals["bfall"], vals["lawf"], vals["rpm"]),
-                       ["Cam angle (deg)", "Lift (mm)", "Velocity (m/s)",
-                        "Acceleration (m/s2)", "Pressure angle (deg)"], rows)
-            _sheet_out(doc, "CamProfile",
-                       "CAM PROFILE - pitch curve and cut profile over the "
-                       "whole revolution (mm)",
-                       ["Pitch x", "Pitch y", "Cut x", "Cut y"],
-                       [(p[0], p[1], c[0], c[1])
-                        for (p, c) in zip(pts, cut)])
-            doc.recompute()
-        info("Disc cam\n\n"
-             "Rise %g mm over %g deg on %s, dwell %g deg, return over %g "
-             "deg on %s, bottom dwell %.1f deg - at %g rpm\n"
-             "Peak velocity %.3f m/s, peak acceleration %.1f m/s2, peak "
-             "jerk %.0f m/s3\n"
-             "Inertia force on a %.2f kg follower: %.0f N\n\n"
-             "Peak pressure angle %.2f deg at %.0f deg of rotation "
-             "(limit %.0f)\n"
-             "Minimum radius of curvature %.2f mm at %.0f deg, against a "
-             "%.2f mm roller%s%s"
-             % (vals["h"], vals["beta"], vals["law"], vals["dwell"],
-                vals["bfall"], vals["lawf"], math.degrees(d2), vals["rpm"],
-                vmax, amax, jmax, vals["mass"], Fin,
-                math.degrees(phimax), math.degrees(th_ph), vals["phimax"],
-                rhomin, math.degrees(th_rho), vals["Rr"], geo,
-                ("\n\n" + "\n".join(msgs)) if msgs else
-                "\n\nNo warnings."))
+        _CDialog().show()
 
 
 class BoltPreload:

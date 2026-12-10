@@ -278,18 +278,70 @@ that float around for springs are a minefield of unit conventions.
     contact, a tip circle inside its own base circle, a tip shortening of
     whole modules: each is named in plain words rather than reported as a
     contact ratio.
-- **Disc Cam** — rise, dwell, return and bottom dwell over the **whole
-  revolution**, each of the six motion laws available for the rise and the
-  return separately, with the pressure angle and the radius of curvature
-  reported wherever they are worst and not just over the rise — a steep
-  return is every bit as bad as a steep rise. A cam is chosen by its
-  *acceleration*, and the summary makes the trade visible: parabolic peaks at
-  40.5 m/s² where 4-5-6-7 peaks at 76.1, and only cycloidal and the
-  polynomials start *and* finish at zero. It cuts the solid as well, as the
-  **envelope of the roller** — the pitch curve offset along its own normal,
-  not along the radius. That distinction is not cosmetic: offsetting radially
-  lets the roller cut 2.35 mm into a 40 mm cam at a 38° pressure angle, and
-  it passes every dwell check while doing it.
+- **Disc Cam** — the Disc Cam Component Generator, as a non-modal docked
+  panel with a **Design** tab and a **Calculation** tab, a Results pane on
+  the right-hand chevron and a Summary of Messages on the bottom one, and
+  all 38 of the generator's own field names on it.
+  - **Thirteen motion functions, and they are the handbook's.** Cycloidal,
+    harmonic, linear, parabolic, parabolic with linear part, polynomials of
+    the 3rd, 4th, 5th and 7th degree, and the two that come in halves —
+    nonsymmetric polynomial of the 5th degree and double harmonic. Every
+    published maximum of every one of them is reproduced from the
+    handbook's own *Comparison of maximal relative values*. The parabolic
+    pair take the **k_r** and **k_l** band ratios, and those two fields are
+    live only on the two motions that read them.
+  - **Two of the published formulas are wrong, and are corrected in the
+    open.** The 4th-degree polynomial's second-half pulse is printed
+    `194z − 144`; it is `192z − 144`, which is the only value that is the
+    derivative of the page's own acceleration, the only one that joins the
+    first half at z = ½, and the only one that reaches the 48 the page's
+    own table quotes. The parabolic-with-linear-part band edge is printed
+    `r/kz + kl`; only `k_r/kz + k_l` joins the three pieces without a step.
+    Both corrections are stated at the formula rather than applied quietly.
+  - **Any number of segments over the whole revolution**, each with its own
+    motion, chained in position and lift so a segment cannot start where
+    the last one did not end. Add before, add after, split at the middle
+    and delete; the revolution stays at 360° throughout, and the last end
+    position is held there with the panel saying why.
+  - **Your own motion from a file.** Add Motion reads the generator's
+    two-column table on a tab, a semicolon or a bar, scales a last position
+    that is not 1 and says so, and refuses a file that does not ascend or
+    does not start at zero — naming the row that broke it.
+  - **Translating or swinging-arm follower, cylindrical or spherical.** One
+    rotating-frame construction serves both mountings: the contact normal
+    is perpendicular to `C' − σJC`, the contact point's velocity relative
+    to the cam, which knows nothing about how the follower is hung. Push
+    the pivot 200 m away and the arm's pressure angles close on the
+    translating follower's, because the two are the same construction.
+  - **The pressure angle and the radius of curvature are reported wherever
+    they are worst**, over the whole revolution and not just the rise — a
+    steep return is every bit as bad as a steep rise. A cam is chosen by
+    its *acceleration*, and the Results pane makes the trade visible.
+  - **It cuts the solid as the envelope of the roller** — the pitch curve
+    offset along its own normal, never along the radius. That distinction
+    is not cosmetic: offsetting radially lets the roller cut 2.35 mm into a
+    40 mm cam, and it passes every dwell check while doing it. Inner, outer
+    or both paths; the groove is the blank with two flanks cut from it.
+  - **A spherical follower gets Hertz's elliptical point contact**, solved
+    from the complete elliptic integrals by the arithmetic–geometric mean
+    rather than read off a table. On the same cam a ball reads 2014 MPa
+    against the 314 MPa of a cylindrical roller, and the panel says which
+    formula it used — because the handbook prints only the line one, and
+    using it for a ball spreads the load over a width the ball has not got.
+  - **Eleven materials**, each with an allowable pressure, modulus and
+    Poisson's ratio. A locked row is read-only and carries the database
+    figure; clear the box and your own data goes in.
+  - **Cycle Time, Speed and Velocity**: one is yours and the other two
+    follow. Velocity is a *linear* cam's datum and is refused in words on a
+    disc cam rather than taken as zero.
+  - **The graph area draws any of ten quantities**, with Zoom, and **Save
+    graph data to file** writes the generator's own nineteen columns — 360
+    rows, tab delimited.
+  - **An impossible cam is called impossible.** A cycle that covers 200°
+    instead of 360°, an eccentricity wider than the roller circle, an arm
+    that cannot reach, a roller that folds the profile back through itself,
+    and a follower that leaves the cam at speed (−1176 N at 900 rpm) are
+    each named in a sentence, and nothing is drawn.
 - **Bolted Connection (preload, VDI 2230)** — a preloaded bolt carries a
   *share* of the external load, and the share is the point: Φ = δ_P/(δ_S+δ_P).
   The member compliance is found by **integrating the pressure cone**, not

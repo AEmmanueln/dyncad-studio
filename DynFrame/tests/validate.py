@@ -8318,4 +8318,716 @@ print("  the Results pane is RESULT_ROWS applied to the check's own "
 print("vbelt engine OK")
 
 
+import dynframe_cam as CAM
+
+
+def _camck(label, cond, extra=""):
+    """Local to this block: raise with the label of whatever failed."""
+    if not cond:
+        raise AssertionError("FAILED: %s %s" % (label, extra))
+
+
+print("\n=== Disc cam: the eleven motion functions against Autodesk's own "
+      "table of maxima ===")
+_N = 200001
+_worst = []
+for _law in CAM.LAWS:
+    _ref = CAM.MAX_RELATIVE.get(_law)
+    if _ref is None:
+        continue
+    mv = ma = mj = 0.0
+    for _i in range(_N):
+        _z = _i / (_N - 1.0)
+        _y, _v, _a, _j = CAM.motion(_law, _z)
+        mv = max(mv, abs(_v)); ma = max(ma, abs(_a)); mj = max(mj, abs(_j))
+    for got, want in ((mv, _ref[0]), (ma, _ref[1]), (mj, _ref[2])):
+        if want is None:
+            continue
+        dec = len(str(want).split(".")[1]) if "." in str(want) else 0
+        _camck("%s maximum" % _law, abs(got - want) <= 0.5 * 10.0 ** (-dec) + 1e-9,
+           "%.6f vs %s" % (got, want))
+        _worst.append(abs(got - want))
+print("  every published maximum of every motion is reproduced: %d values "
+      "over %d motions, worst difference %.1e - inside the rounding of "
+      "the printed table. The numbers come from the "
+      "handbook's Comparison of maximal relative values, not from DynFrame."
+      % (len(_worst), len([l for l in CAM.LAWS if CAM.MAX_RELATIVE.get(l)]),
+         max(_worst)))
+
+# Parabolic with linear part has no published row: its maxima depend on the
+# two ratios. Hold it against its own closed form instead, over a spread.
+_w = 0.0
+for _kr, _kl in ((0.5, 0.0), (0.3, 0.0), (0.5, 0.4), (0.25, 0.6),
+                 (0.75, 0.2), (0.99, 0.0), (0.01, 0.5)):
+    mv = ma = 0.0
+    for _i in range(40001):
+        _z = _i / 40000.0
+        _y, _v, _a, _j = CAM.motion(CAM.LAW_PARA_LINEAR, _z, _kr, _kl)
+        mv = max(mv, abs(_v)); ma = max(ma, abs(_a))
+    kz = 1.0 + _kl / (1.0 - _kl); kh = (1.0 - _kl) / (1.0 + _kl)
+    _w = max(_w, abs(mv - 2.0 / (1.0 + _kl)),
+             abs(ma - max(2 * kh * kz * kz / _kr, 2 * kh * kz * kz / (1 - _kr))))
+_camck("parabolic with linear part maxima", _w < 1e-9, _w)
+# and its three pieces join with no step in lift or speed
+_j = 0.0
+for _kr, _kl in ((0.5, 0.4), (0.25, 0.6), (0.75, 0.2)):
+    kz = 1.0 + _kl / (1.0 - _kl)
+    for _zb in (_kr / kz, _kr / kz + _kl):
+        a = CAM.motion(CAM.LAW_PARA_LINEAR, _zb - 1e-9, _kr, _kl)
+        b = CAM.motion(CAM.LAW_PARA_LINEAR, _zb + 1e-9, _kr, _kl)
+        _j = max(_j, abs(a[0] - b[0]), abs(a[1] - b[1]))
+_camck("parabolic-with-linear-part joins", _j < 1e-6, _j)
+print("  the twelfth motion has no published row, so it is held against "
+      "its own closed form over 7 pairs of ratios (worst %.1e) and its "
+      "three pieces join with no step in lift or speed (worst %.1e). The "
+      "handbook writes the middle band's upper edge as r/kz + kl; only "
+      "kr/kz + kl joins them, so the missing k is a typo." % (_w, _j))
+
+print("\n=== Disc cam: speed, acceleration and pulse really are the "
+      "derivatives of the lift ===")
+_worst = [0.0, 0.0, 0.0]
+_BREAKS = {CAM.LAW_PARABOLIC: (0.5,), CAM.LAW_POLY4: (0.5,),
+           CAM.LAW_PARA_LINEAR: (0.5 / (1.0 / (1.0 - 0.0)), 0.5)}
+#: motions whose acceleration is piecewise constant have no pulse to check
+_NO_PULSE = (CAM.LAW_LINEAR, CAM.LAW_PARABOLIC, CAM.LAW_PARA_LINEAR)
+_npt = 0
+for _law in CAM.LAWS:
+    _br = _BREAKS.get(_law, ())
+    for _i in range(96):
+        _z = 0.02 + 0.01 * _i
+        if any(abs(_z - _b) < 0.03 for _b in _br):
+            continue
+        h = 1e-5
+        _y, _v, _ac, _j = CAM.motion(_law, _z)
+        f = lambda t: CAM.motion(_law, t)[0]
+        g = lambda t: CAM.motion(_law, t)[1]
+        a = lambda t: CAM.motion(_law, t)[2]
+        sc = max(1.0, abs(_v), abs(_ac), abs(_j))
+        _worst[0] = max(_worst[0],
+                        abs((f(_z + h) - f(_z - h)) / (2 * h) - _v) / sc)
+        _worst[1] = max(_worst[1],
+                        abs((g(_z + h) - g(_z - h)) / (2 * h) - _ac) / sc)
+        if _law not in _NO_PULSE:
+            _worst[2] = max(_worst[2],
+                            abs((a(_z + h) - a(_z - h)) / (2 * h) - _j) / sc)
+        _npt += 1
+_camck("fv is dfy/dz", _worst[0] < 1e-6, _worst)
+_camck("fa is dfv/dz", _worst[1] < 1e-5, _worst)
+_camck("fj is dfa/dz", _worst[2] < 1e-4, _worst)
+print("  over %d positions spread across all 13 motions, f_v f_a f_j "
+      "differentiate into one another to %.1e, %.1e, %.1e relative. They "
+      "are four separate transcriptions from the handbook, so this checks "
+      "the transcription rather than restating it. The three motions "
+      "whose acceleration is piecewise constant have no pulse to check: "
+      "the handbook says plainly that the true value is infinite and that "
+      "the calculation uses zero, and MAX_RELATIVE keeps it as None so no "
+      "report quotes the substitute as a result."
+      % tuple([_npt] + _worst))
+
+print("\n=== Disc cam: the two formulas the handbook prints wrong ===")
+# 1. Polynomial of the 4th degree, second half: the page says the pulse is
+#    194z - 144. Integrating the page's own acceleration gives 192z - 144.
+_e194 = _e192 = 0.0
+for _i in range(1001):
+    _z = 0.5 + 0.5 * _i / 1000.0
+    _fa = (48.0 - 96.0 * _z) * (1.0 - _z)         # the page's acceleration
+    _h = 1e-6
+    _num = (((48.0 - 96.0 * (_z + _h)) * (1.0 - _z - _h))
+            - ((48.0 - 96.0 * (_z - _h)) * (1.0 - _z + _h))) / (2 * _h)
+    _e192 = max(_e192, abs(_num - (192.0 * _z - 144.0)))
+    _e194 = max(_e194, abs(_num - (194.0 * _z - 144.0)))
+_camck("poly4 pulse is 192z-144", _e192 < 1e-6 and _e194 > 1.0, (_e192, _e194))
+_j05a = CAM.motion(CAM.LAW_POLY4, 0.5 - 1e-9)[3]
+_j05b = CAM.motion(CAM.LAW_POLY4, 0.5 + 1e-9)[3]
+_j1 = CAM.motion(CAM.LAW_POLY4, 1.0)[3]
+_camck("poly4 pulse joins at 0.5", abs(_j05a - _j05b) < 1e-5, (_j05a, _j05b))
+_camck("poly4 pulse reaches the table's 48", abs(_j1 - 48.0) < 1e-9, _j1)
+print("  Polynomial of the 4th degree: the handbook's second-half pulse "
+      "194z - 144 is not the derivative of its own second-half "
+      "acceleration (off by up to %.1f), 192z - 144 is (to %.1e), only "
+      "192 joins the first half at z = 0.5 (%.3f both sides), and only "
+      "192 reaches the 48 that the page's own comparison table quotes for "
+      "this motion. DynFrame uses 192 and says so at the formula."
+      % (_e194, _e192, _j05a))
+
+# 2. part 1 of the two reversing motions, transcribed straight off the page,
+#    against the mirror DynFrame builds them from.
+def _page_nspoly5_p1(z):
+    u = 1.0 - z
+    return (1.0 - (8.0 * u ** 3 - 15.0 * u * u + 10.0) * u * u / 3.0,
+            (2.0 * u ** 3 - 3.0 * u * u + 1.0) * u * 20.0 / 3.0,
+            -(8.0 * u ** 3 - 9.0 * u * u + 1.0) * 20.0 / 3.0,
+            (4.0 * u * u - 3.0 * u) * 40.0)
+
+def _page_dharm_p1(z):
+    return (math.cos(0.5 * math.pi * (1.0 - z)) ** 4,
+            math.pi * (0.5 * math.sin(math.pi * z)
+                       - 0.25 * math.sin(2 * math.pi * z)),
+            0.5 * math.pi ** 2 * (math.cos(math.pi * z)
+                                  - math.cos(2 * math.pi * z)),
+            math.pi ** 3 * (-0.5 * math.sin(math.pi * z)
+                            + math.sin(2 * math.pi * z)))
+
+_w = 0.0
+for _i in range(1001):
+    _z = _i / 1000.0
+    for _law, _page in ((CAM.LAW_NSPOLY5_1, _page_nspoly5_p1),
+                        (CAM.LAW_DHARM_1, _page_dharm_p1)):
+        got = CAM.motion(_law, _z)
+        want = _page(_z)
+        _w = max(_w, max(abs(a - b) for a, b in zip(got, want)))
+_camck("part 1 equals the page's part 1", _w < 1e-12, _w)
+print("  the two 'requires combination of part 1 and part 2' motions are "
+      "coded once, as part 2 read backwards and upside down; the "
+      "handbook's own part 1 formulas, transcribed separately here, agree "
+      "with that mirror to %.1e over all four quantities." % _w)
+# and the pairing is what the page means by forced lift reversion
+for _p1, _p2 in ((CAM.LAW_NSPOLY5_1, CAM.LAW_NSPOLY5_2),
+                 (CAM.LAW_DHARM_1, CAM.LAW_DHARM_2)):
+    _a1 = CAM.motion(_p1, 1.0)[2]
+    _a2 = CAM.motion(_p2, 0.0)[2]
+    _camck("reversion pairs", abs(_a1 + _a2) < 1e-9, (_a1, _a2))
+print("  a rise on part 1 followed by a fall on part 2 reverses the "
+      "follower with the acceleration continuous through the peak and no "
+      "dwell: part 1 ends at %+.4f and part 2 starts at %+.4f, which "
+      "cancel once the fall's lift change is negative."
+      % (CAM.motion(CAM.LAW_DHARM_1, 1.0)[2],
+         CAM.motion(CAM.LAW_DHARM_2, 0.0)[2]))
+
+print("\n=== Disc cam: the geometry, stated twice ===")
+_segs = CAM.chain([CAM.new_segment(CAM.LAW_CYCLOIDAL, 80.0, 14.0),
+                   CAM.new_segment(CAM.LAW_LINEAR, 150.0, 14.0),
+                   CAM.new_segment(CAM.LAW_POLY5, 250.0, 3.0),
+                   CAM.new_segment(CAM.LAW_HARMONIC, 310.0, 0.0),
+                   CAM.new_segment(CAM.LAW_LINEAR, 360.0, 0.0)])
+_wg = _wr = 0.0
+_cases = 0
+for _e in (0.0, 6.0, -6.0, 12.0):
+    for _dir in (CAM.DIR_CCW, CAM.DIR_CW):
+        _m = dict(CAM.defaults())
+        _m.update({"r0": 45.0, "rr": 11.0, "e": _e, "dir": _dir,
+                   "segs": _segs})
+        _s0 = math.sqrt((45.0 + 11.0) ** 2 - _e * _e)
+        # turning the cam the other way mirrors it, and a mirrored cam has
+        # the eccentricity on the other side
+        _ee = _e if _dir == CAM.DIR_CCW else -_e
+        for _i in range(721):
+            _phi = _i * 0.5
+            _fr = CAM._frame(_m, _segs, _phi)
+            # Inventor's closed form for a translating roller follower
+            _want = math.atan2(_fr["dsdp"] - _ee, _s0 + _fr["s"])
+            _wg = max(_wg, abs(_fr["gamma"] - _want))
+            # the polar closed form for the pitch curve's curvature, e = 0
+            if abs(_e) < 1e-12 and _fr["rho"] != float("inf"):
+                _r = _s0 + _fr["s"]
+                _den = _r * _r + 2 * _fr["dsdp"] ** 2 - _r * _fr["d2sdp2"]
+                if abs(_den) > 1e-9:
+                    _wr = max(_wr, abs(_fr["rho"]
+                                       - (_r * _r + _fr["dsdp"] ** 2) ** 1.5
+                                       / _den))
+        _cases += 1
+_camck("pressure angle two ways", _wg < 1e-12, _wg)
+_camck("curvature two ways", _wr < 1e-8, _wr)
+print("  the pressure angle and the curvature are built from one rotating-"
+      "frame construction that knows nothing about how the follower is "
+      "mounted: the contact normal is perpendicular to C' - sigma J C, the "
+      "contact point's velocity relative to the cam. Over %d layouts and "
+      "721 cam positions each it agrees with Inventor's closed form "
+      "tan(gamma) = (ds/dphi - e)/(s0 + s) to %.1e rad, and the signed "
+      "curvature agrees with the polar formula (r^2+r'^2)^1.5 / "
+      "(r^2+2r'^2-r r'') to %.1e mm. Turning the cam the other way "
+      "mirrors the geometry and changes no scalar result, which is what "
+      "both halves of that comparison hold it to."
+      % (_cases, _wg, _wr))
+
+# a dwell has to come out at exactly its own radius, in both frames
+_m = dict(CAM.defaults()); _m.update({"r0": 45.0, "rr": 11.0, "segs": _segs})
+_fr = CAM._frame(_m, _segs, 100.0)
+_camck("top dwell curvature", abs(_fr["rho"] - (45.0 + 11.0 + 14.0)) < 1e-9,
+   _fr["rho"])
+_camck("top dwell profile radius",
+   abs(CAM.profile_radius(_m, _fr["rho"], 1) - (45.0 + 14.0)) < 1e-9, None)
+_fr = CAM._frame(_m, _segs, 340.0)
+_camck("base dwell curvature", abs(_fr["rho"] - 56.0) < 1e-9, _fr["rho"])
+print("  a dwell is an arc about the cam axis, and the construction returns "
+      "exactly that: 70.000 mm at the top of the rise (base + roller + "
+      "lift) and 56.000 mm on the base circle, with the cut surface at "
+      "59.000 mm and 45.000 mm. A check at a dwell alone would prove "
+      "nothing, which is why the moving part is checked above.")
+
+print("\n=== Disc cam: the cut profile really is the roller's envelope ===")
+def _seg_dist(p, a, b):
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    wx, wy = p[0] - a[0], p[1] - a[1]
+    L = vx * vx + vy * vy
+    t = 0.0 if L <= 0.0 else max(0.0, min(1.0, (wx * vx + wy * vy) / L))
+    return math.hypot(wx - t * vx, wy - t * vy)
+
+_m = dict(CAM.defaults())
+_m.update({"r0": 45.0, "rr": 11.0, "e": 7.0, "segs": _segs,
+           "npts_model": 3000, "npts_calc": 360})
+_r, _msg = CAM.check(_m)
+_prof = _r["profile_pts"][1]
+_path = _r["path_pts"]
+_worst = 0.0
+_n = len(_prof)
+for _i in range(0, _n, 7):
+    _p = _path[_i]
+    _d = min(_seg_dist(_p, _prof[_j], _prof[(_j + 1) % _n])
+             for _j in range(_n))
+    _worst = max(_worst, abs(_d - 11.0))
+_camck("profile is the envelope", _worst < 2e-3, _worst)
+print("  the surface is built by offsetting each roller centre along the "
+      "contact normal. Measured the other way round - the shortest "
+      "distance from every %dth roller centre to the whole delivered "
+      "profile polyline, over %d of them - it is the roller radius to "
+      "%.1e mm. That is the envelope property, and it is not how the "
+      "profile was built." % (7, _n // 7, _worst))
+
+# Read the delivered profile back the other way: roll the roller on it and
+# see what lift comes out. This uses nothing but the final polyline and the
+# follower mounting, so it is the motion recovered from the cut surface.
+def _recover(m, prof, phi):
+    n = len(prof)
+    sg = -1.0 if m.get("dir", CAM.DIR_CCW) == CAM.DIR_CW else 1.0
+    a = sg * math.radians(phi)
+    ca, sa = math.cos(a), math.sin(a)
+    rr = float(m["rr"])
+
+    def gap(s):
+        C = CAM.centre(m, s)[0]
+        # the roller centre written in the cam's own frame
+        q = (ca * C[0] + sa * C[1], -sa * C[0] + ca * C[1])
+        d = min(_seg_dist(q, prof[j], prof[(j + 1) % n]) for j in range(n))
+        return d - rr
+
+    lo, hi = -5.0, 60.0
+    if gap(lo) > 0 or gap(hi) < 0:
+        return None
+    for _ in range(45):
+        mid = 0.5 * (lo + hi)
+        if gap(mid) < 0.0:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+_m2 = dict(CAM.defaults())
+_m2.update({"r0": 45.0, "rr": 11.0, "e": 7.0, "segs": _segs,
+            "npts_model": 1440})
+_r2, _ = CAM.check(_m2)
+_prof2 = _r2["profile_pts"][1]
+_wl = 0.0
+_got = 0
+for _i in range(0, 1440, 60):
+    # half a step off every model point, so the recovery has to interpolate
+    # between vertices instead of landing on one
+    _phi = 360.0 * (_i + 0.5) / 1440.0
+    _s = _recover(_m2, _prof2, _phi)
+    if _s is None:
+        continue
+    _want = CAM.lift(_segs, _phi)[0]
+    _wl = max(_wl, abs(_s - _want))
+    _got += 1
+_camck("the cut profile gives back the motion", _got >= 20 and _wl < 5e-3,
+   (_got, _wl))
+print("  stronger: rolling the %d mm roller along the delivered polyline "
+      "and solving for where the follower sits recovers the commanded "
+      "lift at %d cam positions, each half a step off any vertex, to "
+      "%.1e mm. That reads only the final "
+      "surface, so it is the motion got back out of the cam."
+      % (11, _got, _wl))
+
+# the radial offset, which is the easy mistake, does not pass that test
+_rad = []
+for _i, _p in enumerate(_path):
+    _L = math.hypot(_p[0], _p[1]) or 1.0
+    _rad.append((_p[0] * (1.0 - 11.0 / _L), _p[1] * (1.0 - 11.0 / _L)))
+_bad = 0.0
+for _i in range(0, _n, 7):
+    _p = _path[_i]
+    _d = min(_seg_dist(_p, _rad[_j], _rad[(_j + 1) % _n]) for _j in range(_n))
+    _bad = max(_bad, abs(_d - 11.0))
+_camck("radial offset is wrong", _bad > 0.2, _bad)
+_rad2 = []
+for _p in _r2["path_pts"]:
+    _L = math.hypot(_p[0], _p[1]) or 1.0
+    _rad2.append((_p[0] * (1.0 - 11.0 / _L), _p[1] * (1.0 - 11.0 / _L)))
+_wl2 = 0.0
+for _i in range(0, 1440, 60):
+    _phi = 360.0 * (_i + 0.5) / 1440.0
+    _s = _recover(_m2, _rad2, _phi)
+    if _s is None:
+        continue
+    _wl2 = max(_wl2, abs(_s - CAM.lift(_segs, _phi)[0]))
+_camck("radial offset gives the wrong motion", _wl2 > 0.2, _wl2)
+print("  pushing the pitch curve in along the RADIUS instead, which is the "
+      "mistake that hides itself because the two agree at every dwell, "
+      "cuts into itself by %.3f mm and hands the follower a lift wrong by "
+      "%.3f mm." % (_bad, _wl2))
+
+print("\n=== Disc cam: undercut is named, not cut ===")
+_m = dict(CAM.defaults())
+_m.update({"r0": 12.0, "rr": 12.0, "npts_model": 1500,
+           "segs": CAM.chain([CAM.new_segment(CAM.LAW_CYCLOIDAL, 45.0, 30.0),
+                              CAM.new_segment(CAM.LAW_LINEAR, 75.0, 30.0),
+                              CAM.new_segment(CAM.LAW_CYCLOIDAL, 120.0, 0.0),
+                              CAM.new_segment(CAM.LAW_LINEAR, 360.0, 0.0)])})
+_r, _msg = CAM.check(_m)
+_camck("undercut named", any("cannot be cut" in x for x in _msg), _msg)
+_prof = _r["profile_pts"][1]
+_path = _r["path_pts"]
+_n = len(_prof)
+_short = 0.0
+for _i in range(0, _n, 3):
+    _p = _path[_i]
+    _d = min(_seg_dist(_p, _prof[_j], _prof[(_j + 1) % _n])
+             for _j in range(_n))
+    _short = max(_short, 12.0 - _d)
+_camck("undercut really breaks the envelope", _short > 0.05, _short)
+print("  a 12 mm roller on a 12 mm base circle lifting 30 mm in 45 degrees "
+      "folds the profile back through itself. The generator names it and "
+      "says where; and the envelope test confirms it independently - the "
+      "delivered profile comes %.3f mm closer to a roller centre than the "
+      "roller's own radius, which is a surface that cannot exist."
+      % _short)
+
+print("\n=== Disc cam: a swinging arm, by a construction that knows nothing "
+      "about arms ===")
+_m = dict(CAM.defaults())
+_m.update({"r0": 45.0, "rr": 11.0, "follower": CAM.FOLLOWER_SWINGING,
+           "y": 95.0, "la": 62.0, "lr": 80.0, "segs": _segs})
+_P = CAM.pivot(_m)
+_camck("pivot found", _P is not None)
+_camck("pivot distance", abs(math.hypot(*_P) - 95.0) < 1e-9, _P)
+_camck("arm length", abs(math.hypot(_P[0], _P[1] - 56.0) - 62.0) < 1e-9, _P)
+_m["_pivot"] = _P
+# second route: build the cam-frame pitch curve numerically, take its
+# normal by central differences, rotate it back, and compare with the
+# follower's velocity direction.
+_w = 0.0
+for _dir in (CAM.DIR_CCW, CAM.DIR_CW):
+    _m["dir"] = _dir
+    _sg = -1.0 if _dir == CAM.DIR_CW else 1.0
+    for _i in range(1, 360):
+        _phi = _i
+        _h = 1e-4
+
+        def _Q(ph):
+            _s = CAM.lift(_segs, ph)[0]
+            _C = CAM.centre(_m, _s)[0]
+            _a = -_sg * math.radians(ph)
+            _ca, _sa = math.cos(_a), math.sin(_a)
+            return (_ca * _C[0] - _sa * _C[1], _sa * _C[0] + _ca * _C[1])
+
+        _qa, _qb = _Q(_phi - _h), _Q(_phi + _h)
+        _tx, _ty = _qb[0] - _qa[0], _qb[1] - _qa[1]
+        _tl = math.hypot(_tx, _ty)
+        if _tl < 1e-12:
+            continue
+        _nx, _ny = -_ty / _tl, _tx / _tl        # normal in the cam frame
+        _a = _sg * math.radians(_phi)           # back to the fixed frame
+        _ca, _sa = math.cos(_a), math.sin(_a)
+        _Nx, _Ny = _ca * _nx - _sa * _ny, _sa * _nx + _ca * _ny
+        _fr = CAM._frame(_m, _segs, _phi)
+        if _Nx * _fr["C"][0] + _Ny * _fr["C"][1] < 0.0:
+            _Nx, _Ny = -_Nx, -_Ny
+        _d = CAM.centre(_m, _fr["s"])[1]
+        _dl = math.hypot(*_d) or 1.0
+        _d = (_d[0] / _dl, _d[1] / _dl)
+        _g = _sg * math.atan2(_d[0] * _Ny - _d[1] * _Nx,
+                              _d[0] * _Nx + _d[1] * _Ny)
+        _w = max(_w, abs(_g - _fr["gamma"]))
+_camck("swinging-arm pressure angle two ways", _w < 1e-6, _w)
+print("  the pivot sits %.4f mm from the cam axis and %.4f mm from the "
+      "roller centre, as asked. The analytic contact normal agrees with "
+      "one taken by central differences off the cam-frame pitch curve to "
+      "%.1e rad over 718 positions and both rotation senses - a second "
+      "route that uses no formula for an arm at all."
+      % (math.hypot(*_P), math.hypot(_P[0], _P[1] - 56.0), _w))
+
+# a swinging arm far away is a translating follower
+_w = 0.0
+for _scale in (2e4, 2e5):
+    _ms = dict(CAM.defaults())
+    _ms.update({"r0": 45.0, "rr": 11.0, "segs": _segs,
+                "follower": CAM.FOLLOWER_SWINGING,
+                "y": _scale, "la": math.sqrt(_scale ** 2 + 56.0 ** 2)})
+    _ms["_pivot"] = CAM.pivot(_ms)
+    _mt = dict(CAM.defaults())
+    _mt.update({"r0": 45.0, "rr": 11.0, "e": 0.0, "segs": _segs})
+    _wk = 0.0
+    for _i in range(0, 360, 3):
+        _a = CAM._frame(_ms, _segs, _i)["gamma"]
+        _b = CAM._frame(_mt, _segs, _i)["gamma"]
+        _wk = max(_wk, abs(_a - _b))
+    _w = _wk
+_camck("far arm is a translating follower", _w < 2e-3, _w)
+print("  pushing the pivot 200 m away turns the arm into a straight line, "
+      "and the pressure angles close on the translating follower's to "
+      "%.1e rad. The two mountings are one construction, so that limit is "
+      "a check and not an arrangement." % _w)
+
+print("\n=== Disc cam: the force chain and the torque ===")
+_m = dict(CAM.defaults())
+_m.update({"r0": 45.0, "rr": 11.0, "e": 0.0, "segs": _segs, "npts_calc": 720,
+           "F": 180.0, "mass": 2.5, "spring": 6.0})
+_r, _msg = CAM.check(_m)
+_wf = _wt = 0.0
+for _x in _r["rows"]:
+    _wf = max(_wf, abs(_x["F"] - (180.0 + 2.5 * _x["a"] + 6.0 * _x["s"])))
+    _wf = max(_wf, abs(_x["Fn"] - _x["F"] / math.cos(_x["gamma"])))
+    # Inventor: T = F r tan(gamma), with r the roller-centre radius
+    _rr = 56.0 + _x["s"]
+    _wt = max(_wt, abs(_x["T"] - _x["F"] * _rr * math.tan(_x["gamma"])))
+_camck("force chain", _wf < 1e-9, _wf)
+_camck("torque equals Inventor's at e = 0", _wt < 1e-9, _wt)
+print("  F = F + m a + c y and Fn = F/cos(gamma) to %.1e N over 720 points. "
+      "The torque is taken from the power balance T = F ds/dphi, which is "
+      "exact: the shaft cannot deliver less work than the follower takes. "
+      "With no eccentricity that is Inventor's T = F r tan(gamma) to "
+      "%.1e Nmm." % (_wf, _wt))
+_m["e"] = 9.0
+_r2, _ = CAM.check(_m)
+_d = []
+for _x in _r2["rows"]:
+    _rr = math.sqrt(56.0 ** 2 - 81.0) + _x["s"]
+    _d.append(_x["T"] - _x["F"] * _rr * math.tan(_x["gamma"]))
+_pred = [_x["F"] * 9.0 for _x in _r2["rows"]]
+_camck("eccentric torque differs by F e",
+   max(abs(a - b) for a, b in zip(_d, _pred)) < 1e-9, None)
+print("  with a 9 mm offset the two part company by exactly F e - up to "
+      "%.1f Nmm here - because ds/dphi = r tan(gamma) + e. DynFrame "
+      "reports the power balance and says so; Inventor's formula is its "
+      "own e = 0 case." % max(_pred))
+
+print("\n=== Disc cam: the specific pressure, both contacts ===")
+_Es = CAM.contact_stiffness(206000.0, 0.30, 206000.0, 0.30)
+_w = 0.0
+for _Fn in (50.0, 400.0, 3000.0):
+    for _b in (8.0, 25.0):
+        for _rk, _rc in ((10.0, 40.0), (6.0, 120.0), (12.0, -80.0)):
+            _got = CAM.hertz_line(_Fn, _b, _rk, _rc, 206000.0, 0.30,
+                                  206000.0, 0.30)
+            _R = 1.0 / (1.0 / _rk + 1.0 / _rc)
+            _want = math.sqrt(_Fn * _Es / (math.pi * _b * _R))
+            _w = max(_w, abs(_got - _want) / _want)
+_camck("line contact", _w < 1e-12, _w)
+print("  the line contact is the textbook p = sqrt(Fn E* / (pi b R)) with "
+      "1/R = 1/r_roller + 1/r_cam, to %.1e relative over 18 cases "
+      "including a concave stretch. That is Inventor's formula with its "
+      "r_ci carrying the opposite sign, which is how the handbook's "
+      "1/rk - 1/rci comes to be an addition here." % _w)
+_camck("a hollow wider than the roller has no line contact",
+   CAM.hertz_line(500.0, 10.0, 12.0, -8.0, 206000.0, .3, 206000.0, .3) is None)
+_camck("and the same for a hollow exactly the roller's size",
+   CAM.hertz_line(500.0, 10.0, 12.0, -12.0, 206000.0, .3, 206000.0, .3)
+   is None)
+print("  a roller sitting in a hollow at least as wide as itself returns "
+      "no pressure at all rather than a number, because there is no "
+      "Hertzian line contact to quote.")
+
+_w = 0.0
+for _R in (4.0, 10.0, 30.0):
+    for _F in (20.0, 200.0, 2000.0):
+        _got = CAM.hertz_point(_F, _R, float("inf"), 206000.0, 0.30,
+                               206000.0, 0.30)
+        _want = (6.0 * _F * _Es * _Es / (math.pi ** 3 * _R * _R)) ** (1 / 3.0)
+        _w = max(_w, abs(_got - _want) / _want)
+_camck("ball on a flat", _w < 1e-12, _w)
+# First principles: under the computed pressure, the two surfaces must
+# close the gap. Pressing p(x,y) = p0 sqrt(1 - x^2/a^2 - y^2/b^2) into an
+# elastic half space lifts its surface by
+#     u(x,y) = 1/(pi E*) * double integral of p / distance,
+# which in polar coordinates about the point loses its singularity. Hertz's
+# condition is that u + A x^2 + B y^2 is the same approach everywhere
+# inside the contact; nothing in the solver was told that.
+def _approach(a, b, p0, Es, x, y, nth=360, nr=300):
+    tot = 0.0
+    for _i in range(nth):
+        _th = 2 * math.pi * (_i + 0.5) / nth
+        _ct, _st = math.cos(_th), math.sin(_th)
+        _A = _ct * _ct / (a * a) + _st * _st / (b * b)
+        _B = 2 * (x * _ct / (a * a) + y * _st / (b * b))
+        _C = x * x / (a * a) + y * y / (b * b) - 1.0
+        _R = (-_B + math.sqrt(_B * _B - 4 * _A * _C)) / (2 * _A)
+        _s = 0.0
+        for _j in range(nr):
+            _r = _R * (_j + 0.5) / nr
+            _q = 1.0 - (x + _r * _ct) ** 2 / (a * a) \
+                - (y + _r * _st) ** 2 / (b * b)
+            if _q > 0.0:
+                _s += math.sqrt(_q)
+        tot += _s * _R / nr
+    return tot * (2 * math.pi / nth) * p0 / (math.pi * Es)
+
+_Es2 = CAM.contact_stiffness(206000.0, 0.30, 120000.0, 0.25)
+_spread = 0.0
+for _A, _B in ((1 / 60.0, 1 / 20.0), (1 / 40.0, 1 / 40.0),
+               (1 / 200.0, 1 / 15.0)):
+    _a, _b, _p0 = CAM.hertz_ellipse(900.0, _A, _B, _Es2)
+    _ds = [_approach(_a, _b, _p0, _Es2, _x, _y) + _A * _x * _x + _B * _y * _y
+           for _x, _y in ((0.0, 0.0), (0.4 * _a, 0.0), (0.3 * _a, 0.4 * _b))]
+    _spread = max(_spread, (max(_ds) - min(_ds)) / max(_ds))
+_camck("Hertz ellipse closes the gap", _spread < 1e-4, _spread)
+_tab = {90: (1.000, 1.000), 80: (1.128, 0.893), 70: (1.284, 0.802),
+        60: (1.486, 0.717), 50: (1.754, 0.641), 40: (2.136, 0.567),
+        30: (2.731, 0.493)}
+_wm = _wn = 0.0
+for _th, (_mref, _nref) in _tab.items():
+    _c = math.cos(math.radians(_th))
+    _AB = 1.0 / 30.0
+    _A, _B = 0.5 * _AB * (1.0 - _c), 0.5 * _AB * (1.0 + _c)
+    _a, _b, _p = CAM.hertz_ellipse(1000.0, _A, _B, _Es)
+    _ref = (3.0 * 1000.0 / (4.0 * _AB * _Es)) ** (1 / 3.0)
+    _wm = max(_wm, abs(_a / _ref - _mref))
+    _wn = max(_wn, abs(_b / _ref - _nref))
+_camck("Hertz coefficients", _wm < 3e-3 and _wn < 3e-3, (_wm, _wn))
+print("  the ball follower gets Hertz's elliptical point contact, solved "
+      "from the complete elliptic integrals by the arithmetic-geometric "
+      "mean rather than off a table. It reproduces the ball-on-flat "
+      "closed form (6 Fn E*^2 / (pi^3 R^2))^(1/3) to %.1e relative. The "
+      "whole elliptical solution is then checked from first principles: "
+      "integrating its own pressure over the contact gives a surface "
+      "that closes the gap to the same approach everywhere inside it, to "
+      "%.1e relative over three very different ellipses - and nothing in "
+      "the solver was told that. It also matches the published Hertz "
+      "coefficients m and n from 90 down to 30 degrees to %.4f and %.4f, "
+      "about a quarter of a percent, which is what three-figure tables "
+      "support." % (_w, _spread, _wm, _wn))
+_m = dict(CAM.defaults())
+_m.update({"shape": CAM.SHAPE_SPHERE, "npts_calc": 180})
+_rs, _gs = CAM.check(_m)
+_m2 = dict(CAM.defaults()); _m2["npts_calc"] = 180
+_rc2, _ = CAM.check(_m2)
+_camck("ball reads higher than roller", _rs["p_max"] > 2.0 * _rc2["p_max"],
+   (_rs["p_max"], _rc2["p_max"]))
+_camck("and says which formula it used",
+   any("ball" in x for x in _gs), _gs)
+print("  on the same cam a ball reads %.0f MPa against the %.0f MPa of a "
+      "cylindrical roller, and the generator says which formula it used: "
+      "the handbook prints only the line one, and using it for a ball "
+      "would spread the load over a width the ball has not got."
+      % (_rs["p_max"], _rc2["p_max"]))
+
+print("\n=== Disc cam: the cycle, the results and what is refused ===")
+_m = dict(CAM.defaults())
+_m.update({"cycle": CAM.CYCLE_SPEED, "n": 240.0})
+_rev, _t, _n, _note = CAM.resolve_cycle(_m)
+_camck("speed to time", abs(_rev - 4.0) < 1e-12 and abs(_t - 0.25) < 1e-12)
+_m.update({"cycle": CAM.CYCLE_TIME, "t": 0.25})
+_rev2, _t2, _n2, _ = CAM.resolve_cycle(_m)
+_camck("time to speed", abs(_n2 - 240.0) < 1e-9 and abs(_rev2 - _rev) < 1e-12)
+_m.update({"cycle": CAM.CYCLE_VELOCITY})
+_rev3, _, _, _note3 = CAM.resolve_cycle(_m)
+_camck("velocity refused for a disc cam", _rev3 is None and _note3)
+print("  Cycle Time and Speed are each other's reciprocal (%.4g rpm is "
+      "%.4g s a turn, both ways), and Velocity - which is a linear cam's "
+      "datum - is refused in words rather than taken as zero." % (_n2, _t2))
+
+# the SI chain, against the lift differentiated in time
+_m = dict(CAM.defaults())
+_m.update({"segs": _segs, "cycle": CAM.CYCLE_SPEED, "n": 300.0})
+_rev = 5.0
+_w = [0.0, 0.0, 0.0]
+for _phi in (12.0, 33.0, 57.0, 101.0, 178.0, 212.0, 266.0, 301.0, 340.0):
+    _h = 1e-4                                   # degrees
+    _dt = _h / (360.0 * _rev)                   # seconds
+
+    def _y(ph):
+        return CAM.lift(_segs, ph)[0] / 1000.0
+
+    _v = (_y(_phi + _h) - _y(_phi - _h)) / (2 * _dt)
+    _a = (_y(_phi + _h) - 2 * _y(_phi) + _y(_phi - _h)) / (_dt * _dt)
+    _gv, _ga, _gj = CAM.derivatives(_segs, _phi, _rev)
+    _sc = max(1.0, abs(_gv))
+    _w[0] = max(_w[0], abs(_v - _gv) / _sc)
+    _w[1] = max(_w[1], abs(_a - _ga) / max(1.0, abs(_ga)))
+_camck("speed in m/s", _w[0] < 1e-6, _w)
+_camck("acceleration in m/s^2", _w[1] < 1e-3, _w)
+print("  at 300 rpm the speed and acceleration match the lift "
+      "differentiated in real time to %.1e and %.1e relative, over nine "
+      "positions in five different motions. The 360 w / dl factor and the "
+      "millimetre-to-metre divide are therefore right way up."
+      % (_w[0], _w[1]))
+
+# a cam whose segments do not close is refused, not drawn
+_bad = CAM.chain([CAM.new_segment(CAM.LAW_CYCLOIDAL, 90.0, 10.0),
+                  CAM.new_segment(CAM.LAW_LINEAR, 200.0, 10.0)])
+_m = dict(CAM.defaults()); _m["segs"] = _bad
+_r, _g = CAM.check(_m)
+_camck("short cycle refused", not _r and any("360" in x for x in _g), _g)
+_m = dict(CAM.defaults()); _m["e"] = 70.0
+_r, _g = CAM.check(_m)
+_camck("impossible eccentricity refused",
+   not _r and any("never touches" in x for x in _g), _g)
+_m = dict(CAM.defaults())
+_m.update({"follower": CAM.FOLLOWER_SWINGING, "y": 300.0, "la": 20.0})
+_r, _g = CAM.check(_m)
+_camck("unreachable arm refused", not _r and any("reaches" in x for x in _g), _g)
+print("  a cycle that covers %g degrees instead of 360, an eccentricity "
+      "wider than the roller circle, and an arm that cannot reach the cam "
+      "are each named in a sentence and nothing is drawn." % CAM.span(_bad))
+
+# follower lift-off
+_m = dict(CAM.defaults())
+_m.update({"segs": _segs, "n": 900.0, "F": 20.0, "spring": 0.5,
+           "mass": 3.0, "npts_calc": 360})
+_r, _g = CAM.check(_m)
+_camck("lift-off named", _r.get("F_min", 0) < 0
+   and any("leaves the surface" in x for x in _g), _g)
+print("  at 900 rpm with a 0.5 N/mm spring the follower force goes to "
+      "%.0f N, which is below zero: the generator says the follower "
+      "leaves the cam rather than reporting a negative contact force as "
+      "if it meant something." % _r["F_min"])
+
+# Results rows and the export table
+_m = dict(CAM.defaults()); _m["segs"] = _segs
+_r, _g = CAM.check(_m)
+_vals = CAM.result_values(_r)
+_keys = [k for (k, _l, _u, _d) in CAM.RESULT_ROWS]
+_camck("result keys unique", len(set(_keys)) == len(_keys))
+for _k in CAM.CALC_ROWS + CAM.DESIGN_ROWS:
+    _camck("row %s is a RESULT_ROWS key" % _k, _k in _keys)
+for _k, _l, _u, _d in CAM.SEGMENT_ROWS:
+    _camck("segment row %s has a value" % _k, _k in _r["segments"][0])
+_camck("every value shown is the check's own",
+   all(len(x) == 3 for x in _vals) and len(_vals) >= 16, len(_vals))
+_rows = CAM.export_rows(_m, _r)
+_camck("export has one row per calculated point", len(_rows) == 360, len(_rows))
+_camck("export has all 19 columns",
+   all(set(k for k, _l, _u in CAM.EXPORT_COLUMNS) <= set(x) for x in _rows))
+_txt = CAM.export_text(_m, _r)
+_camck("export text is tab delimited",
+   _txt.splitlines()[0].count("\t") == 18, _txt.splitlines()[0])
+_camck("export says Cam position first",
+   _txt.startswith("Cam position [deg]\t"), _txt[:40])
+print("  the Results pane is RESULT_ROWS applied to the check's own dict "
+      "(%d of %d rows filled on this cam, %d per-segment rows for each of "
+      "%d segments), and Save graph data to file writes Inventor's "
+      "nineteen columns, %d rows of them, tab delimited."
+      % (len(_vals), len(_keys), len(CAM.SEGMENT_ROWS), len(_r["segments"]),
+         len(_rows)))
+
+# user motions
+_rows, _notes = CAM.parse_motion_file(
+    "0\t0\n0.25\t0.1\n0.5\t0.5\n0.75\t0.9\n1\t1\n")
+_camck("a good motion file parses", _rows and len(_rows) == 5, _notes)
+_r2, _n2 = CAM.parse_motion_file("0;0\n0.5;0.4\n2;1\n")
+_camck("a last position of 2 is scaled", _r2 and abs(_r2[-1][0] - 1.0) < 1e-12
+   and any("scaled" in x for x in _n2), _n2)
+_r3, _n3 = CAM.parse_motion_file("0|0\n0.6|0.5\n0.3|1\n")
+_camck("a descending file is refused", _r3 is None and any("ascend" in x
+                                                      for x in _n3), _n3)
+_r4, _n4 = CAM.parse_motion_file("0.2\t0\n1\t1\n")
+_camck("a file that does not start at 0 is refused", _r4 is None, _n4)
+_y, _v, _a, _j = CAM.table_motion(_rows, 0.5)
+_camck("a user motion is read at its own points", abs(_y - 0.5) < 1e-12, _y)
+print("  Add Motion takes Inventor's two-column file on a tab, a "
+      "semicolon or a bar; a last position that is not 1 is scaled by "
+      "1/last and said so, and a file that does not ascend or does not "
+      "start at 0 is refused with the row that broke it.")
+
+print("disc cam engine OK")
+
 print("\nALL RUNTIME CHECKS PASSED")

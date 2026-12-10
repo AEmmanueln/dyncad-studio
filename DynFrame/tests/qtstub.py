@@ -58,6 +58,12 @@ class W(object):
         # asserting a field IS read-only passed whatever the panel did -
         # and one asserting a field is NOT read-only could never pass.
         s._ro = False
+        # setWindowTitle/windowTitle are on every real QWidget, and a
+        # floating generator dialog sets one: it is the name the person
+        # reads on the window. Left to __getattr__, windowTitle() came
+        # back as an invented widget, so a test asking "is this dialog
+        # named what Inventor names it" could not be written at all.
+        s._wtitle = ""
         # Real geometry, because a paintEvent asks for it: left to
         # __getattr__, width() comes back as an invented widget and the
         # first max(60, self.width()) raises a TypeError the preview
@@ -75,6 +81,12 @@ class W(object):
         if k.startswith("__"):
             raise AttributeError(k)
         return W()
+
+    def setWindowTitle(s, t):
+        s._wtitle = str(t)
+
+    def windowTitle(s):
+        return s._wtitle
 
     def setReadOnly(s, b): s._ro = bool(b)
     def isReadOnly(s): return s._ro

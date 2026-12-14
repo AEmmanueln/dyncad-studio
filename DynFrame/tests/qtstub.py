@@ -396,7 +396,7 @@ class Shape(W):
         k = s.kind
         if k == "PipeShell":
             return "Solid" if (s.cargs and s.cargs[0]) else "Shell"
-        if k in ("makeLine", "Arc", "makeCircle"):
+        if k in ("makeLine", "Arc", "makeCircle", "BSplineCurve"):
             return "Edge"
         if k == "Wire":
             return "Wire"
@@ -411,6 +411,14 @@ class Shape(W):
         if k in s._SOLIDS:
             return "Solid"
         return "Shape"
+
+    # Solids is a real property too: a boolean comes back from OCC as a
+    # compound, and a builder that wants the one solid in it reads
+    # Solids. Invented as a widget it had no length, so the builder's
+    # "nothing left after the cut" branch could not be told from success.
+    @property
+    def Solids(s):
+        return [s] if s.ShapeType == "Solid" else []
 
     # makePipeShell is how a closed planar spine is swept, and it is a
     # method on the spine wire, not a module function.
@@ -516,6 +524,30 @@ def _part_class(name):
 for _n in ("Wire", "Arc", "Face", "Circle", "ArcOfCircle", "LineSegment",
            "Compound", "Solid", "Shell"):
     setattr(Part, _n, _part_class(_n))
+
+
+class BSplineCurve(object):
+    """Part.BSplineCurve: made empty, then interpolate(points) - the
+    points are kept, so a test can check the curve goes through the
+    points the builder computed - and toShape() makes the edge a wire is
+    built from. Left to Part's __getattr__ it was a widget, and a coil
+    swept along it could not be told from a coil swept along nothing."""
+
+    def __init__(s, *a, **k):
+        s.points = []
+
+    def interpolate(s, *a, **k):
+        pts = k.get("Points", a[0] if a else [])
+        s.points = list(pts)
+
+    def toShape(s, *a):
+        sh = Shape("BSplineCurve", (len(s.points),))
+        sh.points = list(s.points)
+        PART_LOG.append(sh)
+        return sh
+
+
+Part.BSplineCurve = BSplineCurve
 Part.Shape = Shape
 Part.PART_LOG = PART_LOG
 Part.__getattr__ = lambda k: W

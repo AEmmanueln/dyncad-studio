@@ -26,13 +26,57 @@ Beginnings of the mechanical-design side, to sit beside the structural work.
 Everything here is **derived rather than recalled**, because the constants
 that float around for springs are a minefield of unit conventions.
 
-- **Compression Spring (EN 13906-1)** — rate G d⁴/(8D³n), wire stress with
-  both the Wahl and Bergsträsser curvature corrections, solid length, stress
-  at solid, buckling (slenderness and the critical deflection ratio) and the
-  **surge frequency**. That last one is the cautionary tale: the figure
-  usually quoted for steel gives 1.8 Hz for a 2 mm wire on a 20 mm coil,
-  which is a hundredfold out. Deriving it from the rate and the mass of the
-  active wire gives 181 Hz.
+- **Compression Spring** — the Compression Spring Component Generator, as
+  Inventor builds it: a **Design** tab and a **Calculation** tab, the
+  **Calculation** switch that turns the calculation off (Inventor's
+  "Enables/disables calculation"), a Results pane on the chevron, a
+  Summary of Messages, **OK** and **Cancel**.
+  - **Placed on an axis and a start plane.** The axis is a cylindrical
+    face, a circular or straight edge or a work axis; the start plane a
+    planar face or a work plane. The spring stands where the axis pierces
+    the plane and **Flip** turns it to the other side. An axis more than
+    half a degree off square to the plane is refused in a sentence; with
+    nothing picked the spring stands on the origin along +Z.
+  - **Built at its installed length** — Min. Load (L1), Work Load (L8),
+    Max. Load (L9, the coils touching) or a Custom length — right- or
+    left-hand, with closed, transition and ground coils at each end. The
+    wire's circle is swept along the coil's centreline and the ground
+    coils are cut flat at the seats. A preview draws the coil at the length
+    it will be built at, with the free length dotted behind it.
+  - **The Design tab:** the wire diameter; the closed end, transition and
+    ground coils at the start and at the end; the length inputs
+    (L0, t → n; L0, n → t; t, n → L0); and the spring diameter given as
+    outer, mean or inner — switching converts the value, so the spring
+    stays the same.
+  - **Three strength calculations.** **Compression Spring Design**, with
+    its three design types (F, Assembly Dimensions → d, L0, n, D;
+    F, D → d, L0, n, Assembly Dimensions; F8, D, Assembly Dim. → d, L0, n,
+    F1), walks the wire series from the smallest wire up and takes its
+    design back into the fields. **Spring Check Calculation** gives the
+    assembly lengths from the loads, and **Work Forces Calculation** the
+    loads from the lengths. A field the calculation fills is grey and
+    locked; an input that fails is red.
+  - **The calculation options:** the method of stress curvature
+    correction (None, Wahl, Bergsträsser, Göhner), the design of the
+    assembly dimensions, the rounding of the coil number (0.1, 0.25, 0.5,
+    1), and under **More** the design of the working deflection (minimum,
+    maximum, a range) and of the spring diameter (minimum inside, maximum
+    outside, a range).
+  - **Material** from the six wires of Inventor's table, locked to the
+    database or typed; the **utilization factor** and the **fatigue safety
+    factor** are picked in dialogs that show the recommended range.
+    **Check of Buckling** reads the page's two buckling curves and
+    **Fatigue Loading** its three endurance curves at the life you give.
+  - **Results:** the page's list — a, t, the correction factor, k, s1, s8,
+    s9, the working and the maximum deflection, L_minF, L9, F9, τ1, τ8, τ9,
+    the critical speed, the surge frequency, W8, the wire length and the
+    mass — and on the Design tab c, D, D1 and D2. OK writes them to a
+    spreadsheet whose title carries the verdict.
+  - **One published formula is corrected.** The page's critical speed
+    keeps the curvature-corrected stresses in a wave relation that holds
+    for the nominal stress, which overstates the safe impact speed by the
+    correction factor itself (14 % at c = 10). The engine divides it out;
+    VALIDATION.md shows why.
 - **Extension Spring (EN 13906-2)** — rate, initial tension, body stress.
   Hook stresses are *not* checked and are usually what breaks first; the
   command says so.

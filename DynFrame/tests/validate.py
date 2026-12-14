@@ -11307,4 +11307,376 @@ _bcck("By Hole: the biggest thread whose clearance fits, from ISO 273",
 if _bc_fail:
     raise SystemExit("bolted connection checks failed: %r" % (_bc_fail,))
 
+import dynframe_spring as SP
+import math as _sm
+import numpy as _snp
+print("\n--- SPRINGS ---")
+
+
+# ----------------------------------------------------------------------
+# 1. The stress correction factor against the elasticity solution.
+#    A closed coil of round wire under an axial force is, for a small
+#    helix angle, a ring with a screw dislocation: u_z = c theta about the
+#    spring axis plus a warping u_theta(rho, z). With the stress function
+#    Phi, tau_theta_z = G Phi_rho / rho^2 and tau_theta_rho = -G Phi_z /
+#    rho^2, equilibrium holds identically and compatibility reads
+#        Phi_rr - (3/rho) Phi_rho + Phi_zz = -2c,   Phi = 0 on the wire.
+#    Solved here by a Fourier series round the wire's section and finite
+#    differences across it. The section force is taken from the torque
+#    T = int((rho - R) tau_tz - z tau_tr) dA = F R, which equilibrium of a
+#    half coil fixes and which, unlike the shear resultant, is well
+#    conditioned. K = tau(inner fibre)/(8 F D/(pi d^3)).
+def _k_ring(c, N=60, M=8):
+    a = 0.5
+    R = c * a                     # d = 2a = 1, D = 2R = c d
+    h = a / N
+    r = _snp.arange(N + 1) * h
+    nm = M + 1
+    n = nm * (N + 1)
+    A = _snp.zeros((n, n))
+    b = _snp.zeros(n)
+
+    def ix(m, i):
+        return m * (N + 1) + i
+    for i in range(N + 1):
+        for k in range(nm):
+            row = ix(k, i)
+            if i == N or (i == 0 and k >= 1):
+                A[row, row] = 1.0
+                continue
+            if k == 0:
+                b[row] = -2.0 * R
+            elif k == 1:
+                b[row] = -2.0 * r[i]
+
+            def lap(m):
+                if i == 0:
+                    return {ix(m, 1): 4 / h ** 2, ix(m, 0): -4 / h ** 2} \
+                        if m == 0 else {}
+                return {ix(m, i + 1): 1 / h ** 2 + 1 / (2 * h * r[i]),
+                        ix(m, i - 1): 1 / h ** 2 - 1 / (2 * h * r[i]),
+                        ix(m, i): -2 / h ** 2 - m * m / r[i] ** 2}
+
+            def d1(m):
+                if i == 0:
+                    return {}
+                return {ix(m, i + 1): 1 / (2 * h), ix(m, i - 1): -1 / (2 * h)}
+
+            def add(dct, f):
+                for j, v in dct.items():
+                    A[row, j] += f * v
+            if i == 0 and k == 0:
+                A[row, ix(1, 1)] += -3.0 / h       # -3 a_1'(0)
+            for m in range(nm):
+                if m == k:
+                    add(lap(m), R)
+                if m + 1 == k:
+                    add(lap(m), r[i] / 2)
+                if abs(m - 1) == k:
+                    add(lap(m), r[i] / 2)
+                if m + 1 == k:
+                    add(d1(m), -1.5)
+                    if i > 0 and m:
+                        A[row, ix(m, i)] += 1.5 * m / r[i]
+                if abs(m - 1) == k:
+                    add(d1(m), -1.5)
+                    if i > 0 and m:
+                        A[row, ix(m, i)] -= 1.5 * m / r[i]
+    am = _snp.linalg.solve(A, b).reshape(nm, N + 1)
+    da = _snp.gradient(am, h, axis=1)
+    nph = 128
+    ph = (_snp.arange(nph) + 0.5) * 2 * _sm.pi / nph
+    T = 0.0
+    for i in range(1, N + 1):
+        rr = r[i]
+        w = (0.5 if i == N else 1.0) * rr * h * (2 * _sm.pi / nph)
+        rho = R + rr * _snp.cos(ph)
+        zz = rr * _snp.sin(ph)
+        Pr = sum(da[m, i] * _snp.cos(m * ph) for m in range(nm))
+        Pp = sum(-m * am[m, i] * _snp.sin(m * ph) for m in range(nm))
+        Prho = _snp.cos(ph) * Pr - _snp.sin(ph) / rr * Pp
+        Pz = _snp.sin(ph) * Pr + _snp.cos(ph) / rr * Pp
+        T += _snp.sum(((rho - R) * Prho + zz * Pz) / rho ** 2) * w
+    F = abs(T) / R
+    edge = [(3 * am[m, N] - 4 * am[m, N - 1] + am[m, N - 2]) / (2 * h)
+            for m in range(nm)]
+    tau_in = abs(sum(edge[m] * _sm.cos(m * _sm.pi) for m in range(nm))) \
+        / (R - a) ** 2
+    return tau_in / (8.0 * F * 2.0 * R / _sm.pi)
+
+
+_kr = {}
+for _c in (3.0, 4.0, 6.0, 8.0, 12.0, 16.0):
+    _kr[_c] = _k_ring(_c)
+# the solution converges: doubling the grid and the series moves K by
+# under 1e-4 (O(h^2) finite differences)
+assert abs(_k_ring(6.0, N=120, M=12) - _kr[6.0]) < 1e-4
+_eg = max(abs(SP.correction(SP.CORR_GOEHNER, c) / k - 1)
+          for c, k in _kr.items() if c >= 4)
+_eb = max(abs(SP.correction(SP.CORR_BERG, c) / k - 1) for c, k in _kr.items())
+_ew = [SP.correction(SP.CORR_WAHL, c) / k - 1 for c, k in _kr.items()]
+assert _eg < 5e-4, _eg
+assert _eb < 2e-3, _eb
+assert all(0.005 < x < 0.017 for x in _ew), _ew
+assert abs(SP.correction(SP.CORR_GOEHNER, 3.0) / _kr[3.0] - 1) < 3e-3
+assert SP.correction(SP.CORR_NONE, 5.0) == 1.0
+print("  stress correction against the ring-torsion elasticity solution "
+      "(Fourier x finite differences, converged to 1e-4): Goehner within "
+      "%.3f %% for c = 4 ... 16, Bergstrasser within %.2f %% for c = 3 ... "
+      "16, Wahl conservative by %.1f ... %.1f %%. K(4) = %.4f exact, %.4f "
+      "Goehner, %.4f Bergstrasser, %.4f Wahl"
+      % (100 * _eg, 100 * _eb, 100 * min(_ew), 100 * max(_ew), _kr[4.0],
+         SP.correction(SP.CORR_GOEHNER, 4.0),
+         SP.correction(SP.CORR_BERG, 4.0), SP.correction(SP.CORR_WAHL, 4.0)))
+
+# ----------------------------------------------------------------------
+# 2. The wire series is ISO 3 R40: every member within 1.3 % of 10^(i/40)
+#    (the standard rounds 1.70 and 1.80 furthest, by 1.26 and 1.22 %)
+_ser = SP.wire_series()
+assert _ser == sorted(_ser) and len(set(_ser)) == len(_ser)
+assert len(SP.R40) == 40
+_dev = max(abs(v / 10 ** (i / 40.0) - 1) for i, v in enumerate(SP.R40))
+assert _dev < 0.013, _dev
+assert _ser[0] == 0.1 and _ser[-1] == 16.0
+print("  wire series: %d sizes 0.1 ... 16 mm, the R40 preferred numbers, "
+      "each within %.2f %% of 10^(i/40)" % (len(_ser), 100 * _dev))
+
+# ----------------------------------------------------------------------
+# 3. The axial rate against Castigliano on the torsion energy of the wire
+#    (T = F D/2 over a length pi D n), and the deflection energy W8.
+for (_d, _D, _n) in ((2.0, 20.0, 8.0), (5.0, 40.0, 6.5), (1.2, 9.0, 18.0)):
+    _J = _sm.pi * _d ** 4 / 32.0
+    _U = (1000.0 * _D / 2) ** 2 * _sm.pi * _D * _n / (2.0 * 80500.0 * _J)
+    _k_en = 1000.0 ** 2 / (2.0 * _U)
+    assert abs(SP.axial_rate(80500.0, _d, _D, _n) / _k_en - 1) < 1e-12
+_m = SP.comp_defaults()
+_r = SP.comp_calculate(_m)
+assert _r["ok"] and not _r["fatal"], _r["msgs"]
+_R = _r["rows"]
+_ks = _R["k"]
+_W = sum(_ks * ((i + 0.5) * _R["s8"] / 4000) * _R["s8"] / 4000
+         for i in range(4000)) / 1000.0
+assert abs(_W / _R["W8"] - 1) < 1e-9
+print("  rate G d^4/(8 D^3 n) is Castigliano's on the wire's torsion energy "
+      "to 1e-12; W8 = F8 s8/2000 is the integral of F ds (%.4f J)" % _W)
+
+# ----------------------------------------------------------------------
+# 4. The surge frequency the page prints, d/(2 pi n D^2) sqrt(G/(2 rho))
+#    1e6, against the lowest mode of a chain of masses and springs - the
+#    active coils cut into N pieces, fixed at both ends - found as an
+#    eigenvalue. The chain tends to (1/2) sqrt(k/m) from below as
+#    sin(pi/(2(N+1))) does.
+def _chain_f(k, mass, N):
+    ks = k * (N + 1) * 1000.0          # N/m per piece, N + 1 pieces
+    mm = mass / (N + 1)                # each node carries one piece's mass;
+                                       # the two end halves sit on the walls
+    Kc = _snp.zeros((N, N))
+    for i in range(N):
+        Kc[i, i] = 2 * ks
+        if i:
+            Kc[i, i - 1] = Kc[i - 1, i] = -ks
+    w2 = min(_snp.linalg.eigvalsh(Kc / mm))
+    return _sm.sqrt(w2) / (2 * _sm.pi)
+
+
+_ma = SP.wire_mass(_sm.pi * _R["D"] * _R["n"], _R["d"], _m["rho"])
+_f300 = _chain_f(_R["k"], _ma, 300)
+assert abs(_f300 / _R["f"] - 1) < 2e-5, (_f300, _R["f"])
+assert _chain_f(_R["k"], _ma, 30) < _f300 < _R["f"]
+print("  surge: a chain of 300 masses and springs (the active coils cut up) "
+      "has its lowest mode at %.3f Hz against the page's %.3f Hz (%.1e); "
+      "the chain approaches it from below as it is refined"
+      % (_f300, _R["f"], abs(_f300 / _R["f"] - 1)))
+
+# ----------------------------------------------------------------------
+# 5. The critical speed against the wave impedance of the spring as a
+#    rod: Z = sqrt(k_total m_active) turns an impact speed v into a force
+#    wave dF = Z v and so a nominal wire stress 8 dF D/(pi d^3). Solved
+#    for v with the margin tau9 - tau8 taken nominal, it must be what the
+#    engine gives. The page's printed form keeps the corrected stresses
+#    in the margin and so comes out K_w times higher.
+_Z = _sm.sqrt(_R["k"] * 1000.0 * _ma)
+_dtau = _R["tau9"] - _R["tau8"]
+_dF = _dtau * _sm.pi * _R["d"] ** 3 / (8.0 * _R["D"] * _R["K"])
+assert abs((_dF / _Z) / _R["v"] - 1) < 1e-12, (_dF / _Z, _R["v"])
+_vpage = _dtau / _sm.sqrt(2.0 * _m["rho"] * _m["G"]) * 1e3
+assert abs(_vpage / _R["v"] - _R["K"]) < 1e-12
+print("  critical speed: the coil's wave impedance sqrt(k m) gives v = %.4f "
+      "m/s, the engine's to 1e-12; the page's printed form, with the "
+      "corrected stresses left in the margin, says %.4f - K_w = %.4f times "
+      "too fast" % (_dF / _Z, _vpage, _R["K"]))
+
+# ----------------------------------------------------------------------
+# 6. Free length and ends: build the wire centreline and measure it.
+#    Its lowest and highest points, the wire's radius and the ground
+#    amounts must give L0 = t n + (nz1 + nz2 + 1 - zo1 - zo2) d - the
+#    formula is the geometry, not a rule of thumb.
+for (_d, _D, _n, _t, _z1, _z2, _g1, _g2) in (
+        (2.0, 20.0, 8.0, 7.125, 1.0, 1.0, 0.75, 0.75),
+        (3.0, 25.0, 6.5, 9.0, 1.5, 0.5, 1.0, 0.0),
+        (1.0, 9.0, 12.0, 3.0, 0.0, 0.0, 0.0, 0.0)):
+    _L0f = _t * _n + (_z1 + _z2 + 1.0 - _g1 - _g2) * _d
+    _pts, _inf = SP.coil_profile(_d, _D, _n, _z1, _z2, 0.0, 0.0, _g1, _g2,
+                                 _L0f, per_turn=36)
+    _zs = [p[1] for p in _pts]
+    _lo = min(_zs) - _d / 2.0 + _g1 * _d
+    _hi = max(_zs) + _d / 2.0 - _g2 * _d
+    assert abs(_lo) < 1e-12 and abs(_hi - _L0f) < 1e-9, (_lo, _hi, _L0f)
+    assert abs(_inf["t_active"] - _t) < 1e-9
+    # every active turn rises one pitch: sample one turn mid-spring
+    _u = _z1 + _n / 2.0
+    _i0 = int(round(_u * 36))
+    assert abs(_pts[_i0 + 36][1] - _pts[_i0][1] - _t) < 1e-9
+print("  free length: the coil's own centreline, measured, stands at L0 = "
+      "t n + (nz1 + nz2 + 1 - zo1 - zo2) d to 1e-9 on three springs, and "
+      "rises one pitch t per active turn")
+# transition coils keep the length and the count of active coils
+_pts, _inf = SP.coil_profile(2.0, 20.0, 8.0, 1, 1, 0.5, 0.5, 0.75, 0.75, 60.0)
+assert abs(max(p[1] for p in _pts) + 1.0 - 1.5 - 60.0) < 1e-9
+assert abs(_pts[-1][0] / (2 * _sm.pi) - 10.0) < 1e-12
+
+# ----------------------------------------------------------------------
+# 7. The fatigue diagram's endurance limit, by intersecting the two lines
+#    of the page's picture numerically rather than by the closed form.
+for (_te0, _rr, _su) in ((700.0, 0.3, 1800.0), (500.0, 0.0, 1600.0),
+                         (640.0, 0.9, 1800.0)):
+    _top = 0.8 * _su
+    if _rr <= 0:
+        _te_num = _te0                    # the load line is the tau_max axis
+    else:
+        _lo, _hi = 0.0, _top              # bisect on tau_min
+        for _ in range(200):
+            _x = 0.5 * (_lo + _hi)
+            if _x / _rr > _te0 + _x * (_top - _te0) / _top:
+                _hi = _x
+            else:
+                _lo = _x
+        _te_num = _lo / _rr
+    assert abs(SP.endurance_limit(_te0, _rr, _su) / _te_num - 1) < 1e-9
+print("  fatigue: the endurance limit tau_e0/(1 - r(1 - tau_e0/0.8 su)) is "
+      "where the load line meets the limit line, found by bisection, to "
+      "1e-9")
+# the charts as stored: monotone and ending where the picture ends
+for _cur in SP.BUCKLING:
+    _tb = SP.buckling_table(_cur)
+    assert all(b[1] < a[1] for a, b in zip(_tb, _tb[1:]))
+    assert SP.buckling_limit(_cur, _tb[-1][0] + 0.05) is None
+for _cur in SP.FATIGUE:
+    _tb = SP.fatigue_table(_cur)
+    assert all(b[1] <= a[1] for a, b in zip(_tb, _tb[1:]))
+assert SP.endurance_pct(SP.FAT_PEENED, 5e3) is None
+assert abs(SP.endurance_pct(SP.FAT_PLAIN, 1e5) - 36.3) < 1e-9
+assert SP.endurance_pct(SP.FAT_PEENED, 1e7) > SP.endurance_pct(
+    SP.FAT_PLAIN, 1e7)
+print("  charts: buckling curves fall monotonically and end where the "
+      "picture's do (7.87 and 7.17 L0/D); endurance curves fall with life, "
+      "peened above plain")
+
+# ----------------------------------------------------------------------
+# 8. The design procedures. The page's rule is the least wire and, on
+#    it, the least coils. Checked by brute force with the conditions
+#    written out again here - strength, limit test length, the index,
+#    the length and pitch ranges - on every smaller wire and every
+#    coil count below the one found: none may pass.
+def _passes(m, d, D, n, L0, F1, F8):
+    G, tA, us = m["G"], m["tauA"], m["us"]
+    c = D / d
+    if not (4 - 1e-9 <= c <= 16 + 1e-9) or n < 2:
+        return False
+    if not (D - 1e-9 <= L0 <= 10 * D + 1e-9) or L0 > 800.1:
+        return False
+    nz = m["nz1"] + m["nz2"]
+    zo = m["zo1"] + m["zo2"]
+    t = (L0 - (nz + 1 - zo) * d) / n
+    if not (1.2 * d - 1e-9 <= t < D):
+        return False
+    Kw = (4 * c - 1) / (4 * c - 4) + 0.615 / c
+    if 8 * F8 * D * Kw / (_sm.pi * d ** 3) > us * tA * (1 + 1e-12):
+        return False
+    k = G * d ** 4 / (8 * D ** 3 * n)
+    L8 = L0 - F8 / k
+    L9 = (n + nz + 1 - zo) * d
+    L9x = 1.03 * L9 if zo == 0 else ((n + nz) * d if n + nz <= 10.5
+                                      else 1.05 * L9)
+    return L8 >= (L9x + d * max(c, 5.0) * n / 50.0) * (1 - 1e-12)
+
+
+_m = SP.sync_material(SP.comp_defaults())
+_m["calc"] = SP.COMP_DESIGN
+_m["design_type"] = SP.DT_C_ASSY
+_r = SP.comp_calculate(_m)
+assert _r["ok"], _r["msgs"]
+_dd, _nd = _r["apply"]["d"], _r["apply"]["n"]
+_k = (_m["F8"] - _m["F1"]) / (_m["L1"] - _m["L8"])
+_L0 = _m["L8"] + _m["F8"] / _k
+_tried = 0
+for _w in SP.wire_series():
+    if _w > _dd + 1e-12:
+        break
+    _n = 2.0
+    while _n < (_nd if _w == _dd else 400.0) - 1e-9:
+        _D = (_m["G"] * _w ** 4 / (8 * _k * _n)) ** (1 / 3.0)
+        assert not _passes(_m, _w, _D, _n, _L0, _m["F1"], _m["F8"]), \
+            (_w, _n)
+        _tried += 1
+        _n += 0.5
+_Dd = (_m["G"] * _dd ** 4 / (8 * _k * _nd)) ** (1 / 3.0)
+assert _passes(_m, _dd, _Dd, _nd, _L0, _m["F1"], _m["F8"])
+# fed back into a check calculation the designed spring passes and
+# reproduces the assembly it was designed for
+_c = dict(_m)
+_c.update(_r["apply"])
+_c["calc"] = SP.CALC_CHECK
+_c["dia_in"] = SP.DIA_MEAN
+_c["Dval"] = _Dd
+_c["len_in"] = SP.LI_L0_N
+_rc = SP.comp_calculate(_c)
+assert _rc["ok"], _rc["msgs"]
+assert abs(_rc["rows"]["L1"] - _m["L1"]) < 1e-9 and \
+    abs(_rc["rows"]["L8"] - _m["L8"]) < 1e-9
+print("  design F, Assembly Dimensions -> d, L0, n, D: d = %.4g mm, n = %.4g, "
+      "D = %.4g mm; %d smaller (wire, coils) pairs tried by brute force with "
+      "the conditions written out again, none passes; checked back it "
+      "lands on L1 = %.4g and L8 = %.4g mm"
+      % (_dd, _nd, _Dd, _tried, _m["L1"], _m["L8"]))
+# the other two design types: every design passes its own check
+for _dt in (SP.DT_C_D, SP.DT_C_F8):
+    _m["design_type"] = _dt
+    _r = SP.comp_calculate(_m)
+    assert _r["ok"], (_dt, _r["msgs"])
+    _a = _r["apply"]
+    _D = _a["Dval"]
+    assert _passes(_m, _a["d"], _D, _a["n"], _a["L0"], _a["F1"], _m["F8"])
+    if _dt == SP.DT_C_D:
+        # all assembly dimensions designed: the pitch is the least that
+        # keeps L8 at the limit test length, so L8 = L_minF exactly
+        assert abs(_r["rows"]["L8"] - _r["rows"]["LminF"]) < 1e-9 or \
+            abs(_r["rows"]["t"] - 0.3 * _D) < 1e-9
+    else:
+        assert abs(_r["rows"]["H"] - (_m["L1"] - _m["L8"])) < 1e-9
+        assert _a["F1"] >= 0
+# Work Forces Calculation is the check run backwards: from L1 and L8 it
+# must recover the forces a check calculation turned into those lengths
+_m = SP.comp_defaults()
+_rc = SP.comp_calculate(_m)
+_m2 = dict(_m)
+_m2.update({"calc": SP.CALC_FORCES, "assy_in": SP.AI_L1_L8,
+            "L1": _rc["rows"]["L1"], "L8": _rc["rows"]["L8"]})
+_rf = SP.comp_calculate(_m2)
+assert abs(_rf["apply"]["F1"] - _m["F1"]) < 1e-9 and \
+    abs(_rf["apply"]["F8"] - _m["F8"]) < 1e-9
+# a spring pulled instead of pushed is refused, by name
+_m2["L1"] = _m["L0"] + 5
+_rf = SP.comp_calculate(_m2)
+assert _rf["fatal"] and "pulled" in _rf["msgs"][0]
+# the wire length: the page's 3.2 D (n + nz) against the helix itself
+_R = _rc["rows"]
+_lh = (_R["n"] * _sm.hypot(_sm.pi * _R["D"], _R["t"])
+       + (_m["nz1"] + _m["nz2"]) * _sm.hypot(_sm.pi * _R["D"], _R["d"]))
+print("  F, D and F8, D, Assembly designs pass their own checks; Work Forces "
+      "recovers F1, F8 from the check's L1, L8 to 1e-9; the page's wire "
+      "length 3.2 D (n + nz) = %.2f mm is %.1f %% over the helix's own "
+      "%.2f mm (the page's allowance)"
+      % (_R["l"], 100 * (_R["l"] / _lh - 1), _lh))
+
 print("\nALL RUNTIME CHECKS PASSED")

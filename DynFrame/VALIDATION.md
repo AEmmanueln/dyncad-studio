@@ -1035,6 +1035,79 @@ the length and the cost becomes near-linear:
     as Qt and FreeCAD have them: without the first, the check that a failing
     field turns red had been reading back a default the test supplied
     itself, and passed whatever the panel did.
+- **Compression spring generator** — the engine behind the Compression
+  Spring Component Generator (`dynframe_spring.py`). It follows Autodesk's
+  pages for the Calculation and Design tabs and the compression spring
+  formulas; one formula is wrong as printed, and is shown to be before it
+  is replaced.
+  - **The curvature correction is checked against the elasticity
+    solution, not against another formula.** A closed coil of round wire
+    under an axial force is a ring in torsion. Its stress function is
+    solved by a Fourier series round the wire and finite differences across
+    it (converged to 1e-4), and the force is taken from the section torque
+    T = F R, which a half coil's equilibrium fixes. Against it **Göhner is
+    within 0.031 %** for c = 4 to 16, **Bergsträsser within 0.13 %** for
+    c = 3 to 16, and **Wahl is conservative by 0.6 to 1.6 %**; at c = 4
+    the solution gives K = 1.3828. The page names no list of methods; it
+    recommends Göhner for static checks. These four are offered.
+  - **The rate is Castigliano's.** G d⁴/(8 D³ n) is the torsional strain
+    energy of the wire differentiated, to **1e-12**, and W8 = F8 s8/2000 is
+    the integral of F ds (1.2720 J on the default).
+  - **The surge frequency is a chain of masses, solved.** The active coils
+    cut into 300 masses and springs have their lowest mode at **225.240 Hz**
+    against the page's formula's 225.241 Hz (4.5e-6), approached from below
+    as the chain is refined.
+  - **The page's critical speed is wrong as printed, and is corrected.**
+    A speed v sent down the coil as down a rod of impedance √(k m) carries
+    a force √(k m) v and so a *nominal* wire stress v √(2 ρ G). The page's
+    v = (τ9 − τ8)/√(2 ρ G) uses the *corrected* stresses, which leaves the
+    correction factor in: derived from the impedance the default spring's
+    speed is **4.1439 m/s**, the engine's to 1e-12, and the page's printed
+    form says **4.7441**, K_w = 1.1448 times too fast.
+  - **The free length is measured on the coil that is built.** The
+    centreline the solid is swept along, measured, stands at
+    L0 = t n + (nz1 + nz2 + 1 − zo1 − zo2) d to **1e-9** on three springs,
+    and rises one pitch t per active turn.
+  - **The endurance limit is the intersection, found again.**
+    τ_e = τ_e0/(1 − r (1 − τ_e0/0.8 σ_ult)) is where the load line meets the
+    limit line, found by bisection, to **1e-9**. The two buckling curves
+    fall monotonically and end where the page's picture ends them
+    (L0/D = 7.87 and 7.17); the endurance curves fall with life, shot-peened
+    above plain.
+  - **The design is bracketed by brute force.** Design type F, Assembly
+    Dimensions on the default gives d = 1.6 mm, n = 12, D = 13 mm; all
+    **38 228** smaller (wire, coils) pairs, tried with the design conditions
+    written out a second time, fail; checked back, the design lands on
+    L1 = 48 and L8 = 28 mm. The other two design types pass their own
+    checks, and Work Forces Calculation recovers F1 and F8 from the check's
+    L1 and L8 to 1e-9. The design walks the ISO 3 R40 series from 0.1 to
+    16 mm, 89 sizes, each within 1.26 % of 10^(i/40) — the page does not
+    print its list. The page's wire length 3.2 D (n + nz) is 640.00 mm
+    against the helix's own 631.60 mm, 1.3 % over: an allowance, kept.
+  - **The panel is checked separately** (`tests/test_spring_panel.py`, 16
+    sections): the two tabs and the switch that turns the calculation off,
+    every drop-down against the engine's list, which fields are inputs and
+    which the calculation fills under each calculation, design type,
+    length input and assembly input, the diameter conversion, the red
+    fields, the three design types with their options and the coil
+    rounding taken back into the fields as the engine designs them, the
+    four correction methods, the material lock, the two factor dialogs,
+    buckling and fatigue, the placement from faces, edges and work
+    features, and the solid: the centreline is the engine's profile point
+    for point on the mean radius, swept as a solid with the Frenet frame
+    and a d/2 circle, its ends cut by a cylinder of D/2 + d at the
+    installed length, mirrored for a left hand, standing on the picked
+    plane and axis and turned by Flip. Ten deliberate breakages of the
+    panel — a computed field left typed, a left hand not mirrored, Flip
+    ignored, a dialog's OK dropped, the diameter not converted, the red not
+    painted, the grinding cylinder too small, a design not taken back, the
+    material lock ignored, the spring placed off the plane — are each
+    caught. Three defects were caught while it was written: a spring loaded
+    past solid was refused with "no coil", which said nothing — it now
+    names the length it cannot stand at and why; the note "built although
+    it does NOT pass — the reasons are below it" was put after the reasons;
+    and since OK closes the panel, the verdict now also goes in the sheet's
+    title and the Report view.
 - **Key connection generator** — the engine behind the component
   generator. The strength side is transcription from a published page, so
   the question is whether it was transcribed correctly; the geometry side
@@ -1728,6 +1801,45 @@ Said here rather than left to be discovered:
 - **Placement is recorded, not constrained.** The fasteners are placed at
   the references picked; FreeCAD has no assembly constraint for them to
   hold, so moving the plates afterwards does not move the bolts.
+
+
+### What the compression spring generator does *not* do
+
+- **The ultimate tensile stresses are typical values, not the page's.**
+  Inventor's material table gives the allowable stress as a fraction of
+  the ultimate stress and never the ultimate stress itself, because drawn
+  wire gets stronger as it gets thinner. The figures here (1800, 1700,
+  1800, 1600, 800 and 600 MPa) are typical for wire of about 2 mm, put
+  there so the generator opens on a working example; the Database box's
+  tooltip says to take the figure on the wire's certificate instead.
+- **The two charts are read off the page's pictures.** The buckling chart
+  and the basic endurance limit chart are images on the page; they were
+  digitized pixel by pixel (the grid lines located, the curve pixels
+  averaged) and stored as tables, so they are as good as about a pixel —
+  roughly 1 % of each axis — and no better. The endurance curves are the
+  page's, for steel; they are applied to the bronze and brass wires as
+  they stand.
+- **Three readings of the page are this workbench's.** The Installed
+  Length's choices are read as Min. Load = L1, Work Load = L8 and Max. Load
+  = L9, because the page's own text describing them contradicts itself.
+  The design condition printed as "12 d ≤ t < D" is read as 1.2 d. The
+  life N is entered in thousands of deflections, the page's unit for it,
+  though its chart's axis is in cycles.
+- **The transition coils are modelled inside the active coils.** Their
+  pitch ramps from d to t over the coils given, so the count of active
+  coils is the one the calculation used and the free length is the
+  page's formula exactly; the page does not say how they are drawn.
+- **Metric only.** There is no English-unit material table or inch wire
+  series; the 31.5 in limit on L0 is applied in millimetres.
+- **There is no report.** The results go to the Results pane, the Summary
+  of Messages and a spreadsheet; Inventor's HTML report is not produced,
+  as for the other generators.
+- **The solid is checked as what it was asked to be, not by its volume.**
+  The test checks the swept centreline, the section and the grinding
+  cylinder exactly; the volume the modelling kernel reports cannot be
+  checked without FreeCAD.
+- **Placement is recorded, not constrained.** The spring is placed on the
+  axis and plane picked; moving them afterwards does not move it.
 
 On the generated gear and cam solids: the **profiles** are validated above
 without FreeCAD, which is where the geometry actually lives. The few lines

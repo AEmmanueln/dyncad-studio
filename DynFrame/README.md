@@ -39,15 +39,29 @@ that float around for springs are a minefield of unit conventions.
     nothing picked the spring stands on the origin along +Z.
   - **Built at its installed length** — Min. Load (L1), Work Load (L8),
     Max. Load (L9, the coils touching) or a Custom length — right- or
-    left-hand, with closed, transition and ground coils at each end. The
-    wire's circle is swept along the coil's centreline and the ground
-    coils are cut flat at the seats. A preview draws the coil at the length
-    it will be built at, with the free length dotted behind it.
-  - **The Design tab:** the wire diameter; the closed end, transition and
-    ground coils at the start and at the end; the length inputs
-    (L0, t → n; L0, n → t; t, n → L0); and the spring diameter given as
-    outer, mean or inner — switching converts the value, so the spring
-    stays the same.
+    left-hand, with closed, transition and ground coils at each end. A
+    preview draws the coil at the length it will be built at, with the
+    free length dotted behind it.
+  - **The solid is checked against the closed form.** The wire's circle
+    is swept along the coil's centreline cut into one edge a span, so the
+    tube is a true one. The ground coils are cut flat at the seats; but
+    closed coils touch, and a seat plane meets two touching wires exactly
+    where they touch, which FreeCAD cannot cut. So a ground spring's wire
+    is modelled 0.5 % under its diameter (10 µm on a 2 mm wire, inside
+    the wire's own tolerance) and the Summary says so. Every cut is
+    measured against the volume of wire the seats must leave, worked out
+    in closed form; a cut more than 0.5 % off is made again with the
+    edges split differently, and if that fails too the spring is built
+    unground and the Summary says how far its ends run past the seats.
+    Built in FreeCAD, 18 springs — every end type, length, hand and
+    placement tried — came out valid, in one piece, flat on their seats
+    and within 0.07 % of the closed form.
+  - **The Design tab:** the **Spring Reference Image** (the basic
+    dimensions named, the diameter typed dimensioned); the wire diameter;
+    the closed end, transition and ground coils at the start and at the
+    end; the length inputs (L0, t → n; L0, n → t; t, n → L0); and the
+    spring diameter given as outer, mean or inner — switching converts
+    the value, so the spring stays the same.
   - **Three strength calculations.** **Compression Spring Design**, with
     its three design types (F, Assembly Dimensions → d, L0, n, D;
     F, D → d, L0, n, Assembly Dimensions; F8, D, Assembly Dim. → d, L0, n,
@@ -77,9 +91,48 @@ that float around for springs are a minefield of unit conventions.
     for the nominal stress, which overstates the safe impact speed by the
     correction factor itself (14 % at c = 10). The engine divides it out;
     VALIDATION.md shows why.
-- **Extension Spring (EN 13906-2)** — rate, initial tension, body stress.
-  Hook stresses are *not* checked and are usually what breaks first; the
-  command says so.
+- **Extension Spring** — the Extension Spring Component Generator, as
+  Inventor builds it: the same two tabs, **Calculation** switch, Results
+  pane, Summary of Messages, **OK** and **Cancel** as the compression
+  spring.
+  - **Placed and built like the compression spring** — on an axis and a
+    start plane, Flip, right- or left-hand — at Min. Load (L1), Work Load
+    (L8), Max. Load (L9, the theoretic limit length) or a Custom length,
+    measured between the insides of the hooks, where Inventor measures
+    L0, L1 and L8. The wire is swept as one solid along the engine's
+    centreline, coils and hooks together: straight legs as lines, the
+    rest a spline cut into one edge a span. Built in FreeCAD, all 44
+    springs tried — every hook type and five mixed pairs, at three
+    lengths, small and large wires — came out valid, in one piece and
+    within 0.01 % of the wire's area times its length.
+  - **The hooks:** at the start and at the end, each of the eight types
+    Inventor lists — half hook, full loop, full loop on side, full loop
+    inside, raised hook, double twisted full loop, double twisted full
+    loop on side, non-specified — with its height o; two hooks of one
+    type keep one height, as the page says. A hook that would run into
+    the coils at the length asked for is refused in the Summary before
+    OK, with the gap found.
+  - **The Design tab:** the Spring Reference Image, the wire, the hooks
+    with their heights and their total, the length inputs (n, o → L0;
+    L0, o → n; L0, n → o), the coil pitch (open only without
+    pre-stress), and the spring diameter given as outer, mean or inner.
+  - **Three strength calculations.** **Extension Spring Design** with its
+    five design types (F, Assembly Dimensions → d, L0, n, D, Hook;
+    F, Assembly Dimensions, Hook → d, L0, n, D; F, D → d, L0, n, Assembly
+    Dimensions, Hook; F, D, Hook → d, L0, n, Assembly Dimensions; F8, D,
+    Assembly Dimensions, Hook → d, L0, n, F1), **Spring Check
+    Calculation** and **Work Forces Calculation**.
+  - **Spring pre-stress:** without it (the coils open, at a pitch of
+    0.3 … 0.4 D), pre-stressed by the formula τ0 = 300/c + 30 MPa, or a
+    free state stress picked in a dialog showing the page's band
+    300/c … 300/c + 60 MPa. A design no wire passes at the formula's τ0 is
+    made again with τ0 moved within the band, and says so.
+  - **Material, utilization factor, correction and More** as on the
+    compression spring.
+  - **Results:** the page's list — K_w, k, L_z, L9, s1, s8, s9, F0, F9,
+    τ1, τ8, the surge frequency, W8, the wire length and the mass — with
+    the free state stress and the hook height factors; OK writes them to
+    a spreadsheet whose title names the hooks and the verdict.
 - **Torsion Spring (EN 13906-3)** — the wire works in **bending**, not
   torsion, so the rate is E d⁴/(64 D n) per radian; inner-fibre stress with
   the correction, and the wound-up coil diameter for arbor clearance.
@@ -1575,7 +1628,11 @@ numpy). Run it yourself from the repository root:
 ```
 python3 DynFrame/tests/validate.py          # engine vs closed-form benchmarks
 python3 DynFrame/tests/test_registration.py # workbench + all commands register
+freecadcmd DynFrame/tests/freecad_spring_solids.py  # spring solids, in FreeCAD
 ```
+
+The last one is the exception: it needs FreeCAD, because what it checks is
+whether FreeCAD can actually build the spring solids the generators ask for.
 
 `validate.py` prints each check with its expected value and exits non-zero on
 any mismatch — so "it matches theory" is something you can watch happen, the

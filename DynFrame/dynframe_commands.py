@@ -22868,97 +22868,6 @@ def _sheet_out(doc, name, title, heads, rows):
         return None
 
 
-class SpringExtension:
-    def GetResources(self):
-        return {"Pixmap": _icon("springext"),
-                "MenuText": "Extension Spring (EN 13906-2)",
-                "ToolTip": "Rate, initial tension, stress and length of a "
-                           "round-wire helical extension spring.",
-                "Accel": "S, E"}
-
-    def IsActive(self):
-        return True
-
-    def Activated(self):
-        doc = FreeCAD.ActiveDocument
-        vals = form_dialog("Extension Spring (EN 13906-2)", [
-            {"key": "_i", "kind": "info", "default":
-             "An extension spring has the same rate as a compression spring "
-             "of the same wire and coil, G d^4/(8 D^3 n), but is wound closed "
-             "so it carries an INITIAL TENSION F0 that must be exceeded "
-             "before it extends at all.\n\nThe body stress is the same "
-             "formula. The HOOKS are usually what fails: the bend at the "
-             "hook sees both bending and torsion, and the stress there "
-             "depends on the hook's bend radius, which is why a long loop is "
-             "kinder than a tight one. That hook check is not included."},
-            {"key": "mat", "label": "Material", "kind": "combo",
-             "options": list(_SPRING_MAT.keys()),
-             "default": "Patented cold-drawn steel (EN 10270-1)"},
-            {"key": "Rm", "label": "Wire tensile strength Rm (N/mm2)",
-             "kind": "float", "default": 1700.0},
-            {"key": "d", "label": "Wire diameter d (mm)", "kind": "float",
-             "default": 1.6, "decimals": 3},
-            {"key": "D", "label": "Mean coil diameter D (mm)", "kind": "float",
-             "default": 12.0, "decimals": 3},
-            {"key": "n", "label": "Active coils n", "kind": "float",
-             "default": 20.0, "decimals": 2},
-            {"key": "F0", "label": "Initial tension F0 (N)", "kind": "float",
-             "default": 10.0},
-            {"key": "LK", "label": "Body length of the coils LK (mm)",
-             "kind": "float", "default": 36.0},
-            {"key": "s", "label": "Working extension s (mm)", "kind": "float",
-             "default": 20.0},
-        ])
-        if not vals:
-            return
-        E, G = _spring_mat(vals["mat"])
-        d = max(1e-6, vals["d"]); D = max(1e-6, vals["D"])
-        n = max(0.5, vals["n"]); s = max(0.0, vals["s"])
-        F0 = max(0.0, vals["F0"]); Rm = max(1.0, vals["Rm"])
-        w = _spring_index(D, d)
-        R = _spring_rate(G, d, D, n)
-        F = F0 + R * s
-        kB = _bergstrasser(w)
-        tau0 = _spring_tau(F0, D, d, kB)
-        tau = _spring_tau(F, D, d, kB)
-        tau_zul = 0.45 * Rm           # EN 13906-2, static, body
-        msgs = []
-        if w < 4.0 or w > 12.0:
-            msgs.append("Index D/d = %.1f is outside the usual 4 to 12." % w)
-        if tau > tau_zul:
-            msgs.append("Body stress %.0f exceeds the permissible %.0f N/mm2 "
-                        "(0.45 Rm for an extension spring)." % (tau, tau_zul))
-        if tau0 > 0.25 * Rm:
-            msgs.append("The initial tension alone puts %.0f N/mm2 in the "
-                        "wire; a spring wound that tight is hard to make "
-                        "consistently." % tau0)
-        msgs.append("Hook stresses are NOT checked here and are usually what "
-                    "breaks first: specify a generous bend radius.")
-        if doc is not None:
-            _sheet_out(doc, "SpringExtension",
-                       "EXTENSION SPRING (EN 13906-2) - %s, Rm = %.0f N/mm2"
-                       % (vals["mat"], Rm),
-                       ["Quantity", "Value", "Unit"],
-                       [("Spring index D/d", w, "-"),
-                        ("Rate R", R, "N/mm"),
-                        ("Initial tension F0", F0, "N"),
-                        ("Force at s = %.2f mm" % s, F, "N"),
-                        ("Stress at F0", tau0, "N/mm2"),
-                        ("Stress at F", tau, "N/mm2"),
-                        ("Permissible 0.45 Rm", tau_zul, "N/mm2"),
-                        ("Utilisation", tau / tau_zul, "-"),
-                        ("Body length LK", vals["LK"], "mm"),
-                        ("Length at F", vals["LK"] + s, "mm")])
-            doc.recompute()
-        info("Extension spring (EN 13906-2)\n\n"
-             "Index D/d = %.2f, rate R = %.3f N/mm, initial tension "
-             "F0 = %.1f N\n"
-             "At s = %.2f mm: F = %.1f N, tau = %.0f N/mm2\n"
-             "Permissible 0.45 Rm = %.0f N/mm2 -> utilisation %.2f\n\n%s"
-             % (w, R, F0, s, F, tau, tau_zul, tau / tau_zul,
-                "\n".join(msgs)))
-
-
 class SpringTorsion:
     def GetResources(self):
         return {"Pixmap": _icon("springtors"),
@@ -42477,8 +42386,10 @@ class BoltedConnection:
 
 
 # ── spring component generators ─────────────────────────────────────
-_SPR_TITLE = {"compression": "Compression Spring Component Generator"}
-_SPR_LABEL = {"compression": "Compression Spring"}
+_SPR_TITLE = {"compression": "Compression Spring Component Generator",
+              "extension": "Extension Spring Component Generator"}
+_SPR_LABEL = {"compression": "Compression Spring",
+              "extension": "Extension Spring"}
 
 
 def _spr_vec(t):
@@ -42529,13 +42440,13 @@ def _spr_frame(place):
     return (o, (u, v, w)), None
 
 
-def _spr_coil_solid(d, D, prof, frame, left):
-    """Sweep a circle of the wire along the coil centreline.
+_SPR_ORIGIN = ((0.0, 0.0, 0.0), ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+                                 (0.0, 0.0, 1.0)))
 
-    prof is the engine's [(theta, z)]; the centreline goes through those
-    points on the mean radius (mirrored for a left-hand coil), as a
-    B-spline, and the wire's circle is swept along it with the Frenet
-    frame, which is the one that keeps a circle square to a helix."""
+
+def _spr_coil_points(D, prof, frame, left):
+    """The coil centreline's points: coil_profile's (theta, z) on the mean
+    radius (mirrored for a left-hand coil), in the placement frame."""
     import math
     o, (u, v, w) = frame
     R = 0.5 * D
@@ -42546,13 +42457,39 @@ def _spr_coil_solid(d, D, prof, frame, left):
         return FreeCAD.Vector(o[0] + u[0] * x + v[0] * y + w[0] * z,
                               o[1] + u[1] * x + v[1] * y + w[1] * z,
                               o[2] + u[2] * x + v[2] * y + w[2] * z)
-    pts = [P(th, z) for th, z in prof]
-    bs = Part.BSplineCurve()
-    bs.interpolate(pts)
-    spine = Part.Wire([bs.toShape()])
-    t0 = pts[1] - pts[0]
-    circ = Part.Wire([Part.Circle(pts[0], t0, 0.5 * d).toShape()])
-    return spine.makePipeShell([circ], True, True), pts
+    return [P(th, z) for th, z in prof]
+
+
+def _spr_coil_solid(d, D, prof, frame, left, cut="knots"):
+    """Sweep a circle of the wire along the coil centreline (_spr_sweep).
+    Returns (solid, points)."""
+    pts = _spr_coil_points(D, prof, frame, left)
+    return _spr_sweep(pts, d, cut), pts
+
+
+# A ground spring's wire is modelled this much under its diameter. Its
+# closed coils touch, and where the seat plane meets them both wires are
+# tangent to the plane at the very point they touch: the ground flat is
+# pinched to a point there, and FreeCAD's boolean cannot cut a solid that
+# touches itself - it comes back empty, or invalid, or a few per cent off.
+# Half a per cent (10 um on a 2 mm wire, inside EN 10270's own wire
+# tolerance) parts them enough to cut cleanly every time it was tried.
+_SPR_THIN = 0.005
+# the ground solid is checked against the closed form (coil_volume)
+_SPR_VOL_TOL = 0.005
+
+
+def _spr_grind(body, D, d, L, frame):
+    """Cut a coil flat to its seats - the start plane and the plane L up
+    the axis - by keeping what lies inside a cylinder between them.
+    Returns the one solid left, or raises."""
+    o, (u, v, w) = frame
+    keep = Part.makeCylinder(0.5 * D + d, L, _spr_vec(o), _spr_vec(w))
+    ground = body.common(keep)
+    sol = list(getattr(ground, "Solids", []) or [])
+    if len(sol) != 1:
+        raise ValueError("%d solids left" % len(sol))
+    return sol[0]
 
 
 def _spr_build(doc, m, r, place):
@@ -42592,30 +42529,52 @@ def _spr_build(doc, m, r, place):
     if why:
         return [], ["Nothing was built: %s" % why]
     if fr is None:
-        fr = ((0.0, 0.0, 0.0), ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
-                                (0.0, 0.0, 1.0)))
+        fr = _SPR_ORIGIN
         notes.append("No axis and start plane were picked: the spring "
                      "stands on the XY plane at the origin, along +Z.")
-    try:
-        body, pts = _spr_coil_solid(d, D, prof, fr,
-                                    m.get("coil") == S.COIL_LEFT)
-    except Exception as e:
-        return [], ["Nothing was built: the coil sweep failed (%s)." % e]
-    if float(m.get("zo1", 0)) > 0 or float(m.get("zo2", 0)) > 0:
-        o, (u, v, w) = fr
+    left = m.get("coil") == S.COIL_LEFT
+    ground = float(m.get("zo1", 0)) > 0 or float(m.get("zo2", 0)) > 0
+    body = None
+    if ground:
+        # thin by _SPR_THIN, swept with its edges cut between the
+        # profile's points and then at them (a seat that meets a wire
+        # at an edge's end is the other case a boolean fumbles), and
+        # each cut checked against the closed form before it is kept
+        dm = d * (1.0 - _SPR_THIN)
+        want = S.coil_volume(prof, D, dm, 0.0, L)
+        fault = "no cut was tried"
+        for cut in ("mid", "knots"):
+            try:
+                raw, _pts = _spr_coil_solid(dm, D, prof, fr, left, cut)
+                g = _spr_grind(raw, D, d, L, fr)
+                dev = float(g.Volume) / want - 1.0
+                if not g.isValid():
+                    fault = "the cut solid is not valid"
+                elif abs(dev) > _SPR_VOL_TOL:
+                    fault = ("the cut solid's volume is %+.2f %% off the "
+                             "closed form" % (100.0 * dev))
+                else:
+                    body = g
+                    break
+            except Exception as e:
+                fault = str(e)
+        if body is not None:
+            notes.append("The ground ends are cut flat to the seats; the "
+                         "wire is modelled %g %% under its diameter "
+                         "(%.4g mm) so that the closed coils, which touch, "
+                         "lie a hair apart - FreeCAD cannot cut a solid "
+                         "that touches itself." % (100.0 * _SPR_THIN, dm))
+        else:
+            notes.append("The ground ends could not be cut (%s): the coil "
+                         "was built unground, its wire running %.4g mm past "
+                         "the start seat and %.4g mm past the end one."
+                         % (fault, float(m.get("zo1", 0)) * d,
+                            float(m.get("zo2", 0)) * d))
+    if body is None:
         try:
-            keep = Part.makeCylinder(0.5 * D + d, L, _spr_vec(o),
-                                     _spr_vec(w))
-            ground = body.common(keep)
-            sol = list(getattr(ground, "Solids", []) or [])
-            if len(sol) == 1:
-                ground = sol[0]
-            if not sol:
-                raise ValueError("no solid left")
-            body = ground
+            body, _pts = _spr_coil_solid(d, D, prof, fr, left)
         except Exception as e:
-            notes.append("The ground ends could not be cut (%s): the "
-                         "coil was built unground." % e)
+            return [], ["Nothing was built: the coil sweep failed (%s)." % e]
     if doc is None:
         return [body], notes
     lab = "%s d%g x D%g x L0 %.4g" % (_SPR_LABEL["compression"], d, D, L0)
@@ -42633,16 +42592,198 @@ def _spr_build(doc, m, r, place):
     return made, notes
 
 
+def _spre_state(m, r):
+    """The extension spring to model and the length to model it at.
+
+    From the calculation when it ran - the installed length is then L1,
+    L8 or L9 of its results, or the Custom length - else from the Design
+    tab at its free length (or the Custom length). Returns (d, D, n, L0,
+    o1, o2, L, free) - L is None when the state asked for has no length
+    (Max. Load of a spring with no limit length), free says the free
+    length stands in for a loaded one - or the Design tab's message."""
+    S = sprmod
+    if r and not r.get("fatal") and r.get("rows"):
+        rows = r["rows"]
+        return (rows["d"], rows["D"], rows["n"], rows["L0"], rows["o1"],
+                rows["o2"], S.ext_installed_length(m, r), False)
+    dims = S.ext_dims(m)
+    if isinstance(dims, str):
+        return dims
+    d, D, n, L0, o1, o2, _t = dims
+    if m.get("installed") == S.INST_CUSTOM:
+        return d, D, n, L0, o1, o2, float(m.get("Lcustom", L0)), False
+    return d, D, n, L0, o1, o2, L0, True
+
+
+_SPRE_NO_L9 = ("the spring has no limit length L9 to stand at Max. Load: "
+               "its initial tension is not below the spring limit force, "
+               "see the Summary of Messages")
+
+
+def _spr_runs(pts):
+    """The centreline through pts cut into its straight runs and the
+    curved runs between them, as [(straight, i0, i1)] over the point
+    indices: three or more points in a line - to 1e-9 of their chords -
+    are a straight run (a raised hook's leg, a plain end bent up)."""
+    n = len(pts)
+    line = [False] * (n - 1)
+    for i in range(1, n - 1):
+        u = pts[i] - pts[i - 1]
+        w = pts[i + 1] - pts[i]
+        if u.cross(w).Length <= 1e-9 * u.Length * w.Length:
+            line[i - 1] = line[i] = True
+    runs = []
+    i = 0
+    while i < n - 1:
+        j = i
+        while j < n - 1 and line[j] == line[i]:
+            j += 1
+        runs.append((line[i], i, j))
+        i = j
+    return runs
+
+
+def _spr_sweep(pts, d, cut="knots"):
+    """Sweep the wire's circle along the centreline through pts, as one
+    solid.
+
+    Each straight run of the centreline is a line; each curved run a
+    cubic spline through its points that leaves and meets a straight run
+    along it, cut at its knots so every span is an edge of its own (cut
+    "mid": halfway between them, so no edge ends at a point of pts). The
+    circle starts square to the first edge and is carried along with the
+    corrected Frenet frame, which keeps it square to the wire. Swept
+    along one spline of a few hundred spans, OpenCascade's sweep cannot
+    approximate the surface: in the corrected frame it fails outright
+    and in the Frenet frame it comes out up to 1 % off a true tube. And
+    neither frame has a normal to follow along a straight run inside a
+    spline. One edge a span, and lines for the straight runs, gives the
+    true tube: its volume is the circle's area times the centreline's
+    length (Pappus) to 1e-6."""
+    V = FreeCAD.Vector
+    runs = _spr_runs(pts)
+    edges = []
+    for k, (line, i0, i1) in enumerate(runs):
+        if line:
+            edges.append(Part.LineSegment(pts[i0], pts[i1]).toShape())
+            continue
+        seg = pts[i0:i1 + 1]
+        tan = [V(0.0, 0.0, 0.0) for _p in seg]
+        use = [False] * len(seg)
+        for at, nb in ((0, k - 1), (len(seg) - 1, k + 1)):
+            if 0 <= nb < len(runs) and runs[nb][0]:
+                t = pts[runs[nb][2]] - pts[runs[nb][1]]
+                t.normalize()
+                tan[at], use[at] = t, True
+        bs = Part.BSplineCurve()
+        if any(use):
+            # the tangents as given: FreeCAD's default (Scale=True)
+            # stretches them by the run's whole chord, and the spline
+            # overshoots by a tenth of its length
+            bs.interpolate(Points=seg, Tangents=tan, TangentFlags=use,
+                           Scale=False)
+        else:
+            bs.interpolate(seg)
+        edge = bs.toShape()
+        knots = bs.getKnots()
+        if cut == "mid":
+            at = [0.5 * (a + b) for a, b in zip(knots, knots[1:])]
+        else:
+            at = knots[1:-1]
+        if at:
+            edges.extend(edge.split(at).Edges)
+        else:
+            edges.append(edge)
+    spine = Part.Wire(edges)
+    first = edges[0]
+    t0 = first.tangentAt(first.FirstParameter)
+    circ = Part.Wire([Part.Circle(pts[0], t0, 0.5 * d).toShape()])
+    return spine.makePipeShell([circ], True, False)
+
+
+def _spre_build(doc, m, r, place):
+    """Build the extension spring the panel describes: the wire's
+    centreline from the engine's ext_path - coils and hooks - at the
+    installed length, swept as one solid, on its placement (or on the
+    origin along Z when nothing is picked). The start hook's inside lies
+    on the start plane and the end hook's at the installed length along
+    the axis: L0, L1 and L8 are measured between the insides of the
+    hooks. Returns ([objects], [notes])."""
+    S = sprmod
+    notes = []
+    made = []
+    st = _spre_state(m, r)
+    if isinstance(st, str):
+        return [], ["Nothing was built: %s" % st]
+    d, D, n, L0, o1, o2, L, free = st
+    if L is None:
+        return [], ["Nothing was built: %s." % _SPRE_NO_L9]
+    where = "free length" if free else "%s length" % m.get("installed")
+    if free:
+        notes.append("The calculation is switched off, so the loaded "
+                     "lengths are not known: the spring was built at its "
+                     "free length L0 = %.4g mm." % L0)
+    got = S.ext_path(d, D, n, m.get("hook1", S.HK_FULL), o1,
+                     m.get("hook2", S.HK_FULL), o2, L)
+    if isinstance(got, str):
+        return [], ["Nothing was built at the %s: %s." % (where, got)]
+    pts, info = got
+    fr, why = _spr_frame(place)
+    if why:
+        return [], ["Nothing was built: %s" % why]
+    if fr is None:
+        fr = _SPR_ORIGIN
+        notes.append("No axis and start plane were picked: the spring "
+                     "stands on the XY plane at the origin, along +Z.")
+    o, (u, v, w) = fr
+    sgn = -1.0 if m.get("coil") == S.COIL_LEFT else 1.0
+    P = [FreeCAD.Vector(o[0] + u[0] * x + v[0] * y * sgn + w[0] * z,
+                        o[1] + u[1] * x + v[1] * y * sgn + w[1] * z,
+                        o[2] + u[2] * x + v[2] * y * sgn + w[2] * z)
+         for x, y, z in pts]
+    try:
+        body = _spr_sweep(P, d)
+    except Exception as e:
+        return [], ["Nothing was built: the wire sweep failed (%s)." % e]
+    if doc is None:
+        return [body], notes
+    lab = "%s d%g x D%g x L0 %.4g" % (_SPR_LABEL["extension"], d, D, L0)
+    try:
+        obj = doc.addObject("Part::Feature", "ExtensionSpring")
+        obj.Label = lab
+        obj.Shape = body
+        made.append(obj)
+    except Exception as e:
+        notes.append("The spring could not be added to the document (%s)."
+                     % e)
+    if free:
+        head = ("Built the spring at its free length L0 = %.4g mm, between "
+                "the insides of its hooks." % L)
+    else:
+        head = ("Built the spring at %s = %.4g mm (%s), between the insides "
+                "of its hooks." % ("length" if m.get("installed") ==
+                                   S.INST_CUSTOM else "installed length",
+                                   L, m.get("installed")))
+    notes.insert(0, head)
+    return made, notes
+
+
 def _spr_classes(kind="compression"):
     """The Spring Component Generator panels, built the way Inventor
-    builds them: a Design tab carrying the placement (axis, start plane,
-    installed length, coil direction), the wire, the spring start and
-    end, the length inputs and the diameter; a Calculation tab carrying
-    the type of strength calculation, the calculation options, the loads,
-    the dimensions, the coils, the material with its utilization factor,
-    the buckling and fatigue checks, the assembly dimensions and the More
-    options; a Results pane on the right-hand chevron and a Summary of
-    Messages on the bottom one.
+    builds them: a Design tab carrying the Spring Reference Image, the
+    placement (axis, start plane, installed length, coil direction), the
+    wire, the spring start and end, the length inputs and the diameter; a
+    Calculation tab carrying the type of strength calculation, the
+    calculation options, the loads, the dimensions, the coils, the
+    material with its utilization factor, the generator's own checks and
+    the assembly dimensions and the More options; a Results pane on the
+    right-hand chevron and a Summary of Messages on the bottom one.
+
+    One base carries what every generator shares - the frame, the
+    placement, the material, the assembly dimensions, the coils, the More
+    options, the field colours, the Results pane and Summary, OK and
+    Cancel - and each kind adds its own tabs' contents, calculation and
+    builder: kind is "compression" or "extension".
 
     Built in a factory so the Qt classes only exist when a panel is asked
     for - the module has to import under a test harness with no Qt."""
@@ -42774,17 +42915,11 @@ def _spr_classes(kind="compression"):
                 return None
         return None
 
-    # ================================================= the preview
-    class _SCanvas(QW.QWidget):
-        """The spring from the side at the length it will be built at,
-        drawn from the same centreline the solid is swept along, with the
-        free length dotted behind it."""
-
-        def __init__(self, ui, height=230):
-            super(_SCanvas, self).__init__()
-            self.ui = ui
-            self.setMinimumHeight(height)
-            ui.canvases.append(self)
+    # ================================================= drawing
+    class _SPaint(QW.QWidget):
+        """A widget its generator draws on: the pens and the strokes,
+        each of which a broken painter cannot turn into a crash."""
+        WHAT = "spring preview"
 
         def paintEvent(self, ev):
             try:
@@ -42793,7 +42928,7 @@ def _spr_classes(kind="compression"):
                 p.end()
             except Exception as e:
                 try:
-                    FreeCAD.Console.PrintError("spring preview: %s\n" % e)
+                    FreeCAD.Console.PrintError("%s: %s\n" % (self.WHAT, e))
                 except Exception:
                     pass
 
@@ -42819,6 +42954,40 @@ def _spr_classes(kind="compression"):
             except Exception:
                 pass
 
+        def _ring(self, p, cx, cy, rx, ry, a0=0.0, a1=2.0 * math.pi,
+                  k=32):
+            """An ellipse (or an arc of one) as straight strokes."""
+            last = None
+            for i in range(k + 1):
+                a = a0 + (a1 - a0) * i / k
+                q = (cx + rx * math.cos(a), cy - ry * math.sin(a))
+                if last is not None:
+                    self._line(p, last, q)
+                last = q
+
+        def _dim(self, p, a, b, txt, side=(6, -4)):
+            """A dimension line from a to b with ticks at its ends and
+            its name beside the middle."""
+            self._line(p, a, b)
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            ln = math.hypot(dx, dy) or 1.0
+            nx, ny = -dy / ln * 4.0, dx / ln * 4.0
+            for q in (a, b):
+                self._line(p, (q[0] - nx, q[1] - ny), (q[0] + nx, q[1] + ny))
+            self._label_at(p, 0.5 * (a[0] + b[0]) + side[0],
+                           0.5 * (a[1] + b[1]) + side[1], txt)
+
+    class _SCanvas(_SPaint):
+        """The spring from the side at the length it will be built at,
+        drawn by its generator from the same centreline the solid is
+        swept along, with the free length dotted behind it."""
+
+        def __init__(self, ui, height=230):
+            super(_SCanvas, self).__init__()
+            self.ui = ui
+            self.setMinimumHeight(height)
+            ui.canvases.append(self)
+
         def _paint(self, p):
             w = max(60, self.width())
             h = max(60, self.height())
@@ -42826,60 +42995,48 @@ def _spr_classes(kind="compression"):
                 p.fillRect(0, 0, w, h, QtGui.QColor(34, 36, 40))
             except Exception:
                 pass
-            ui = self.ui
-            m = ui.model
-            dims = S.comp_dims(m)
-            if isinstance(dims, str):
-                self._pen(p, PEN_WARN)
-                self._label_at(p, 6, 14, "no spring - see the Summary of "
-                                     "Messages")
-                return
-            d, D, n, L0, _t = dims
-            r = ui.res if m.get("calc_on", True) else None
-            L = S.comp_installed_length(m, r) if r and r.get("rows") \
-                else (float(m.get("Lcustom", L0))
-                      if m.get("installed") == S.INST_CUSTOM else L0)
-            got = S.coil_profile(d, D, n, float(m["nz1"]), float(m["nz2"]),
-                                 float(m["nt1"]), float(m["nt2"]),
-                                 float(m["zo1"]), float(m["zo2"]), L,
-                                 per_turn=24)
-            if isinstance(got, str):
-                self._pen(p, PEN_WARN)
-                self._label_at(p, 6, 14, "the spring cannot stand at %.4g mm"
-                           % L)
-                return
-            prof = got[0]
-            span = max(L0, L) * 1.08
-            k = min((h - 40) / span, (w - 80) / max(D + d, 1e-9))
-            cx = w * 0.5
-            y0 = h - 20
+            self.ui._draw(self, p, w, h)
 
-            def P(x, z):
-                return (cx + x * k, y0 - z * k)
-            # the free length, dotted
-            self._pen(p, PEN_GHOST, 1.0, True)
-            self._line(p, P(-0.5 * (D + d), L0), P(0.5 * (D + d), L0))
-            # the seats
-            self._pen(p, PEN_AXIS, 1.0)
-            self._line(p, P(-0.7 * D - d, 0), P(0.7 * D + d, 0))
-            self._line(p, P(-0.7 * D - d, L), P(0.7 * D + d, L))
-            self._pen(p, PEN_AXIS, 1.0, True)
-            self._line(p, P(0, -2), P(0, span))
-            # the wire: the centreline seen from the side, as thick as d
-            self._pen(p, PEN_WIRE, max(1.0, d * k))
-            sgn = -1.0 if m.get("coil") == S.COIL_LEFT else 1.0
-            last = None
-            for th, z in prof:
-                z_ = min(max(z, 0.0), L)
-                q = P(0.5 * D * math.cos(th) * sgn, z_)
-                if last is not None:
-                    self._line(p, last, q)
-                last = q
-            self._pen(p, PEN_DIM, 1.0)
-            self._label_at(p, 6, 14, "%s at %.4g mm (L0 %.4g mm)"
-                       % (m.get("installed"), L, L0))
-            self._label_at(p, 6, 28, "d %.4g, D %.4g, n %.4g, %s-hand"
-                       % (d, D, n, "left" if sgn < 0 else "right"))
+    class _SRefImage(_SPaint):
+        """The Spring Reference Image: the generator's spring as a
+        schematic with its basic dimensions named. As in Inventor it
+        follows the Spring Diameter choice - the diameter dimensioned is
+        the one typed, inside, mean or outside - and nothing else: it is
+        a key to the names, not a picture of this spring."""
+        WHAT = "spring reference image"
+
+        def __init__(self, ui):
+            super(_SRefImage, self).__init__()
+            self.ui = ui
+            self.setMinimumHeight(330)
+            self.setMinimumWidth(400)
+
+        def _paint(self, p):
+            w = max(200, self.width())
+            h = max(200, self.height())
+            try:
+                p.fillRect(0, 0, w, h, QtGui.QColor(34, 36, 40))
+            except Exception:
+                pass
+            self.ui._ref_draw(self, p, w, h)
+
+    class _SRefDlg(QW.QDialog):
+        """Spring Reference Image, beside the generator: it stays open
+        while the panel is used and follows the Spring Diameter choice."""
+
+        def __init__(self, ui):
+            super(_SRefDlg, self).__init__(_mw())
+            self.ui = ui
+            self.setWindowTitle("Spring Reference Image")
+            lay = QW.QVBoxLayout(self)
+            self.image = _SRefImage(ui)
+            lay.addWidget(self.image)
+            row = QW.QHBoxLayout()
+            row.addStretch(1)
+            b = QW.QPushButton("Close")
+            b.clicked.connect(self.accept)
+            row.addWidget(b)
+            lay.addLayout(row)
 
     class _SBand(QW.QWidget):
         """The recommended band of a factor, drawn, with the value."""
@@ -42916,10 +43073,12 @@ def _spr_classes(kind="compression"):
             p.drawText(X(dl.rhi) - 16, 48, "%g" % dl.rhi)
 
     class _SFactorDlg(QW.QDialog):
-        """The utilization factor and the fatigue safety factor are each
-        picked in a dialog showing the range the page recommends."""
+        """A value picked in a dialog showing the range the page
+        recommends: the utilization factor, the fatigue safety factor,
+        the free-state stress, the coil pitch."""
 
-        def __init__(self, ui, key, title, text, lo, hi, rlo, rhi):
+        def __init__(self, ui, key, title, text, lo, hi, rlo, rhi,
+                     label=None, dec=3, step=0.01):
             super(_SFactorDlg, self).__init__(_mw())
             self.ui = ui
             self.key = key
@@ -42929,11 +43088,11 @@ def _spr_classes(kind="compression"):
             lb = QW.QLabel(text)
             lb.setWordWrap(True)
             lay.addWidget(lb)
-            self.sp = _dsp(lo, hi, float(ui.model.get(key, rlo)), 3, 0.01)
+            self.sp = _dsp(lo, hi, float(ui.model.get(key, rlo)), dec, step)
             self.band = _SBand(self)
             lay.addWidget(self.band)
             f = QW.QFormLayout()
-            f.addRow(title, self.sp)
+            f.addRow(label or title, self.sp)
             lay.addLayout(f)
             try:
                 self.sp.valueChanged.connect(lambda *_a: self.band.update())
@@ -42945,14 +43104,22 @@ def _spr_classes(kind="compression"):
             self.accept()
             self.ui.set_value(self.key, float(self.sp.value()))
 
-    # ================================================= the generator
-    class _SUi(object):
-        """Everything the generator shows, on a plain QWidget so it can
-        be hosted in the Task panel or in a floating dialog."""
+    # ================================================= the generators
+    class _SBase(object):
+        """Everything a spring generator shows, on a plain QWidget so it
+        can be hosted in the Task panel or in a floating dialog. A kind
+        supplies _defaults, _design_tab, _calc_tab, _computed,
+        _sync_inner, _engine, _installed, _builder, _dims_off, _draw,
+        _ref_draw, _us_dlg, _sheet_title and ROWS / EXTRA / SHEET."""
+        KIND = "compression"
+        ROWS = ()
+        EXTRA = ()
+        EXTRA_TITLE = ""
+        SHEET = ""
 
         def __init__(self, on_done):
             self.on_done = on_done
-            m = S.sync_material(S.comp_defaults())
+            m = S.sync_material(self._defaults())
             m["calc_on"] = True
             self.model = m
             self.place = {}
@@ -42965,6 +43132,7 @@ def _spr_classes(kind="compression"):
             self.made = []
             self.canvases = []
             self.spins = {}
+            self.ref = None
             self._loading = True
             self.root = self._build()
             self._loading = False
@@ -42975,7 +43143,7 @@ def _spr_classes(kind="compression"):
         def _build(self):
             root = QW.QWidget()
             try:
-                root.setWindowTitle(_SPR_TITLE[kind])
+                root.setWindowTitle(_SPR_TITLE[self.KIND])
             except Exception:
                 pass
             lay = QW.QVBoxLayout(root)
@@ -43050,15 +43218,19 @@ def _spr_classes(kind="compression"):
                 self._combo_edited(k, c, it, handler))
             return cb
 
-        # ---- Design tab ---------------------------------------------
-        def _design_tab(self):
-            page = QW.QWidget()
-            cols = QW.QHBoxLayout(page)
-            left = QW.QVBoxLayout()
-            right = QW.QVBoxLayout()
-            cols.addLayout(left, 1)
-            cols.addLayout(right, 1)
+        def _ref_row(self):
+            """The Spring Reference Image button, at the head of the
+            Design tab."""
+            row = QW.QHBoxLayout()
+            self.btn_ref = QW.QPushButton("Spring Reference Image")
+            self.btn_ref.setToolTip("Display an image with the basic "
+                                    "spring dimensions")
+            self.btn_ref.clicked.connect(self._ref_dlg)
+            row.addWidget(self.btn_ref)
+            row.addStretch(1)
+            return row
 
+        def _placement_box(self):
             pb = QW.QGroupBox("Placement")
             pf = QW.QFormLayout(pb)
             row = QW.QHBoxLayout()
@@ -43088,39 +43260,25 @@ def _spr_classes(kind="compression"):
             self.cb_inst = self._combo(S.INSTALLED, "installed")
             pf.addRow("Installed Length", self.cb_inst)
             self.sp_Linst = self._spin("Lcustom", 0.001, 1e5, 3, 1.0)
+            try:
+                # shown when the state asked for has no length at all
+                self.sp_Linst.setSpecialValueText("no length")
+            except Exception:
+                pass
             self.lbl_Linst = QW.QLabel("Work Load Length")
             pf.addRow(self.lbl_Linst, self.sp_Linst)
             self.cb_coil = self._combo((S.COIL_RIGHT, S.COIL_LEFT), "coil")
             pf.addRow("Coil Direction", self.cb_coil)
-            left.addWidget(pb)
+            return pb
 
+        def _wire_box(self):
             wb = QW.QGroupBox("Spring Wire")
             wf = QW.QFormLayout(wb)
             wf.addRow("Wire Diameter d (mm)",
                       self._spin("d", 0.01, 100.0, 3, 0.1))
-            left.addWidget(wb)
-            for tag, title in (("1", "Spring Start"), ("2", "Spring End")):
-                gb = QW.QGroupBox(title)
-                gf = QW.QFormLayout(gb)
-                gf.addRow("Closed End Coils",
-                          self._spin("nz" + tag, 0.0, 10.0, 2, 0.25))
-                gf.addRow("Transition Coils",
-                          self._spin("nt" + tag, 0.0, 5.0, 2, 0.25))
-                gf.addRow("Ground Coils",
-                          self._spin("zo" + tag, 0.0, 1.0, 2, 0.25))
-                left.addWidget(gb)
-            left.addStretch(1)
+            return wb
 
-            self.box_len = QW.QGroupBox("Spring Length")
-            lf = QW.QFormLayout(self.box_len)
-            self.cb_lenin = self._combo(S.LENGTH_INPUTS, "len_in")
-            lf.addRow("Length Inputs", self.cb_lenin)
-            lf.addRow("Loose Spring Length L0 (mm)",
-                      self._spin("L0", 0.01, 1e5, 3, 1.0))
-            lf.addRow("Pitch t (mm)", self._spin("t", 0.01, 1e4, 4, 0.1))
-            lf.addRow("Active Coils n", self._spin("n", 0.1, 1000.0, 3, 0.5))
-            right.addWidget(self.box_len)
-
+        def _diameter_box(self):
             db = QW.QGroupBox("Spring Diameter")
             dfm = QW.QFormLayout(db)
             self.cb_diain = self._combo(S.DIAMETER_INPUTS, "dia_in",
@@ -43128,46 +43286,9 @@ def _spr_classes(kind="compression"):
             dfm.addRow("Spring Diameter", self.cb_diain)
             self.lbl_D = QW.QLabel("Mean Diameter (mm)")
             dfm.addRow(self.lbl_D, self._spin("Dval", 0.01, 1e4, 3, 0.5))
-            right.addWidget(db)
-            right.addWidget(_SCanvas(self))
-            right.addStretch(1)
-            return page
+            return db
 
-        # ---- Calculation tab -----------------------------------------
-        def _calc_tab(self):
-            page = QW.QWidget()
-            outer = QW.QVBoxLayout(page)
-            cols = QW.QHBoxLayout()
-            outer.addLayout(cols)
-            left = QW.QVBoxLayout()
-            right = QW.QVBoxLayout()
-            cols.addLayout(left, 1)
-            cols.addLayout(right, 1)
-
-            sb = QW.QGroupBox("Spring Strength Calculation")
-            sf = QW.QFormLayout(sb)
-            self.cb_calc = self._combo(S.COMP_CALCS, "calc")
-            sf.addRow(self.cb_calc)
-            left.addWidget(sb)
-
-            ob = QW.QGroupBox("Calculation Options")
-            of = QW.QFormLayout(ob)
-            self.cb_dt = self._combo(S.COMP_DESIGN_TYPES, "design_type")
-            of.addRow("Design Type", self.cb_dt)
-            self.cb_corr = self._combo(S.CORRECTIONS, "corr")
-            of.addRow("Method of Stress Curvature Correction", self.cb_corr)
-            self.cb_ad = self._combo(S.ASSEMBLY_DESIGNS, "assy_design")
-            of.addRow("Design of Assembly Dimensions", self.cb_ad)
-            left.addWidget(ob)
-
-            self.box_load = QW.QGroupBox("Load")
-            ldf = QW.QFormLayout(self.box_load)
-            ldf.addRow("Min. Load F1 (N)",
-                       self._spin("F1", 0.0, 1e7, 3, 1.0))
-            ldf.addRow("Max. Load F8 (N)",
-                       self._spin("F8", 0.0, 1e7, 3, 1.0))
-            left.addWidget(self.box_load)
-
+        def _dimensions_box(self):
             dmb = QW.QGroupBox("Dimensions")
             dmf = QW.QFormLayout(dmb)
             dmf.addRow("Wire Diameter d (mm)",
@@ -43176,8 +43297,9 @@ def _spr_classes(kind="compression"):
             dmf.addRow(self.lbl_D2, self._spin("Dval", 0.01, 1e4, 3, 0.5))
             dmf.addRow("Loose Spring Length L0 (mm)",
                        self._spin("L0", 0.01, 1e5, 3, 1.0))
-            left.addWidget(dmb)
+            return dmb
 
+        def _coils_box(self, n_label):
             cb_ = QW.QGroupBox("Spring Coils")
             cf = QW.QFormLayout(cb_)
             self.cb_round = QW.QComboBox()
@@ -43185,10 +43307,10 @@ def _spr_classes(kind="compression"):
                   "%g" % float(self.model.get("round", 0.5)))
             self.cb_round.currentIndexChanged.connect(self._round_changed)
             cf.addRow("Rounding of Coil Number", self.cb_round)
-            cf.addRow("Active Coils n", self._spin("n", 0.1, 1000.0, 3, 0.5))
-            left.addWidget(cb_)
-            left.addStretch(1)
+            cf.addRow(n_label, self._spin("n", 0.1, 1000.0, 3, 0.5))
+            return cb_
 
+        def _material_box(self):
             mb = QW.QGroupBox("Spring Material")
             mf = QW.QFormLayout(mb)
             row = QW.QHBoxLayout()
@@ -43224,44 +43346,9 @@ def _spr_classes(kind="compression"):
             b.clicked.connect(self._us_dlg)
             row.addWidget(b)
             mf.addRow("Utilization Factor of Material", row)
-            right.addWidget(mb)
+            return mb
 
-            bb = QW.QGroupBox("Check of Buckling")
-            bf = QW.QFormLayout(bb)
-            self.ck_buck = QW.QCheckBox("Check of Buckling")
-            self.ck_buck.toggled.connect(
-                lambda on, *_a: self._flag("buckling", self.ck_buck))
-            bf.addRow(self.ck_buck)
-            self.cb_buck = self._combo(S.BUCKLING, "buck_curve")
-            bf.addRow(self.cb_buck)
-            right.addWidget(bb)
-
-            fb = QW.QGroupBox("Fatigue Loading")
-            ff = QW.QFormLayout(fb)
-            self.ck_fat = QW.QCheckBox("Fatigue Loading")
-            self.ck_fat.toggled.connect(
-                lambda on, *_a: self._flag("fatigue", self.ck_fat))
-            ff.addRow(self.ck_fat)
-            self.cb_fat = self._combo(S.FATIGUE, "fat_curve")
-            ff.addRow(self.cb_fat)
-            self.sp_N = self._spin("N", 0.001, 1e6, 1, 100.0)
-            self.sp_N.setToolTip("Spring life in thousands of deflections "
-                                 "(the page's unit for N); the check is "
-                                 "for lives over 10^5 working strokes")
-            ff.addRow("Spring Life N (x1000 deflections)", self.sp_N)
-            row = QW.QHBoxLayout()
-            self.sp_kf = self._spin("kf", 1.0, 5.0, 3, 0.05)
-            row.addWidget(self.sp_kf, 1)
-            b = QW.QPushButton("...")
-            b.setMaximumWidth(34)
-            b.setToolTip("Safety Factor at the fatigue limit: pick the "
-                         "value in the recommended range")
-            b.clicked.connect(self._kf_dlg)
-            self.btn_kf = b
-            row.addWidget(b)
-            ff.addRow("Safety Factor k_f", row)
-            right.addWidget(fb)
-
+        def _assembly_box(self):
             ab = QW.QGroupBox("Assembly Dimensions")
             af = QW.QFormLayout(ab)
             self.cb_ai = self._combo(S.ASSEMBLY_INPUTS, "assy_in")
@@ -43272,9 +43359,12 @@ def _spr_classes(kind="compression"):
                       self._spin("L8", 0.0, 1e5, 3, 1.0))
             af.addRow("Working Stroke H (mm)",
                       self._spin("H", 0.0, 1e5, 3, 1.0))
-            right.addWidget(ab)
-            right.addStretch(1)
+            return ab
 
+        def _more_box(self, outer):
+            """The More >> button and the More Options it shows: the
+            design of the working deflection and of the spring
+            diameter."""
             row = QW.QHBoxLayout()
             row.addStretch(1)
             self.btn_more = QW.QPushButton("More >>")
@@ -43298,7 +43388,6 @@ def _spr_classes(kind="compression"):
             mo.addRow(self.lbl_Dmore, self.sp_Dmore)
             outer.addWidget(self.box_more)
             self.box_more.setVisible(False)
-            return page
 
         def _results_pane(self):
             box = QW.QGroupBox("Results")
@@ -43353,40 +43442,7 @@ def _spr_classes(kind="compression"):
         def _tab_changed(self, *_a):
             self._show_results(self.res)
 
-        # ---- which fields are inputs ----------------------------------
-        def _computed(self):
-            """The model keys the current calculation computes: their
-            fields are grey and locked, as Inventor greys them."""
-            m = self.model
-            out = set()
-            li = m.get("len_in", S.LI_L0_N)
-            out.add({S.LI_L0_T: "n", S.LI_L0_N: "t", S.LI_T_N: "L0"}[li])
-            if not m.get("calc_on", True):
-                return out
-            calc = m.get("calc")
-            ai = m.get("assy_in", S.AI_L1_L8)
-            from_in = {S.AI_H_L1: "L8", S.AI_H_L8: "L1",
-                       S.AI_L1_L8: "H"}[ai]
-            if calc == S.COMP_DESIGN:
-                dt = m.get("design_type")
-                out.update({"d", "n", "L0", "t"})
-                if dt == S.DT_C_ASSY:
-                    out.update({"Dval", from_in})
-                elif dt == S.DT_C_D:
-                    out.update({"L1", "L8", "H"})
-                    ad = m.get("assy_design")
-                    if ad == S.AD_L1:
-                        out.discard("L1")
-                    elif ad == S.AD_L8:
-                        out.discard("L8")
-                else:
-                    out.update({"F1", from_in})
-            elif calc == S.CALC_CHECK:
-                out.update({"L1", "L8", "H"})
-            else:
-                out.update({"F1", "F8", from_in})
-            return out
-
+        # ---- model -> widgets -----------------------------------------
         def _sync_widgets(self):
             """Model -> widgets, with no signal acting on the way."""
             was = self._loading
@@ -43396,7 +43452,7 @@ def _spr_classes(kind="compression"):
             finally:
                 self._loading = was
 
-        def _sync_inner(self):
+        def _sync_spins(self):
             m = self.model
             for key, lst in self.spins.items():
                 for sp in lst:
@@ -43404,29 +43460,17 @@ def _spr_classes(kind="compression"):
                         sp.setValue(float(m.get(key, 0.0)))
                     except Exception:
                         pass
-            for cb, items, key in (
-                    (self.cb_inst, S.INSTALLED, "installed"),
-                    (self.cb_coil, (S.COIL_RIGHT, S.COIL_LEFT), "coil"),
-                    (self.cb_lenin, S.LENGTH_INPUTS, "len_in"),
-                    (self.cb_diain, S.DIAMETER_INPUTS, "dia_in"),
-                    (self.cb_calc, S.COMP_CALCS, "calc"),
-                    (self.cb_dt, S.COMP_DESIGN_TYPES, "design_type"),
-                    (self.cb_corr, S.CORRECTIONS, "corr"),
-                    (self.cb_ad, S.ASSEMBLY_DESIGNS, "assy_design"),
-                    (self.cb_buck, S.BUCKLING, "buck_curve"),
-                    (self.cb_fat, S.FATIGUE, "fat_curve"),
-                    (self.cb_ai, S.ASSEMBLY_INPUTS, "assy_in"),
-                    (self.cb_dw, S.DEFLECTION_DESIGNS, "defl_design"),
-                    (self.cb_dd, S.DIAMETER_DESIGNS, "dia_design")):
-                _pick(cb, items, m.get(key))
+
+        def _sync_shared(self):
+            """The rounding, the material and its database lock, the
+            calculation switch and the labels that follow the model."""
+            m = self.model
             _pick(self.cb_round, ["%g" % x for x in S.ROUNDING],
                   "%g" % float(m.get("round", 0.5)))
             _pick(self.cb_mat, S.material_names() + [S.MAT_USER],
                   m.get("mat"))
             self.ck_matdb.setChecked(bool(m.get("mat_db", True))
                                      and m.get("mat") != S.MAT_USER)
-            self.ck_buck.setChecked(bool(m.get("buckling")))
-            self.ck_fat.setChecked(bool(m.get("fatigue")))
             self.btn_calc_on.setChecked(bool(m.get("calc_on", True)))
             try:
                 self.tabs.setTabEnabled(1, bool(m.get("calc_on", True)))
@@ -43437,22 +43481,13 @@ def _spr_classes(kind="compression"):
             self.lbl_D.setText(lab)
             self.lbl_D2.setText(lab)
             self.lbl_Linst.setText("%s Length" % m.get("installed"))
-            calc = m.get("calc")
-            design = calc == S.COMP_DESIGN and m.get("calc_on", True)
-            self.cb_dt.setEnabled(design)
-            self.cb_ad.setEnabled(design and
-                                  m.get("design_type") == S.DT_C_D)
-            self.box_load.setEnabled(calc != S.CALC_FORCES)
-            self.box_len.setEnabled(not design)
-            self.cb_ai.setEnabled(not (design and m.get("design_type") ==
-                                       S.DT_C_D) and calc != S.CALC_CHECK)
-            self.cb_buck.setEnabled(bool(m.get("buckling")))
-            for w in (self.cb_fat, self.sp_N, self.sp_kf, self.btn_kf):
-                w.setEnabled(bool(m.get("fatigue")))
-            self.cb_dw.setEnabled(design and m.get("design_type") ==
-                                  S.DT_C_D)
-            self.cb_dd.setEnabled(design and m.get("design_type") ==
-                                  S.DT_C_ASSY)
+
+        def _sync_more(self, dw_on, dd_on):
+            """The More options: each design option is offered only with
+            the design types the page offers it with."""
+            m = self.model
+            self.cb_dw.setEnabled(dw_on)
+            self.cb_dd.setEnabled(dd_on)
             dw = m.get("defl_design")
             hk = {S.DW_MIN: "Hmin", S.DW_MAX: "Hmax",
                   S.DW_RANGE: "Hreq"}.get(dw)
@@ -43475,14 +43510,18 @@ def _spr_classes(kind="compression"):
             self.sp_Dmore.setEnabled(bool(dk) and self.cb_dd.isEnabled())
             if dk:
                 self.sp_Dmore.setValue(float(m.get(dk, 0.0)))
-            self._paint_fields()
-            # the installed length: typed only for Custom, else shown
+
+        def _sync_installed(self):
+            """The installed length: typed only for Custom, else shown."""
+            m = self.model
             custom = m.get("installed") == S.INST_CUSTOM
             self.sp_Linst.setReadOnly(not custom)
             if not custom:
                 r = self.res
                 if r and r.get("rows"):
-                    self.sp_Linst.setValue(S.comp_installed_length(m, r))
+                    L = self._installed(r)
+                    self.sp_Linst.setValue(
+                        L if L is not None else self.sp_Linst.minimum())
                 self.sp_Linst.setStyleSheet(GREY)
             else:
                 self.sp_Linst.setStyleSheet(WHITE)
@@ -43618,31 +43657,43 @@ def _spr_classes(kind="compression"):
             self._sync_widgets()
             self.calculate()
 
-        def _us_dlg(self):
-            d = _SFactorDlg(self, "us", "Utilization Factor of Material",
-                        "The factor relates the torsion stress of the fully "
-                        "loaded spring to the allowable stress, u_s = "
-                        "tau8/tau_A: in effect the reciprocal of a safety "
-                        "factor. A greater value takes less material and "
-                        "less room, and secures the spring less. For common "
-                        "operating conditions 0.75 ... 0.95 is recommended; "
-                        "lower values for aggressive surroundings, high "
-                        "temperatures or impact loading.",
-                        0.5, 1.0, 0.75, 0.95)
-            d.exec_()
-            return d
+        def _ref_dlg(self):
+            if self.ref is None:
+                self.ref = _SRefDlg(self)
+            self.ref.show()
+            try:
+                self.ref.raise_()
+            except Exception:
+                pass
+            self.ref.image.update()
+            return self.ref
 
-        def _kf_dlg(self):
-            d = _SFactorDlg(self, "kf", "Safety Factor at the Fatigue Limit",
-                        "For springs loaded cyclically for more than 10^5 "
-                        "working strokes: k_f = tau_e/tau8. For standard "
-                        "operating conditions 1.1 ... 1.5 is recommended; "
-                        "higher in a corrosive environment, at high "
-                        "temperatures or under impact - corrosion can cut "
-                        "the loading capacity to a fifth.",
-                        1.0, 2.5, 1.1, 1.5)
-            d.exec_()
-            return d
+        def _ref_diameter(self, cv, p, cx, R, dw, y, top=None):
+            """The diameter the Spring Diameter combo says is typed, and
+            the line naming it, below a reference image: its extension
+            lines run up to top (12 px when not given)."""
+            kind = self.model.get("dia_in", S.DIA_MEAN)
+            half, sym = {S.DIA_INNER: (R - 0.5 * dw, "D2"),
+                         S.DIA_OUTER: (R + 0.5 * dw, "D1")}.get(
+                             kind, (R, "D"))
+            cv._pen(p, PEN_DIM, 1.0)
+            for x in (cx - half, cx + half):
+                cv._line(p, (x, y - 12 if top is None else top), (x, y + 4))
+            cv._dim(p, (cx - half, y), (cx + half, y), sym, (-6, -6))
+            cv._label_at(p, 8, y + 22, "%s: %s, the diameter typed"
+                         % (sym, S.DIA_LABEL.get(kind, "Mean Diameter")))
+
+        def _mean_d(self):
+            """(d, D) the Design tab describes, or None with no coil."""
+            m = self.model
+            d = float(m.get("d", 0.0))
+            D = S.mean_diameter(m.get("dia_in", S.DIA_MEAN),
+                                float(m.get("Dval", 0.0)), d)
+            if d <= 0 or D <= d:
+                self.say("Type a wire diameter d and a spring diameter "
+                         "larger than it first: there is no coil.")
+                return None
+            return d, D
 
         def _flip(self):
             self.place["flip"] = not self.place.get("flip", False)
@@ -43701,35 +43752,43 @@ def _spr_classes(kind="compression"):
             if why:
                 notes.append(why)
             if not m.get("calc_on", True):
-                dims = S.comp_dims(m)
+                dims = self._dims_off()
                 self.res = None
                 self.msgs = notes + [
                     "The calculation is switched off (Enables/disables "
                     "calculation): nothing is checked, and OK builds the "
                     "spring from the Design tab."] + \
                     ([dims] if isinstance(dims, str) else [])
-                if not isinstance(dims, str):
-                    d, D, n, L0, t = dims
-                    m.update({"n": n, "L0": L0, "t": t})
+                self._geometry()
                 self._sync_widgets()
                 self._show_results(None)
                 self._show_messages()
                 self._redraw()
                 return
-            r = S.comp_calculate(m)
+            r = self._engine(m)
             for k, v in (r.get("apply") or {}).items():
                 m[k] = v
             self.res = r
             self.msgs = notes + list(r["msgs"])
+            self._geometry()
             self._sync_widgets()
             self._show_results(r)
             self._show_messages()
             self._redraw()
 
+        def _geometry(self):
+            """What the spring looks like at its installed length, for
+            the preview, worked out once per calculation."""
+
         def _redraw(self):
             for c in self.canvases:
                 try:
                     c.update()
+                except Exception:
+                    pass
+            if self.ref is not None:
+                try:
+                    self.ref.image.update()
                 except Exception:
                     pass
 
@@ -43757,7 +43816,7 @@ def _spr_classes(kind="compression"):
             else:
                 top = QW.QTreeWidgetItem(["Results", "", ""])
                 self.res_tree.addTopLevelItem(top)
-                for key, lab, sym, unit in S.COMP_ROWS:
+                for key, lab, sym, unit in self.ROWS:
                     # A row with no value is left out, never shown as
                     # zero: an uncalculated value and a zero differ.
                     if key in rows:
@@ -43765,10 +43824,9 @@ def _spr_classes(kind="compression"):
                         top.addChild(QW.QTreeWidgetItem(
                             ["%s (%s)" % (lab, sym), "%.5g" % rows[key],
                              unit]))
-                extra = [x for x in S.COMP_EXTRA if x[0] in rows]
+                extra = [x for x in self.EXTRA if x[0] in rows]
                 if extra:
-                    ex = QW.QTreeWidgetItem(["Buckling and fatigue", "",
-                                             ""])
+                    ex = QW.QTreeWidgetItem([self.EXTRA_TITLE, "", ""])
                     self.res_tree.addTopLevelItem(ex)
                     for key, lab, sym, unit in extra:
                         ex.addChild(QW.QTreeWidgetItem(
@@ -43797,7 +43855,7 @@ def _spr_classes(kind="compression"):
                 self.say("Nothing was built: the spring cannot be "
                          "calculated. The reason is below.")
                 return
-            made, notes = _spr_build(doc, m, r, self.place)
+            made, notes = self._builder(doc, m, r, self.place)
             if not made:
                 self.msgs = notes + list(self.msgs)
                 self._show_messages()
@@ -43812,31 +43870,25 @@ def _spr_classes(kind="compression"):
                 # it outlives it: the Report view and the sheet's title
                 try:
                     FreeCAD.Console.PrintWarning(
-                        "DynFrame: the compression spring was built "
-                        "although it does NOT pass the calculation (%s).\n"
-                        % ", ".join(k for k, v in
-                                    sorted(r.get("checks", {}).items())
-                                    if not v[0]))
+                        "DynFrame: the %s spring was built although it "
+                        "does NOT pass the calculation (%s).\n"
+                        % (self.KIND,
+                           ", ".join(k for k, v in
+                                     sorted(r.get("checks", {}).items())
+                                     if not v[0])))
                 except Exception:
                     pass
             self.made = made
             if doc is not None and r is not None:
                 try:
                     rows = []
-                    for key, lab, sym, unit in (S.DESIGN_ROWS + S.COMP_ROWS
-                                                + S.COMP_EXTRA):
+                    for key, lab, sym, unit in (S.DESIGN_ROWS + self.ROWS
+                                                + self.EXTRA):
                         if key in r["rows"]:
                             lab, sym = S.row_label(key, lab, sym,
                                                    m.get("corr"))
                             rows.append((lab, r["rows"][key], unit))
-                    _sheet_out(doc, "CompressionSpring",
-                               "COMPRESSION SPRING d = %g mm, D = %.4g mm, "
-                               "n = %.4g, L0 = %.4g mm, %s, %s"
-                               % (r["rows"]["d"], r["rows"]["D"],
-                                  r["rows"]["n"], r["rows"]["L0"],
-                                  m.get("calc"),
-                                  "passes" if r.get("ok") else
-                                  "does NOT pass"),
+                    _sheet_out(doc, self.SHEET, self._sheet_title(r),
                                ["Quantity", "Value", "Unit"], rows)
                 except Exception as e:
                     notes.append("The results sheet could not be written: "
@@ -43861,11 +43913,824 @@ def _spr_classes(kind="compression"):
             except Exception:
                 pass
 
+    class _SUi(_SBase):
+        """The Compression Spring Component Generator."""
+        KIND = "compression"
+        ROWS = S.COMP_ROWS
+        EXTRA = S.COMP_EXTRA
+        EXTRA_TITLE = "Buckling and fatigue"
+        SHEET = "CompressionSpring"
+
+        def _defaults(self):
+            return S.comp_defaults()
+
+        def _engine(self, m):
+            return S.comp_calculate(m)
+
+        def _installed(self, r):
+            return S.comp_installed_length(self.model, r)
+
+        def _builder(self, doc, m, r, place):
+            return _spr_build(doc, m, r, place)
+
+        def _dims_off(self):
+            m = self.model
+            dims = S.comp_dims(m)
+            if isinstance(dims, str):
+                return dims
+            d, D, n, L0, t = dims
+            m.update({"n": n, "L0": L0, "t": t})
+            return None
+
+        def _sheet_title(self, r):
+            rw = r["rows"]
+            return ("COMPRESSION SPRING d = %g mm, D = %.4g mm, n = %.4g, "
+                    "L0 = %.4g mm, %s, %s"
+                    % (rw["d"], rw["D"], rw["n"], rw["L0"],
+                       self.model.get("calc"),
+                       "passes" if r.get("ok") else "does NOT pass"))
+
+        # ---- Design tab ---------------------------------------------
+        def _design_tab(self):
+            page = QW.QWidget()
+            outer = QW.QVBoxLayout(page)
+            outer.addLayout(self._ref_row())
+            cols = QW.QHBoxLayout()
+            outer.addLayout(cols)
+            left = QW.QVBoxLayout()
+            right = QW.QVBoxLayout()
+            cols.addLayout(left, 1)
+            cols.addLayout(right, 1)
+
+            left.addWidget(self._placement_box())
+            left.addWidget(self._wire_box())
+            for tag, title in (("1", "Spring Start"), ("2", "Spring End")):
+                gb = QW.QGroupBox(title)
+                gf = QW.QFormLayout(gb)
+                gf.addRow("Closed End Coils",
+                          self._spin("nz" + tag, 0.0, 10.0, 2, 0.25))
+                gf.addRow("Transition Coils",
+                          self._spin("nt" + tag, 0.0, 5.0, 2, 0.25))
+                gf.addRow("Ground Coils",
+                          self._spin("zo" + tag, 0.0, 1.0, 2, 0.25))
+                left.addWidget(gb)
+            left.addStretch(1)
+
+            self.box_len = QW.QGroupBox("Spring Length")
+            lf = QW.QFormLayout(self.box_len)
+            self.cb_lenin = self._combo(S.LENGTH_INPUTS, "len_in")
+            lf.addRow("Length Inputs", self.cb_lenin)
+            lf.addRow("Loose Spring Length L0 (mm)",
+                      self._spin("L0", 0.01, 1e5, 3, 1.0))
+            lf.addRow("Pitch t (mm)", self._spin("t", 0.01, 1e4, 4, 0.1))
+            lf.addRow("Active Coils n", self._spin("n", 0.1, 1000.0, 3, 0.5))
+            right.addWidget(self.box_len)
+            right.addWidget(self._diameter_box())
+            right.addWidget(_SCanvas(self))
+            right.addStretch(1)
+            return page
+
+        # ---- Calculation tab -----------------------------------------
+        def _calc_tab(self):
+            page = QW.QWidget()
+            outer = QW.QVBoxLayout(page)
+            cols = QW.QHBoxLayout()
+            outer.addLayout(cols)
+            left = QW.QVBoxLayout()
+            right = QW.QVBoxLayout()
+            cols.addLayout(left, 1)
+            cols.addLayout(right, 1)
+
+            sb = QW.QGroupBox("Spring Strength Calculation")
+            sf = QW.QFormLayout(sb)
+            self.cb_calc = self._combo(S.COMP_CALCS, "calc")
+            sf.addRow(self.cb_calc)
+            left.addWidget(sb)
+
+            ob = QW.QGroupBox("Calculation Options")
+            of = QW.QFormLayout(ob)
+            self.cb_dt = self._combo(S.COMP_DESIGN_TYPES, "design_type")
+            of.addRow("Design Type", self.cb_dt)
+            self.cb_corr = self._combo(S.CORRECTIONS, "corr")
+            of.addRow("Method of Stress Curvature Correction", self.cb_corr)
+            self.cb_ad = self._combo(S.ASSEMBLY_DESIGNS, "assy_design")
+            of.addRow("Design of Assembly Dimensions", self.cb_ad)
+            left.addWidget(ob)
+
+            self.box_load = QW.QGroupBox("Load")
+            ldf = QW.QFormLayout(self.box_load)
+            ldf.addRow("Min. Load F1 (N)",
+                       self._spin("F1", 0.0, 1e7, 3, 1.0))
+            ldf.addRow("Max. Load F8 (N)",
+                       self._spin("F8", 0.0, 1e7, 3, 1.0))
+            left.addWidget(self.box_load)
+            left.addWidget(self._dimensions_box())
+            left.addWidget(self._coils_box("Active Coils n"))
+            left.addStretch(1)
+
+            right.addWidget(self._material_box())
+
+            bb = QW.QGroupBox("Check of Buckling")
+            bf = QW.QFormLayout(bb)
+            self.ck_buck = QW.QCheckBox("Check of Buckling")
+            self.ck_buck.toggled.connect(
+                lambda on, *_a: self._flag("buckling", self.ck_buck))
+            bf.addRow(self.ck_buck)
+            self.cb_buck = self._combo(S.BUCKLING, "buck_curve")
+            bf.addRow(self.cb_buck)
+            right.addWidget(bb)
+
+            fb = QW.QGroupBox("Fatigue Loading")
+            ff = QW.QFormLayout(fb)
+            self.ck_fat = QW.QCheckBox("Fatigue Loading")
+            self.ck_fat.toggled.connect(
+                lambda on, *_a: self._flag("fatigue", self.ck_fat))
+            ff.addRow(self.ck_fat)
+            self.cb_fat = self._combo(S.FATIGUE, "fat_curve")
+            ff.addRow(self.cb_fat)
+            self.sp_N = self._spin("N", 0.001, 1e6, 1, 100.0)
+            self.sp_N.setToolTip("Spring life in thousands of deflections "
+                                 "(the page's unit for N); the check is "
+                                 "for lives over 10^5 working strokes")
+            ff.addRow("Spring Life N (x1000 deflections)", self.sp_N)
+            row = QW.QHBoxLayout()
+            self.sp_kf = self._spin("kf", 1.0, 5.0, 3, 0.05)
+            row.addWidget(self.sp_kf, 1)
+            b = QW.QPushButton("...")
+            b.setMaximumWidth(34)
+            b.setToolTip("Safety Factor at the fatigue limit: pick the "
+                         "value in the recommended range")
+            b.clicked.connect(self._kf_dlg)
+            self.btn_kf = b
+            row.addWidget(b)
+            ff.addRow("Safety Factor k_f", row)
+            right.addWidget(fb)
+
+            right.addWidget(self._assembly_box())
+            right.addStretch(1)
+            self._more_box(outer)
+            return page
+
+        # ---- which fields are inputs ----------------------------------
+        def _computed(self):
+            """The model keys the current calculation computes: their
+            fields are grey and locked, as Inventor greys them."""
+            m = self.model
+            out = set()
+            li = m.get("len_in", S.LI_L0_N)
+            out.add({S.LI_L0_T: "n", S.LI_L0_N: "t", S.LI_T_N: "L0"}[li])
+            if not m.get("calc_on", True):
+                return out
+            calc = m.get("calc")
+            ai = m.get("assy_in", S.AI_L1_L8)
+            from_in = {S.AI_H_L1: "L8", S.AI_H_L8: "L1",
+                       S.AI_L1_L8: "H"}[ai]
+            if calc == S.COMP_DESIGN:
+                dt = m.get("design_type")
+                out.update({"d", "n", "L0", "t"})
+                if dt == S.DT_C_ASSY:
+                    out.update({"Dval", from_in})
+                elif dt == S.DT_C_D:
+                    out.update({"L1", "L8", "H"})
+                    ad = m.get("assy_design")
+                    if ad == S.AD_L1:
+                        out.discard("L1")
+                    elif ad == S.AD_L8:
+                        out.discard("L8")
+                else:
+                    out.update({"F1", from_in})
+            elif calc == S.CALC_CHECK:
+                out.update({"L1", "L8", "H"})
+            else:
+                out.update({"F1", "F8", from_in})
+            return out
+
+        def _sync_inner(self):
+            m = self.model
+            self._sync_spins()
+            for cb, items, key in (
+                    (self.cb_inst, S.INSTALLED, "installed"),
+                    (self.cb_coil, (S.COIL_RIGHT, S.COIL_LEFT), "coil"),
+                    (self.cb_lenin, S.LENGTH_INPUTS, "len_in"),
+                    (self.cb_diain, S.DIAMETER_INPUTS, "dia_in"),
+                    (self.cb_calc, S.COMP_CALCS, "calc"),
+                    (self.cb_dt, S.COMP_DESIGN_TYPES, "design_type"),
+                    (self.cb_corr, S.CORRECTIONS, "corr"),
+                    (self.cb_ad, S.ASSEMBLY_DESIGNS, "assy_design"),
+                    (self.cb_buck, S.BUCKLING, "buck_curve"),
+                    (self.cb_fat, S.FATIGUE, "fat_curve"),
+                    (self.cb_ai, S.ASSEMBLY_INPUTS, "assy_in"),
+                    (self.cb_dw, S.DEFLECTION_DESIGNS, "defl_design"),
+                    (self.cb_dd, S.DIAMETER_DESIGNS, "dia_design")):
+                _pick(cb, items, m.get(key))
+            self._sync_shared()
+            self.ck_buck.setChecked(bool(m.get("buckling")))
+            self.ck_fat.setChecked(bool(m.get("fatigue")))
+            calc = m.get("calc")
+            design = calc == S.COMP_DESIGN and m.get("calc_on", True)
+            self.cb_dt.setEnabled(design)
+            self.cb_ad.setEnabled(design and
+                                  m.get("design_type") == S.DT_C_D)
+            self.box_load.setEnabled(calc != S.CALC_FORCES)
+            self.box_len.setEnabled(not design)
+            self.cb_ai.setEnabled(not (design and m.get("design_type") ==
+                                       S.DT_C_D) and calc != S.CALC_CHECK)
+            self.cb_buck.setEnabled(bool(m.get("buckling")))
+            for w in (self.cb_fat, self.sp_N, self.sp_kf, self.btn_kf):
+                w.setEnabled(bool(m.get("fatigue")))
+            self._sync_more(design and m.get("design_type") == S.DT_C_D,
+                            design and m.get("design_type") == S.DT_C_ASSY)
+            self._paint_fields()
+            self._sync_installed()
+
+        # ---- dialogs ---------------------------------------------------
+        def _us_dlg(self):
+            d = _SFactorDlg(self, "us", "Utilization Factor of Material",
+                        "The factor relates the torsion stress of the fully "
+                        "loaded spring to the allowable stress, u_s = "
+                        "tau8/tau_A: in effect the reciprocal of a safety "
+                        "factor. A greater value takes less material and "
+                        "less room, and secures the spring less. For common "
+                        "operating conditions 0.75 ... 0.95 is recommended; "
+                        "lower values for aggressive surroundings, high "
+                        "temperatures or impact loading.",
+                        0.5, 1.0, 0.75, 0.95)
+            d.exec_()
+            return d
+
+        def _kf_dlg(self):
+            d = _SFactorDlg(self, "kf", "Safety Factor at the Fatigue Limit",
+                        "For springs loaded cyclically for more than 10^5 "
+                        "working strokes: k_f = tau_e/tau8. For standard "
+                        "operating conditions 1.1 ... 1.5 is recommended; "
+                        "higher in a corrosive environment, at high "
+                        "temperatures or under impact - corrosion can cut "
+                        "the loading capacity to a fifth.",
+                        1.0, 2.5, 1.1, 1.5)
+            d.exec_()
+            return d
+
+        # ---- drawing ---------------------------------------------------
+        def _draw(self, cv, p, w, h):
+            m = self.model
+            dims = S.comp_dims(m)
+            if isinstance(dims, str):
+                cv._pen(p, PEN_WARN)
+                cv._label_at(p, 6, 14, "no spring - see the Summary of "
+                                       "Messages")
+                return
+            d, D, n, L0, _t = dims
+            r = self.res if m.get("calc_on", True) else None
+            L = S.comp_installed_length(m, r) if r and r.get("rows") \
+                else (float(m.get("Lcustom", L0))
+                      if m.get("installed") == S.INST_CUSTOM else L0)
+            got = S.coil_profile(d, D, n, float(m["nz1"]), float(m["nz2"]),
+                                 float(m["nt1"]), float(m["nt2"]),
+                                 float(m["zo1"]), float(m["zo2"]), L,
+                                 per_turn=24)
+            if isinstance(got, str):
+                cv._pen(p, PEN_WARN)
+                cv._label_at(p, 6, 14, "the spring cannot stand at %.4g mm"
+                             % L)
+                return
+            prof = got[0]
+            span = max(L0, L) * 1.08
+            k = min((h - 40) / span, (w - 80) / max(D + d, 1e-9))
+            cx = w * 0.5
+            y0 = h - 20
+
+            def P(x, z):
+                return (cx + x * k, y0 - z * k)
+            # the free length, dotted
+            cv._pen(p, PEN_GHOST, 1.0, True)
+            cv._line(p, P(-0.5 * (D + d), L0), P(0.5 * (D + d), L0))
+            # the seats
+            cv._pen(p, PEN_AXIS, 1.0)
+            cv._line(p, P(-0.7 * D - d, 0), P(0.7 * D + d, 0))
+            cv._line(p, P(-0.7 * D - d, L), P(0.7 * D + d, L))
+            cv._pen(p, PEN_AXIS, 1.0, True)
+            cv._line(p, P(0, -2), P(0, span))
+            # the wire: the centreline seen from the side, as thick as d
+            cv._pen(p, PEN_WIRE, max(1.0, d * k))
+            sgn = -1.0 if m.get("coil") == S.COIL_LEFT else 1.0
+            last = None
+            for th, z in prof:
+                z_ = min(max(z, 0.0), L)
+                q = P(0.5 * D * math.cos(th) * sgn, z_)
+                if last is not None:
+                    cv._line(p, last, q)
+                last = q
+            cv._pen(p, PEN_DIM, 1.0)
+            cv._label_at(p, 6, 14, "%s at %.4g mm (L0 %.4g mm)"
+                         % (m.get("installed"), L, L0))
+            cv._label_at(p, 6, 28, "d %.4g, D %.4g, n %.4g, %s-hand"
+                         % (d, D, n, "left" if sgn < 0 else "right"))
+
+        def _ref_draw(self, cv, p, w, h):
+            """A compression spring standing on its seat: the free length
+            L0, the pitch t, the wire d and the diameter typed."""
+            m = self.model
+            cx = 0.42 * w
+            R = 0.16 * w
+            dw = max(4.0, 0.025 * w)
+            yb = h - 60
+            yt = 40
+            coils = 6
+            pitch = (yb - yt) / float(coils)
+            cv._pen(p, PEN_AXIS, 1.0)
+            cv._line(p, (cx - R - 2 * dw, yb + dw / 2),
+                     (cx + R + 2 * dw, yb + dw / 2))
+            cv._pen(p, PEN_AXIS, 1.0, True)
+            cv._line(p, (cx, yb + 10), (cx, yt - 10))
+            cv._pen(p, PEN_GHOST, dw)
+            for i in range(coils):
+                y = yb - i * pitch
+                cv._line(p, (cx + R, y - 0.5 * pitch), (cx - R, y - pitch))
+            cv._pen(p, PEN_WIRE, dw)
+            cv._line(p, (cx - R, yb), (cx + R, yb))
+            cv._line(p, (cx - R, yt), (cx + R, yt))
+            for i in range(coils):
+                y = yb - i * pitch
+                cv._line(p, (cx - R, y), (cx + R, y - 0.5 * pitch))
+            cv._pen(p, PEN_DIM, 1.0)
+            xr = cx + R + 3 * dw
+            cv._dim(p, (xr, yb + dw / 2), (xr, yt - dw / 2), "L0")
+            xl = cx - R - 3 * dw
+            y1 = yb - 2 * pitch
+            cv._dim(p, (xl, y1), (xl, y1 - pitch), "t", (-14, 4))
+            yd = yb - 3.5 * pitch
+            cv._dim(p, (cx + R + dw / 2, yd), (cx + R - dw / 2, yd), "d",
+                    (10, 4))
+            self._ref_diameter(cv, p, cx, R, dw, yb + 28)
+
+    class _EUi(_SBase):
+        """The Extension Spring Component Generator."""
+        KIND = "extension"
+        ROWS = S.EXT_ROWS
+        EXTRA = S.EXT_EXTRA
+        EXTRA_TITLE = "Pre-stress and hooks"
+        SHEET = "ExtensionSpring"
+
+        def __init__(self, on_done):
+            # the spring at its installed length - centreline, hooks and
+            # all - worked out once per calculation for the preview
+            self.geo = None
+            _SBase.__init__(self, on_done)
+
+        def _defaults(self):
+            return S.ext_defaults()
+
+        def _engine(self, m):
+            return S.ext_calculate(m)
+
+        def _installed(self, r):
+            return S.ext_installed_length(self.model, r)
+
+        def _builder(self, doc, m, r, place):
+            return _spre_build(doc, m, r, place)
+
+        def _dims_off(self):
+            m = self.model
+            dims = S.ext_dims(m)
+            if isinstance(dims, str):
+                return dims
+            d, D, n, L0, o1, o2, t = dims
+            m.update({"n": n, "L0": L0, "o1": o1, "o2": o2, "t": t})
+            return None
+
+        def _sheet_title(self, r):
+            rw = r["rows"]
+            m = self.model
+            return ("EXTENSION SPRING d = %g mm, D = %.4g mm, n = %.4g, "
+                    "L0 = %.4g mm, %s o1 = %.4g / o2 = %.4g mm, %s, %s, %s"
+                    % (rw["d"], rw["D"], rw["n"], rw["L0"],
+                       S.hooks_text(m.get("hook1"), m.get("hook2")),
+                       rw["o1"], rw["o2"], m.get("prestress"),
+                       m.get("calc"),
+                       "passes" if r.get("ok") else "does NOT pass"))
+
+        # ---- Design tab ---------------------------------------------
+        def _design_tab(self):
+            page = QW.QWidget()
+            outer = QW.QVBoxLayout(page)
+            outer.addLayout(self._ref_row())
+            cols = QW.QHBoxLayout()
+            outer.addLayout(cols)
+            left = QW.QVBoxLayout()
+            right = QW.QVBoxLayout()
+            cols.addLayout(left, 1)
+            cols.addLayout(right, 1)
+
+            left.addWidget(self._placement_box())
+            left.addWidget(self._wire_box())
+            for tag, title in (("1", "Start"), ("2", "End")):
+                gb = QW.QGroupBox(title)
+                gf = QW.QFormLayout(gb)
+                cb = self._combo(S.HOOKS, "hook" + tag)
+                cb.setToolTip("Type of the %s hook. For a Non-specified "
+                              "hook a length of 0 leaves the coil end "
+                              "natural (no bend)." % title.lower())
+                setattr(self, "cb_h" + tag, cb)
+                gf.addRow("Hook Type", cb)
+                gf.addRow("Hook Length o%s (mm)" % tag,
+                          self._spin("o" + tag, 0.0, 1e4, 3, 0.5))
+                left.addWidget(gb)
+            left.addStretch(1)
+
+            self.box_len = QW.QGroupBox("Spring Length")
+            lf = QW.QFormLayout(self.box_len)
+            self.cb_lenin = self._combo(S.EXT_LENGTH_INPUTS, "len_in")
+            lf.addRow("Length Inputs", self.cb_lenin)
+            lf.addRow("Loose Spring Length L0 (mm)",
+                      self._spin("L0", 0.01, 1e5, 3, 1.0))
+            self.sp_otot = _dsp(0.0, 2e4, 0.0, 3, 1.0)
+            self.sp_otot.setReadOnly(True)
+            self.sp_otot.setStyleSheet(GREY)
+            self.sp_otot.setToolTip("A sum of hook lengths o1 and o2. If "
+                                    "you select the same hook type of both "
+                                    "spring ends their lengths are the "
+                                    "same (o1 = o2).")
+            lf.addRow("Total Hook Length o1 + o2 (mm)", self.sp_otot)
+            lf.addRow("Active Coils Number n",
+                      self._spin("n", 0.1, 1000.0, 3, 0.5))
+            row = QW.QHBoxLayout()
+            self.sp_t = self._spin("t", 0.01, 1e4, 4, 0.1)
+            row.addWidget(self.sp_t, 1)
+            b = QW.QPushButton("...")
+            b.setMaximumWidth(34)
+            b.setToolTip("Pitch between Spring Coils: pick the value in the "
+                         "recommended range")
+            b.clicked.connect(self._pitch_dlg)
+            self.btn_t = b
+            row.addWidget(b)
+            lf.addRow("Coil Pitch t (mm)", row)
+            right.addWidget(self.box_len)
+            right.addWidget(self._diameter_box())
+            right.addWidget(_SCanvas(self, 300))
+            right.addStretch(1)
+            return page
+
+        # ---- Calculation tab -----------------------------------------
+        def _calc_tab(self):
+            page = QW.QWidget()
+            outer = QW.QVBoxLayout(page)
+            cols = QW.QHBoxLayout()
+            outer.addLayout(cols)
+            left = QW.QVBoxLayout()
+            right = QW.QVBoxLayout()
+            cols.addLayout(left, 1)
+            cols.addLayout(right, 1)
+
+            sb = QW.QGroupBox("Type of Strength Calculation")
+            sf = QW.QFormLayout(sb)
+            self.cb_calc = self._combo(S.EXT_CALCS, "calc")
+            sf.addRow(self.cb_calc)
+            left.addWidget(sb)
+
+            ob = QW.QGroupBox("Calculation Options")
+            of = QW.QFormLayout(ob)
+            self.cb_dt = self._combo(S.EXT_DESIGN_TYPES, "design_type")
+            of.addRow("Design Type", self.cb_dt)
+            self.cb_corr = self._combo(S.CORRECTIONS, "corr")
+            of.addRow("Method of Stress Curvature Correction", self.cb_corr)
+            left.addWidget(ob)
+
+            self.box_load = QW.QGroupBox("Loads")
+            ldf = QW.QFormLayout(self.box_load)
+            ldf.addRow("Min. Load F1 (N)",
+                       self._spin("F1", 0.0, 1e7, 3, 1.0))
+            ldf.addRow("Max. Load F8 (N)",
+                       self._spin("F8", 0.0, 1e7, 3, 1.0))
+            left.addWidget(self.box_load)
+            left.addWidget(self._dimensions_box())
+
+            pb = QW.QGroupBox("Spring Prestress")
+            pf = QW.QFormLayout(pb)
+            self.cb_ps = self._combo(S.PRESTRESS, "prestress")
+            self.cb_ps.setToolTip(
+                "Cold formed extension springs are preferably produced "
+                "with pre-stressing, with close-coiled active coils; the "
+                "pre-stress considerably increases the loading capacity.")
+            pf.addRow(self.cb_ps)
+            row = QW.QHBoxLayout()
+            self.sp_tau0 = self._spin("tau0", 0.0, 1e4, 2, 1.0)
+            row.addWidget(self.sp_tau0, 1)
+            b = QW.QPushButton("...")
+            b.setMaximumWidth(34)
+            b.setToolTip("Initial Extension for Specified Diameters: pick "
+                         "the free-state stress in the recommended range")
+            b.clicked.connect(self._tau0_dlg)
+            self.btn_tau0 = b
+            row.addWidget(b)
+            pf.addRow("Free State Stress tau0 (MPa)", row)
+            left.addWidget(pb)
+            left.addStretch(1)
+
+            right.addWidget(self._material_box())
+            right.addWidget(self._assembly_box())
+            right.addWidget(self._coils_box("Active Coils Number n"))
+            right.addStretch(1)
+            self._more_box(outer)
+            return page
+
+        # ---- which fields are inputs ----------------------------------
+        def _computed(self):
+            """The model keys the current calculation computes: their
+            fields are grey and locked, as Inventor greys them."""
+            m = self.model
+            ps = m.get("prestress", S.PS_REC)
+            out = set()
+            if ps != S.PS_FREE:
+                out.add("tau0")
+            if ps != S.PS_NONE:
+                out.add("t")              # a close-coiled spring's pitch
+            li = m.get("len_in", S.LIE_N_O)
+            out.update({S.LIE_N_O: ("L0",), S.LIE_L0_O: ("n",),
+                        S.LIE_L0_N: ("o1", "o2")}[li])
+            if m.get("hook1") == m.get("hook2"):
+                out.add("o2")             # o1 = o2 for one hook type
+            if not m.get("calc_on", True):
+                return out
+            calc = m.get("calc")
+            ai = m.get("assy_in", S.AI_L1_L8)
+            from_in = {S.AI_H_L1: "L8", S.AI_H_L8: "L1",
+                       S.AI_L1_L8: "H"}[ai]
+            if calc == S.EXT_DESIGN:
+                dt = m.get("design_type")
+                out.update({"d", "n", "L0", "o1", "o2", "t"})
+                if dt in (S.DT_E_ASSY, S.DT_E_ASSY_HOOK):
+                    out.update({"Dval", from_in})
+                elif dt in (S.DT_E_D, S.DT_E_D_HOOK):
+                    out.update({"L1", "L8", "H"})
+                else:
+                    out.update({"F1", from_in})
+            elif calc == S.CALC_CHECK:
+                out.update({"L1", "L8", "H"})
+            else:
+                out.update({"F1", "F8", from_in})
+            return out
+
+        def _sync_inner(self):
+            m = self.model
+            self._sync_spins()
+            for cb, items, key in (
+                    (self.cb_inst, S.INSTALLED, "installed"),
+                    (self.cb_coil, (S.COIL_RIGHT, S.COIL_LEFT), "coil"),
+                    (self.cb_diain, S.DIAMETER_INPUTS, "dia_in"),
+                    (self.cb_h1, S.HOOKS, "hook1"),
+                    (self.cb_h2, S.HOOKS, "hook2"),
+                    (self.cb_lenin, S.EXT_LENGTH_INPUTS, "len_in"),
+                    (self.cb_calc, S.EXT_CALCS, "calc"),
+                    (self.cb_dt, S.EXT_DESIGN_TYPES, "design_type"),
+                    (self.cb_corr, S.CORRECTIONS, "corr"),
+                    (self.cb_ps, S.PRESTRESS, "prestress"),
+                    (self.cb_ai, S.ASSEMBLY_INPUTS, "assy_in"),
+                    (self.cb_dw, S.DEFLECTION_DESIGNS, "defl_design"),
+                    (self.cb_dd, S.DIAMETER_DESIGNS, "dia_design")):
+                _pick(cb, items, m.get(key))
+            self._sync_shared()
+            calc = m.get("calc")
+            design = calc == S.EXT_DESIGN and m.get("calc_on", True)
+            dt = m.get("design_type")
+            self.cb_dt.setEnabled(design)
+            self.box_load.setEnabled(calc != S.CALC_FORCES)
+            self.box_len.setEnabled(not design)
+            self.cb_ai.setEnabled(not (design and dt in (S.DT_E_D,
+                                                         S.DT_E_D_HOOK))
+                                  and calc != S.CALC_CHECK)
+            # the design types that design the hook choose its type
+            chosen = design and dt in (S.DT_E_ASSY, S.DT_E_D)
+            self.cb_h1.setEnabled(not chosen)
+            self.cb_h2.setEnabled(not chosen)
+            ps = m.get("prestress", S.PS_REC)
+            for w in (self.sp_tau0, self.btn_tau0):
+                w.setEnabled(ps == S.PS_FREE)
+            for w in (self.sp_t, self.btn_t):
+                w.setEnabled(ps == S.PS_NONE)
+            if ps == S.PS_NONE:
+                # no pre-stress, no free-state stress: the locked field
+                # says so without losing a stress typed for Free
+                self.sp_tau0.setValue(0.0)
+            self.sp_otot.setValue(float(m.get("o1", 0.0)) +
+                                  float(m.get("o2", 0.0)))
+            self._sync_more(design and dt in (S.DT_E_D, S.DT_E_D_HOOK),
+                            design and dt in (S.DT_E_ASSY,
+                                              S.DT_E_ASSY_HOOK))
+            self._paint_fields()
+            self._sync_installed()
+
+        # ---- dialogs ---------------------------------------------------
+        def _us_dlg(self):
+            d = _SFactorDlg(self, "us", "Utilization Factor of Material",
+                        "The factor gives a relationship between the "
+                        "torsion stress of the spring in the fully loaded "
+                        "state and the allowable torsion stress, u_s = "
+                        "tau8/tau_A: a reciprocal value of the safety rate. "
+                        "A greater value takes less material and less "
+                        "room for mounting, and secures the spring less. "
+                        "For common operational conditions 0.85 ... 0.95 "
+                        "is recommended; lower values for springs working "
+                        "in aggressive surroundings, at high temperatures "
+                        "or loaded with impacts.",
+                        0.5, 1.0, 0.85, 0.95)
+            d.exec_()
+            return d
+
+        def _tau0_dlg(self):
+            got = self._mean_d()
+            if got is None:
+                return None
+            d, D = got
+            c = D / d
+            lo, mid, hi = S.ext_tau0(c)
+            K = S.correction(self.model.get("corr", S.CORR_WAHL), c)
+            beta = math.pi * d ** 3 / (8.0 * D * K)
+            dl = _SFactorDlg(
+                self, "tau0", "Initial Extension for Specified Diameters",
+                "A cold-coiled extension spring is pre-stressed in the "
+                "coiling: its coils press on one another in the free state, "
+                "and the initial extension F0 = pi d^3 tau0 / (8 D K) has "
+                "to be overcome before they open. For the diameters "
+                "specified (d = %.4g mm, D = %.4g mm, c = %.4g) the "
+                "free-state stress tau0 = 300/c ... 300/c + 60 = %.4g ... "
+                "%.4g MPa is recommended (300/c + 30 = %.4g MPa by the "
+                "formula), an initial extension F0 = %.4g ... %.4g N. "
+                "Springs coiled on automatic machines carry markedly less."
+                % (d, D, c, lo, hi, mid, beta * lo, beta * hi),
+                0.0, max(2.0 * hi, 1.0), lo, hi,
+                label="Free State Stress tau0 (MPa)", dec=2, step=1.0)
+            dl.exec_()
+            return dl
+
+        def _pitch_dlg(self):
+            got = self._mean_d()
+            if got is None:
+                return None
+            d, D = got
+            lo, hi = S.PITCH_LO * D, S.PITCH_HI * D
+            dl = _SFactorDlg(
+                self, "t", "Pitch between Spring Coils",
+                "Without pre-stress the active coils are wound open and the "
+                "spring extends under any force. For the mean diameter D = "
+                "%.4g mm the pitch t = 0.3 D ... 0.4 D = %.4g ... %.4g mm "
+                "is recommended (a design starts from 0.35 D = %.4g mm); "
+                "it has to be at least the wire d = %.4g mm, or the coils "
+                "overlap." % (D, lo, hi, S.PITCH_REC * D, d),
+                0.0, D, lo, hi, label="Coil Pitch t (mm)", dec=3, step=0.1)
+            dl.exec_()
+            return dl
+
+        # ---- the spring at its installed length -----------------------
+        def _geometry(self):
+            """The centreline at the length the spring is built at, for
+            the preview, and a line in the Summary when the spring cannot
+            be modelled there - which OK would otherwise be the first to
+            say."""
+            m = self.model
+            r = self.res if m.get("calc_on", True) else None
+            st = _spre_state(m, r)
+            if isinstance(st, str):
+                self.geo = {"bad": st}
+                return
+            d, D, n, L0, o1, o2, L, free = st
+            g = {"d": d, "D": D, "n": n, "L0": L0, "L": L}
+            self.geo = g
+            # a calculation that failed has said why; the Design tab's
+            # spring it falls back on is no news
+            tell = r is None or not r.get("fatal")
+            if L is None:
+                if tell:
+                    self.msgs.append("The spring cannot be modelled at Max. "
+                                     "Load: %s." % _SPRE_NO_L9)
+                return
+            got = S.ext_path(d, D, n, m.get("hook1", S.HK_FULL), o1,
+                             m.get("hook2", S.HK_FULL), o2, L)
+            if isinstance(got, str):
+                g["why"] = got
+                if tell:
+                    self.msgs.append("The spring cannot be modelled at the "
+                                     "%s: %s." % ("free length" if free else
+                                                  "%s length"
+                                                  % m.get("installed"),
+                                                  got))
+                return
+            g["pts"], g["info"] = got
+
+        # ---- drawing ---------------------------------------------------
+        def _draw(self, cv, p, w, h):
+            m = self.model
+            g = self.geo
+            if not g or "bad" in g:
+                cv._pen(p, PEN_WARN)
+                cv._label_at(p, 6, 14, "no spring - see the Summary of "
+                                       "Messages")
+                return
+            if g["L"] is None:
+                cv._pen(p, PEN_WARN)
+                cv._label_at(p, 6, 14, "the spring has no length at %s"
+                             % m.get("installed"))
+                return
+            if "pts" not in g:
+                cv._pen(p, PEN_WARN)
+                cv._label_at(p, 6, 14, "the spring cannot stand at %.4g mm"
+                             % g["L"])
+                return
+            d, D, n, L0, L = g["d"], g["D"], g["n"], g["L0"], g["L"]
+            pts = g["pts"]
+            sgn = -1.0 if m.get("coil") == S.COIL_LEFT else 1.0
+            xs = [q[0] for q in pts]
+            zs = [q[2] for q in pts]
+            x0, x1 = min(xs) - d, max(xs) + d
+            z0 = min(zs) - 0.5 * d
+            z1 = max(max(zs) + 0.5 * d, L0)
+            k = min((h - 60) / max(z1 - z0, 1e-9),
+                    (w - 80) / max(x1 - x0, 1e-9))
+            cx = 0.5 * w - 0.5 * (x0 + x1) * k
+            yb = h - 14
+
+            def P(x, z):
+                return (cx + x * k, yb - (z - z0) * k)
+            # the free length, dotted: where the end hook's inside is at
+            # rest
+            cv._pen(p, PEN_GHOST, 1.0, True)
+            cv._line(p, P(-0.5 * (D + d), L0), P(0.5 * (D + d), L0))
+            cv._pen(p, PEN_AXIS, 1.0, True)
+            cv._line(p, P(0, z0), P(0, z1))
+            # the insides of the hooks the length is measured between
+            cv._pen(p, PEN_AXIS, 1.0)
+            for z in (0.0, L):
+                cv._line(p, P(-0.3 * D, z), P(0.3 * D, z))
+            # the wire seen from the side, as thick as d: the near half
+            # of every turn bright and the far half dim, which is what
+            # tells a right-hand coil from a left-hand one
+            width = max(1.0, d * k)
+            side = None
+            for i in range(1, len(pts)):
+                a, b = pts[i - 1], pts[i]
+                far = sgn * (a[1] + b[1]) > 0
+                if far is not side:
+                    cv._pen(p, PEN_GHOST if far else PEN_WIRE, width)
+                    side = far
+                cv._line(p, P(a[0], a[2]), P(b[0], b[2]))
+            cv._pen(p, PEN_DIM, 1.0)
+            cv._label_at(p, 6, 14, "%s at %.4g mm (L0 %.4g mm)"
+                         % (m.get("installed"), L, L0))
+            cv._label_at(p, 6, 28, "d %.4g, D %.4g, n %.4g, %s-hand"
+                         % (d, D, n, "left" if sgn < 0 else "right"))
+            cv._label_at(p, 6, 42, "%s / %s" % (m.get("hook1"),
+                                                m.get("hook2")))
+
+        def _ref_draw(self, cv, p, w, h):
+            """An extension spring with a full loop at each end: the free
+            length L0 between the insides of the hooks, the hook lengths
+            o1 and o2, the coiled part L_z, the wire d and the diameter
+            typed."""
+            cx = 0.42 * w
+            R = 0.14 * w
+            dw = max(4.0, 0.022 * w)
+            rl = 0.7 * R
+            yb = h - 84                       # the start hook's inside
+            yt = 36                           # the end hook's inside
+            y1 = yb - 2 * rl                  # the coiled part's ends
+            y2 = yt + 2 * rl
+            coils = 7
+            pitch = (y1 - y2) / float(coils)
+            cv._pen(p, PEN_AXIS, 1.0, True)
+            cv._line(p, (cx, yb + 10), (cx, yt - 10))
+            cv._pen(p, PEN_GHOST, dw)
+            for i in range(coils):
+                y = y1 - i * pitch
+                cv._line(p, (cx + R, y - 0.5 * pitch), (cx - R, y - pitch))
+            cv._pen(p, PEN_WIRE, dw)
+            for i in range(coils):
+                y = y1 - i * pitch
+                cv._line(p, (cx - R, y), (cx + R, y - 0.5 * pitch))
+            # the loops, their centrelines dw/2 off the insides
+            cv._ring(p, cx, yb - rl + 0.5 * dw, rl, rl)
+            cv._ring(p, cx, yt + rl - 0.5 * dw, rl, rl)
+            cv._line(p, (cx - R, y1), (cx - rl, yb - rl + 0.5 * dw))
+            cv._line(p, (cx - R, y2), (cx - rl, yt + rl - 0.5 * dw))
+            cv._pen(p, PEN_DIM, 1.0)
+            xr = cx + R + 3 * dw
+            cv._dim(p, (xr, yb), (xr, yt), "L0")
+            for y in (yb, yt):
+                cv._line(p, (cx, y), (xr + 4, y))
+            xl = cx - R - 3 * dw
+            cv._dim(p, (xl, yb), (xl, y1), "o1", (-22, 4))
+            cv._dim(p, (xl, y1), (xl, y2), "Lz", (-22, 4))
+            cv._dim(p, (xl, y2), (xl, yt), "o2", (-22, 4))
+            yd = y1 - 3.5 * pitch
+            cv._dim(p, (cx + R + dw / 2, yd), (cx + R - dw / 2, yd), "d",
+                    (10, 4))
+            self._ref_diameter(cv, p, cx, R, dw, yb + 30, y1)
+
+    _Ui = {"compression": _SUi, "extension": _EUi}[kind]
+
     class _STask(object):
         """Docked Task-panel host, beside the 3D view where it belongs."""
 
         def __init__(self):
-            self.ui = _SUi(self._done)
+            self.ui = _Ui(self._done)
             self.form = self.ui.root
 
         def _done(self):
@@ -43889,7 +44754,7 @@ def _spr_classes(kind="compression"):
         def __init__(self):
             super(_SDialog, self).__init__(_mw())
             self.setWindowTitle(_SPR_TITLE[kind])
-            self.ui = _SUi(self.close)
+            self.ui = _Ui(self.close)
             v = QW.QVBoxLayout(self)
             v.addWidget(self.ui.root)
             try:
@@ -43897,7 +44762,7 @@ def _spr_classes(kind="compression"):
             except Exception:
                 pass
 
-    return _SUi, _STask, _SDialog
+    return _Ui, _STask, _SDialog
 
 
 class SpringCompression:
@@ -43936,6 +44801,45 @@ class SpringCompression:
         if _cfd_dock(lambda: _STask()):
             return
         _SDialog().show()
+
+
+class SpringExtension:
+    """The Extension Spring Component Generator: the spring placed on an
+    axis and a start plane at its installed length, its wire, diameter,
+    start and end hooks and length, and the three strength calculations
+    of the generator - Extension Spring Design (five design types),
+    Spring Check Calculation and Work Forces Calculation - with the
+    spring pre-stress and the curvature correction."""
+
+    def GetResources(self):
+        return {"Pixmap": _icon("springext"),
+                "MenuText": "Extension Spring",
+                "ToolTip": "Extension Spring Component Generator - the "
+                           "spring placed on an axis and start plane at its "
+                           "installed length, with a half hook, full loop, "
+                           "full loop on side or inside, raised hook or "
+                           "double twisted loop at each end; Extension "
+                           "Spring Design, Spring Check and Work Forces "
+                           "calculations, the spring pre-stress and the "
+                           "stress curvature correction.",
+                "Accel": "S, E"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        if sprmod is None:
+            err("The spring module could not be loaded, so the generator "
+                "cannot open."); return
+        try:
+            _EUi, _ETask, _EDialog = _spr_classes("extension")
+        except Exception as e:
+            err("The extension spring panel could not be built:\n\n%s"
+                % e)
+            return
+        if _cfd_dock(lambda: _ETask()):
+            return
+        _EDialog().show()
 
 
 class ClevisPin:

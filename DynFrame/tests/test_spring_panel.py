@@ -1,15 +1,16 @@
 """Compression Spring Component Generator panel test: build the real panel
 against the Qt stand-in and check it is the generator Inventor's is,
-control for control - the Design tab with the placement (axis, start
-plane, Flip, installed length, coil direction), the wire, the spring
-start and end coils, the length inputs and the diameter; the Calculation
-tab with its three strength calculations, the three design types and
-their options, the curvature correction, the loads, the dimensions, the
-coil rounding, the material with its database lock, the utilization and
-fatigue factor dialogs, the buckling and fatigue checks, the assembly
-dimensions and the More options; the switch that turns the calculation
-off; the Results pane, the Summary of Messages, the preview, and an OK
-that sweeps the right coil in the right place.
+control for control - the Design tab with the Spring Reference Image,
+the placement (axis, start plane, Flip, installed length, coil
+direction), the wire, the spring start and end coils, the length inputs
+and the diameter; the Calculation tab with its three strength
+calculations, the three design types and their options, the curvature
+correction, the loads, the dimensions, the coil rounding, the material
+with its database lock, the utilization and fatigue factor dialogs, the
+buckling and fatigue checks, the assembly dimensions and the More
+options; the switch that turns the calculation off; the Results pane,
+the Summary of Messages, the preview, and an OK that sweeps the right
+coil in the right place.
 
 Run from the repository root:
     python3 DynFrame/tests/test_spring_panel.py
@@ -746,6 +747,39 @@ print("buckling, fatigue    : each check turns its controls on, adds its "
       "rows and verdict; the curve and the life move the limits")
 
 
+def clean_cut(u_, how="closed form"):
+    """Stand in for FreeCAD's boolean, which the stub cannot do: a clean
+    cut of the panel's coil to its seats leaves the closed form's volume
+    of the thinned wire between them; "off" gives a cut half that, "once
+    off" the bad cut first and the clean one after, a number that times
+    the closed form. The coil and length are the builder's: the
+    calculation's, or with it off the Design tab's at the free length
+    (or the Custom one)."""
+    m_ = u_.model
+    if u_.res and not u_.res.get("fatal") and u_.res.get("rows"):
+        rw = u_.res["rows"]
+        d_, D_, n_ = rw["d"], rw["D"], rw["n"]
+        L_ = S.comp_installed_length(m_, u_.res)
+    else:
+        d_, D_, n_, L0_, _t = S.comp_dims(m_)
+        L_ = float(m_.get("Lcustom", L0_)) if m_.get("installed") == \
+            S.INST_CUSTOM else L0_
+    prof_ = S.coil_profile(d_, D_, n_, m_["nz1"], m_["nz2"], m_["nt1"],
+                           m_["nt2"], m_["zo1"], m_["zo2"], L_)[0]
+    want_ = S.coil_volume(prof_, D_, d_ * (1.0 - C._SPR_THIN), 0.0, L_)
+    calls = []
+
+    def vol(_sh):
+        calls.append(1)
+        if isinstance(how, float):
+            return how * want_
+        if how == "off" or (how == "once off" and len(calls) == 1):
+            return 0.5 * want_
+        return want_
+    Shape.VOLUME_OF["common"] = vol
+    return want_
+
+
 # 12 ------------------------------------------------- the calculation off
 u = fresh()
 u.btn_calc_on.setChecked(False)
@@ -771,6 +805,7 @@ doc = FakeDoc()
 FreeCAD.ActiveDocument = doc
 del PART_LOG[:]
 n_closed = closed["n"]
+clean_cut(u)
 u._ok()
 sp_ = [o for o in doc.objs if o.TypeId == "Part::Feature"]
 ck("OK with the calculation off builds the spring", len(sp_) == 1)
@@ -792,6 +827,7 @@ u.sp_Linst.setValue(40.0)
 doc = FakeDoc()
 FreeCAD.ActiveDocument = doc
 del PART_LOG[:]
+clean_cut(u)
 u._ok()
 cyl = [x for x in PART_LOG if isinstance(x, Shape)
        and x.kind == "makeCylinder"]
@@ -991,14 +1027,31 @@ def build(u_):
     return doc_
 
 
-def spline_points():
-    bs = [x for x in PART_LOG if isinstance(x, Shape)
-          and x.kind == "BSplineCurve"]
-    return bs[-1].points if bs else []
+def spine_points(pipe=None):
+    """The centreline a sweep was made along, read back off its spine:
+    the points its edges run through, in order, each once."""
+    if pipe is None:
+        sw = [x for x in PART_LOG if isinstance(x, Shape)
+              and x.kind == "PipeShell"]
+        if not sw:
+            return []
+        pipe = sw[-1]
+    out = []
+    for e in pipe.kids[0].Edges:
+        ps = list(e.points) if e.kind == "BSplineCurve" else \
+            [e.cargs[0], e.cargs[1]]
+        if out and ps and out[-1] == ps[0]:
+            ps = ps[1:]
+        out.extend(ps)
+    return out
+
+
+spline_points = spine_points
 
 
 u = fresh()
 n_closed = closed["n"]
+clean_cut(u)
 doc = build(u)
 objs = [o for o in doc.objs if o.TypeId == "Part::Feature"]
 ck("OK adds one spring", len(objs) == 1, [o.Label for o in doc.objs])
@@ -1016,13 +1069,15 @@ ck("the cylinder keeps the length the spring is installed at, L8",
 ck("from the origin up +Z when nothing is picked",
    tuple(keep.cargs[2]) == (0.0, 0.0, 0.0)
    and tuple(keep.cargs[3]) == (0.0, 0.0, 1.0))
-ck("the coil is a solid pipe swept with the Frenet frame",
-   pipe.cargs == (True, True))
+ck("the coil is a solid pipe swept with the corrected Frenet frame",
+   pipe.cargs == (True, False), pipe.cargs)
 spine, prof_w = pipe.kids[0], pipe.kids[1]
 circ = prof_w.kids[0]
-ck("the wire's section is a circle of d/2 = 1 mm",
-   circ.kind == "Circle" and near(circ.cargs[-1], 1.0), circ.cargs)
-pts = spline_points()
+ck("the ground coil's section is a circle of d/2 less half a per cent - "
+   "its closed coils, which touch, a hair apart for the cut",
+   circ.kind == "Circle" and near(circ.cargs[-1], 1.0 * (1 - 0.005)),
+   circ.cargs)
+pts = spine_points(pipe)
 got = S.coil_profile(2.0, 20.0, 8.0, 1.0, 1.0, 0.5, 0.5, 0.75, 0.75, L8)
 prof = got[0]
 ck("the centreline is the engine's coil profile, point for point",
@@ -1031,9 +1086,19 @@ ck("the centreline is the engine's coil profile, point for point",
        and near(p.z, z) for p, (th, z) in zip(pts, prof)), len(pts))
 ck("every point on the mean radius, 10 mm",
    all(near(math.hypot(p.x, p.y), 10.0) for p in pts))
+edges = spine.Edges
+ck("one spline through them, cut halfway between its points into an edge "
+   "for each - so no edge ends where a seat may meet the wire",
+   len(edges) == len(prof) and all(
+       e.kind == "BSplineCurve" and len(e.points) == 1 for e in edges),
+   (len(edges), len(prof)))
+t0 = edges[0].tangentAt(edges[0].FirstParameter)
+ch = pts[1] - pts[0]
 ck("the section is centred on the first point, square to the coil",
    tuple(circ.cargs[0]) == tuple(pts[0])
-   and tuple(circ.cargs[1]) == tuple(pts[1] - pts[0]))
+   and near(circ.cargs[1].x, t0.x) and near(circ.cargs[1].y, t0.y)
+   and near(circ.cargs[1].z, t0.z)
+   and near(t0.dot(ch), ch.Length), circ.cargs)
 ck("the raw coil runs from 0.5 d - zo d below the seat to as far above L8",
    near(pts[0].z, 1.0 - 1.5) and near(pts[-1].z, L8 + 0.5),
    (pts[0].z, pts[-1].z))
@@ -1059,9 +1124,15 @@ ck("the document is recomputed and the panel closes",
 ck("the Summary says where it was built",
    any("Built the spring at installed length = 28.2 mm (Work Load)" in x
        for x in u.msgs), u.msgs)
+ck("and that the wire is modelled half a per cent thin, and why",
+   "The ground ends are cut flat to the seats; the wire is modelled 0.5 % "
+   "under its diameter (1.99 mm) so that the closed coils, which touch, lie "
+   "a hair apart - FreeCAD cannot cut a solid that touches itself." in
+   u.msgs, u.msgs)
 
 u2 = fresh()
 pick(u2.cb_coil, S.COIL_LEFT)
+clean_cut(u2)
 build(u2)
 lpts = spline_points()
 ck("a left-hand coil is the right-hand one mirrored",
@@ -1074,6 +1145,7 @@ ck("and turns clockwise", ang < 0)
 
 u3 = fresh()
 pick(u3.cb_inst, S.INST_MIN)
+clean_cut(u3)
 doc = build(u3)
 keep = [x for x in PART_LOG if isinstance(x, Shape)
         and x.kind == "makeCylinder"][0]
@@ -1084,6 +1156,7 @@ ck("the installed-length box shows it, read-only",
    and u3.sp_Linst.isReadOnly() and u3.lbl_Linst.text() ==
    "Min. Load Length")
 pick(u3.cb_inst, S.INST_MAX)
+clean_cut(u3)
 doc = build(u3)
 keep = [x for x in PART_LOG if isinstance(x, Shape)
         and x.kind == "makeCylinder"][0]
@@ -1097,12 +1170,78 @@ doc = build(u4)
 o = [x for x in doc.objs if x.TypeId == "Part::Feature"][0]
 ck("ends that are not ground are not cut",
    o.Shape.kind == "PipeShell", o.Shape.kind)
+ck("and keep the wire's own diameter, nothing to part",
+   near(o.Shape.kids[1].kids[0].cargs[-1], 1.0)
+   and not any("under its diameter" in x for x in u4.msgs), u4.msgs)
+u4 = fresh()
+clean_cut(u4, "once off")
+doc = build(u4)
+o = [x for x in doc.objs if x.TypeId == "Part::Feature"][0]
+sw4 = [x for x in PART_LOG if isinstance(x, Shape) and x.kind == "PipeShell"]
+ck("a cut that comes back off the closed form is not kept: the coil is "
+   "swept again with its edges cut at the points, and that cut is",
+   o.Shape.kind == "common" and len(sw4) == 2
+   and o.Shape.kids[0] is sw4[1] and all(
+       len(e.points) == 2 for e in sw4[1].kids[0].Edges), len(sw4))
+u4 = fresh()
+clean_cut(u4, "off")
+doc = build(u4)
+o = [x for x in doc.objs if x.TypeId == "Part::Feature"][0]
+ck("when neither cut checks out the coil is built unground, of the full "
+   "wire, and the Summary says so and how far its ends run past the seats",
+   o.Shape.kind == "PipeShell" and near(o.Shape.kids[1].kids[0].cargs[-1],
+                                        1.0)
+   and any("The ground ends could not be cut (the cut solid's volume is "
+           "-50.00 % off the closed form): the coil was built unground, its "
+           "wire running 1.5 mm past the start seat and 1.5 mm past the "
+           "end one." in x for x in u4.msgs), u4.msgs)
+u4 = fresh()
+clean_cut(u4)
+Shape.INVALID.add("common")
+doc = build(u4)
+Shape.INVALID.discard("common")
+o = [x for x in doc.objs if x.TypeId == "Part::Feature"][0]
+ck("nor is a cut FreeCAD calls invalid kept",
+   o.Shape.kind == "PipeShell" and any(
+       "could not be cut (the cut solid is not valid)" in x
+       for x in u4.msgs), u4.msgs)
+u4 = fresh()
+clean_cut(u4)
+Shape.SOLIDS_OF["common"] = lambda sh: [sh, sh]
+doc = build(u4)
+Shape.SOLIDS_OF.pop("common", None)
+o = [x for x in doc.objs if x.TypeId == "Part::Feature"][0]
+ck("nor one that comes back in two pieces",
+   o.Shape.kind == "PipeShell" and any(
+       "could not be cut (2 solids left)" in x for x in u4.msgs), u4.msgs)
+# How far off is off: the recipe's clean cuts, measured in FreeCAD over
+# 81 springs, came within 0.33 % of the closed form - so 0.35 % has to
+# be kept - and a cut that loses a percent of the wire is a fault.
+for f_, keep_ in ((1.0035, True), (0.9965, True), (1.01, False),
+                  (0.99, False)):
+    u4 = fresh()
+    clean_cut(u4, f_)
+    doc = build(u4)
+    o = [x for x in doc.objs if x.TypeId == "Part::Feature"][0]
+    ck("a cut %+.2f %% off the closed form is %s" % (
+        100.0 * (f_ - 1.0), "kept" if keep_ else "refused"),
+       (o.Shape.kind == "common") is keep_ and (keep_ or any(
+           "%+.2f %% off the closed form" % (100.0 * (f_ - 1.0)) in x
+           for x in u4.msgs)), (o.Shape.kind, u4.msgs[:2]))
+u4 = fresh()
+type_in(u4, "zo2", 0.0)
+clean_cut(u4)
+doc = build(u4)
+o = [x for x in doc.objs if x.TypeId == "Part::Feature"][0]
+ck("one end ground is enough to cut: the other end's seat cuts nothing "
+   "but is cut to all the same", o.Shape.kind == "common", o.Shape.kind)
 
 u5 = fresh()
 select(_SelEx(_Obj("Rod"), [_CFace((0, 5, 5), (1, 0, 0), 9.0)]))
 u5.btn_axis.clicked.emit()
 select(_SelEx(_Obj("Wall"), [_Face((3, 0, 0), (1, 0, 0))]))
 u5.btn_plane.clicked.emit()
+clean_cut(u5)
 doc = build(u5)
 ppts = spline_points()
 L8 = u5.res["rows"]["L8"]
@@ -1117,6 +1256,7 @@ ck("the grinding cylinder stands on the plane, along the axis",
    tuple(keep.cargs[2]) == (3.0, 5.0, 5.0)
    and tuple(keep.cargs[3]) == (1.0, 0.0, 0.0), keep.cargs)
 u5.btn_flip.clicked.emit()
+clean_cut(u5)
 build(u5)
 fpts = spline_points()
 ck("flipped, it rises along -X from the same plane",
@@ -1126,6 +1266,7 @@ ck("flipped, it rises along -X from the same plane",
 u6 = fresh()
 type_in(u6, "F8", 95.0)
 del _warns[:]
+clean_cut(u6)
 doc = build(u6)
 ck("a spring that fails is built if asked",
    len([x for x in doc.objs if x.TypeId == "Part::Feature"]) == 1
@@ -1165,9 +1306,11 @@ ck("a spring that cannot be calculated is not built",
    in messages(u7) and closed["n"] == n_closed)
 u8 = fresh()
 u8.cb_calc.setCurrentIndex(1)
+clean_cut(u8)
 d_ = C._spr_build(None, u8.model, u8.res, {})
 ck("the builder hands back the body when there is no document",
    len(d_[0]) == 1 and d_[0][0].kind == "common")
+Shape.VOLUME_OF.pop("common", None)
 print("build                : OK sweeps the engine's coil on the mean "
       "radius, grinds its ends at the installed length, mirrors a left "
       "hand, stands on the picked plane and axis, writes the sheet")
@@ -1208,7 +1351,44 @@ print("preview              : the coil drawn at the length it is built at, "
       "labelled; refused when it cannot be made")
 
 
-# 16 -------------------------------------------------------------- hosts
+# 16 ---------------------------------------------- spring reference image
+u = fresh()
+ck("the Design tab carries the Spring Reference Image button",
+   "Spring Reference Image" in _texts(_walk(u.root)))
+dlg = u._ref_dlg()
+ck("it opens beside the panel, not over it, and is the same window when "
+   "pressed again", dlg.windowTitle() == "Spring Reference Image"
+   and dlg.isVisible() and u._ref_dlg() is dlg)
+rec = _Rec()
+dlg.image._paint(rec)
+for lab in ("L0", "t", "d", "D"):
+    ck("the image names %s" % lab, lab in rec.texts, rec.texts)
+ck("and says which diameter is typed",
+   "D: Mean Diameter, the diameter typed" in rec.texts, rec.texts)
+lines0 = list(rec.lines)
+pick(u.cb_diain, S.DIA_OUTER)
+rec = _Rec()
+dlg.image._paint(rec)
+ck("Outer: it dimensions the outside diameter D1",
+   "D1" in rec.texts and "D" not in rec.texts and
+   "D1: Outside Diameter, the diameter typed" in rec.texts, rec.texts)
+pick(u.cb_diain, S.DIA_INNER)
+rec = _Rec()
+dlg.image._paint(rec)
+ck("Inner: the inside diameter D2", "D2" in rec.texts
+   and "D2: Inside Diameter, the diameter typed" in rec.texts)
+pick(u.cb_diain, S.DIA_MEAN)
+type_in(u, "d", 2.5)
+type_in(u, "L0", 70.0)
+rec = _Rec()
+dlg.image._paint(rec)
+ck("as Inventor's, it does not follow the wire or the lengths: it is a "
+   "key to the names", rec.lines == lines0)
+print("reference image      : the basic dimensions named, the typed "
+      "diameter dimensioned; it follows the Spring Diameter choice only")
+
+
+# 17 -------------------------------------------------------------- hosts
 t = task_cls()
 ck("the Task panel host builds", t.form is not None)
 ck("and carries its own buttons", t.getStandardButtons() == 0)

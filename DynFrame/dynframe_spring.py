@@ -648,12 +648,13 @@ def _design_ok(m, d, D, n, L0, F1, F8, pitch_band):
     return rows, checks
 
 
-def _preferred_wire(m, D, F8):
+def _preferred_wire(m, D, F8, frac=0.85):
     """The wire the page's formula asks for first:
-    d = 2 (F8 D K/(pi tau8))^(1/3) with tau8 = 0.85 tau_A, solved with the
-    correction factor taken at its own index, then rounded UP to the
-    series (a thinner wire would be stressed past 0.85 tau_A)."""
-    tau = 0.85 * float(m["tauA"])
+    d = 2 (F8 D K/(pi tau8))^(1/3) with tau8 = 0.85 tau_A (0.9 tau_A in
+    the extension spring's F8 design), solved with the correction factor
+    taken at its own index, then rounded UP to the series (a thinner
+    wire would be stressed past that)."""
+    tau = frac * float(m["tauA"])
     if tau <= 0 or F8 <= 0 or D <= 0:
         return None
     meth = m.get("corr", CORR_WAHL)
@@ -1138,4 +1139,1190 @@ def coil_profile(d, D, n, nz1, nz2, nt1, nt2, zo1, zo2, L, per_turn=24):
     z = pts[-1][1]
     info = {"t_active": t, "z_end": z, "turns": total,
             "top": L, "raw_top": L + zo2 * d}
+    return pts, info
+
+
+def _segment_area(r, h):
+    """Area of a disc of radius r beyond the chord at signed distance h
+    from its centre."""
+    if h <= -r:
+        return math.pi * r * r
+    if h >= r:
+        return 0.0
+    return r * r * math.acos(h / r) - h * math.sqrt(r * r - h * h)
+
+
+def coil_volume(prof, D, d, zlo=None, zhi=None, sub=16):
+    """Volume [mm^3] of a wire of diameter d coiled on the mean diameter D
+    along the centreline prof [(theta, z)] (coil_profile's), kept between
+    the planes z = zlo and z = zhi - the seats a ground spring is cut
+    flat to (None: no plane).
+
+    Each step of prof is a helix of its own pitch c = dz/dtheta, of
+    length w |dtheta|, w = sqrt(R^2 + c^2). A plane z = const cuts the
+    wire's circle - square to the wire - along a chord parallel to the
+    principal normal, which on a helix is level, at the distance
+    (z - z_c) w / R from the centre along the binormal. The part kept is
+    then symmetric about the binormal, so the curvature term of a
+    swept circle's volume element, (1 - kappa rho cos phi), integrates
+    out over it exactly as over the whole circle (Pappus), and the
+    volume is the kept area integrated along the wire (Simpson's rule
+    where a plane cuts it)."""
+    R = 0.5 * D
+    r = 0.5 * d
+    lo = -1e300 if zlo is None else zlo
+    hi = 1e300 if zhi is None else zhi
+    tot = 0.0
+    for (t0, z0), (t1, z1) in zip(prof, prof[1:]):
+        dth = t1 - t0
+        if dth == 0.0:
+            continue
+        c = (z1 - z0) / dth
+        w = math.sqrt(R * R + c * c)
+        rise = r * R / w               # how far the circle reaches in z
+        seg = w * abs(dth)
+        if min(z0, z1) - rise >= lo and max(z0, z1) + rise <= hi:
+            tot += math.pi * r * r * seg
+            continue
+        if max(z0, z1) + rise <= lo or min(z0, z1) - rise >= hi:
+            continue
+        acc = 0.0
+        for k in range(sub + 1):
+            zc = z0 + (z1 - z0) * k / sub
+            a = _segment_area(r, (lo - zc) * w / R) - \
+                _segment_area(r, (hi - zc) * w / R)
+            acc += (1 if k in (0, sub) else (4 if k % 2 else 2)) * a
+        tot += acc * seg / (3.0 * sub)
+    return tot
+
+
+# ======================================================= extension
+EXT_DESIGN = "Extension Spring Design"
+EXT_CALCS = (EXT_DESIGN, CALC_CHECK, CALC_FORCES)
+
+# The five design types as the Calculation tab lists them ("->" stands
+# for the page's arrow).
+DT_E_ASSY = "F, Assembly Dimensions -> d, L0, n, D, Hook"
+DT_E_ASSY_HOOK = "F, Assembly Dimensions, Hook -> d, L0, n, D"
+DT_E_D = "F, D -> d, L0, n, Assembly Dimensions, Hook"
+DT_E_D_HOOK = "F, D, Hook -> d, L0, n, Assembly Dimensions"
+DT_E_F8 = "F8, D, Assembly Dimensions, Hook -> d, L0, n, F1"
+EXT_DESIGN_TYPES = (DT_E_ASSY, DT_E_ASSY_HOOK, DT_E_D, DT_E_D_HOOK,
+                    DT_E_F8)
+
+# "Spring Prestress". The pages name two entries of its drop-down list:
+# "Without Pre-stress" (the Design tab's Coil Pitch is enabled only with
+# it) and "Free Pre-stress" (the Free State Stress field is enabled only
+# with it). The design procedure speaks of "the tau0 stress according to
+# the formula" - tau0 = 300/c + 30 MPa - so a spring pre-stressed by the
+# formula is the third entry; no page this module was written from
+# prints its name, and "Recommended Pre-stress" is this module's.
+PS_NONE = "Without Pre-stress"
+PS_REC = "Recommended Pre-stress"
+PS_FREE = "Free Pre-stress"
+PRESTRESS = (PS_NONE, PS_REC, PS_FREE)
+
+# "Most frequently used hooks of extension springs", in the hook page's
+# order, and the entry the Design tab adds for an end with no hook.
+HK_HALF = "Half hook"
+HK_FULL = "Full loop"
+HK_SIDE = "Full loop on side"
+HK_INSIDE = "Full loop inside"
+HK_RAISED = "Raised hook"
+HK_DOUBLE = "Double twisted full loop"
+HK_DOUBLE_SIDE = "Double twisted full loop on side"
+HK_NONE = "Non-specified"
+HOOKS = (HK_HALF, HK_FULL, HK_SIDE, HK_INSIDE, HK_RAISED, HK_DOUBLE,
+         HK_DOUBLE_SIDE, HK_NONE)
+# "The basic hook type is selected by first investigating the full loop,
+# then the full loop inside, and then other types of hooks."
+HOOK_ORDER = (HK_FULL, HK_INSIDE, HK_HALF, HK_SIDE, HK_RAISED, HK_DOUBLE,
+              HK_DOUBLE_SIDE)
+
+LIE_N_O = "n, o -> L0"
+LIE_L0_O = "L0, o -> n"
+LIE_L0_N = "L0, n -> o"
+EXT_LENGTH_INPUTS = (LIE_N_O, LIE_L0_O, LIE_L0_N)
+
+COIL_GAP = 1.03                    # L_z = 1.03 (n + 1) d, pre-stressed
+PITCH_LO, PITCH_REC, PITCH_HI = 0.30, 0.35, 0.40   # t/D, no pre-stress
+
+# The hook page's recommended heights. Where it gives a band the band is
+# used; where it writes "o ~ D2" or "o ~ D", this module reads +-10 %.
+# Every band is cut to the design's d <= o <= 30 d.
+HOOK_APPROX = 0.10
+_HOOK_BAND = {
+    HK_HALF: ((0.55, "D2"), (0.80, "D2")),
+    HK_FULL: ((0.80, "D2"), (1.10, "D2")),
+    HK_SIDE: ((1.0 - HOOK_APPROX, "D2"), (1.0 + HOOK_APPROX, "D2")),
+    HK_INSIDE: ((1.05, "D2"), (1.20, "D2")),
+    HK_RAISED: ((1.20, "D2"), (30.0, "d")),
+    HK_DOUBLE: ((1.0 - HOOK_APPROX, "D"), (1.0 + HOOK_APPROX, "D")),
+    HK_DOUBLE_SIDE: ((1.0 - HOOK_APPROX, "D2"),
+                     (1.0 + HOOK_APPROX, "D2")),
+    HK_NONE: ((1.0, "d"), (30.0, "d")),
+}
+HOOK_RULE = {
+    HK_HALF: "o = 0.55 ... 0.8 D2", HK_FULL: "o = 0.8 ... 1.1 D2",
+    HK_SIDE: "o ~ D2", HK_INSIDE: "o = 1.05 ... 1.2 D2",
+    HK_RAISED: "o = 1.2 D2 ... 30 d", HK_DOUBLE: "o ~ D",
+    HK_DOUBLE_SIDE: "o ~ D2", HK_NONE: "d <= o <= 30 d",
+}
+
+
+def ext_tau0(c):
+    """(low, formula, high) free-state stress [MPa] of a pre-stressed
+    spring of index c: tau0 = 300/c + 30, recommended 300/c ... 300/c +
+    60."""
+    b = 300.0 / c
+    return b, b + 30.0, b + 60.0
+
+
+def hook_band(kind, d, D):
+    """(lo, hi): the hook height o the hook page recommends for the type,
+    within the design's d <= o <= 30 d (empty when lo > hi)."""
+    ref = {"D2": D - d, "D": D, "d": d}
+    (f1, r1), (f2, r2) = _HOOK_BAND.get(kind, _HOOK_BAND[HK_NONE])
+    return max(f1 * ref[r1], d), min(f2 * ref[r2], 30.0 * d)
+
+
+def hook_target(kind, d, D):
+    """The height a design gives a hook when nothing else fixes it: the
+    middle of the type's band."""
+    lo, hi = hook_band(kind, d, D)
+    return 0.5 * (lo + hi)
+
+
+def hook_dev_length(kind, o, d, D):
+    """Developed wire length of ONE hook: half the page's l0, which it
+    prints for the spring's two hooks of a type together (a full loop's
+    2 (pi D - 2 d) is two loops of about pi D each)."""
+    pi = math.pi
+    if kind == HK_HALF:
+        both = pi * D + 4.0 * o - 2.0 * D - 2.0 * d
+    elif kind in (HK_FULL, HK_SIDE):
+        both = 2.0 * (pi * D - 2.0 * d)
+    elif kind == HK_INSIDE:
+        both = 2.0 * (pi * D - d)
+    elif kind == HK_RAISED:
+        both = pi * D + 2.0 * o - D + 3.0 * d
+    elif kind in (HK_DOUBLE, HK_DOUBLE_SIDE):
+        both = 4.0 * pi * D
+    else:
+        both = 0.0
+    return 0.5 * both
+
+
+def split_hooks(h1, h2, O, d, D):
+    """(o1, o2) from their sum O. Hooks of one type get the same height
+    (the page: "If you select the same hook type of both spring ends
+    their lengths are the same"); hooks of two types are each put at the
+    same place within their own recommended band."""
+    if h1 == h2:
+        return 0.5 * O, 0.5 * O
+    a1, b1 = hook_band(h1, d, D)
+    a2, b2 = hook_band(h2, d, D)
+    w = (b1 - a1) + (b2 - a2)
+    lam = (O - a1 - a2) / w if w > 1e-12 else 0.5
+    o1 = min(max(a1 + lam * (b1 - a1), 0.0), max(O, 0.0))
+    return o1, O - o1
+
+
+def coiled_length(pre, d, n, t):
+    """L_z: 1.03 (n + 1) d with initial tension, t n + d without."""
+    return COIL_GAP * (n + 1.0) * d if pre else t * n + d
+
+
+def ext_defaults():
+    mat = material(MAT_PATENTED)
+    return {
+        "kind": "extension",
+        # Design tab
+        "installed": INST_WORK, "Lcustom": 80.0, "coil": COIL_RIGHT,
+        "d": 2.0, "dia_in": DIA_MEAN, "Dval": 16.0,
+        "hook1": HK_FULL, "o1": 13.0, "hook2": HK_FULL, "o2": 13.0,
+        "len_in": LIE_N_O, "L0": 58.96, "n": 15.0, "t": 5.6,
+        # Calculation tab
+        "calc": CALC_CHECK, "design_type": DT_E_ASSY, "corr": CORR_WAHL,
+        "prestress": PS_REC, "tau0": 67.5,
+        "F1": 30.0, "F8": 100.0,
+        "assy_in": AI_L1_L8, "L1": 66.0, "L8": 93.0, "H": 27.0,
+        "round": 0.5,
+        "mat": MAT_PATENTED, "mat_db": True,
+        "su": mat["su"], "tauA": mat["tauA_f"] * mat["su"],
+        "G": mat["G"], "rho": mat["rho"], "us": 0.9,
+        # More
+        "defl_design": DW_NONE, "Hmin": 20.0, "Hmax": 40.0, "Hreq": 30.0,
+        "dia_design": DD_NONE, "D2min": 10.0, "D1max": 25.0,
+        "Dreq": 16.0,
+    }
+
+
+def ext_assembly(m):
+    """(L1, L8, H) from the Assembly Dimensions inputs, or a message. An
+    extension spring is the longer under the greater load: H = L8 - L1."""
+    ai = m.get("assy_in", AI_L1_L8)
+    L1 = float(m.get("L1", 0.0))
+    L8 = float(m.get("L8", 0.0))
+    H = float(m.get("H", 0.0))
+    if ai == AI_H_L1:
+        L8 = L1 + H
+    elif ai == AI_H_L8:
+        L1 = L8 - H
+    else:
+        H = L8 - L1
+    if H <= 0:
+        return ("The working deflection H = L8 - L1 = %.4g mm must be "
+                "positive: the fully loaded extension spring is the longer "
+                "one." % H)
+    if L1 <= 0:
+        return "The pre loaded length L1 must be positive."
+    return L1, L8, H
+
+
+def ext_free_stress(m, c):
+    """tau0 [MPa] of the Spring Prestress setting for index c."""
+    ps = m.get("prestress", PS_REC)
+    if ps == PS_NONE:
+        return 0.0
+    if ps == PS_FREE:
+        return float(m.get("tau0", 0.0))
+    return ext_tau0(c)[1]
+
+
+def ext_lengths(m, d, D):
+    """Resolve the Spring Length inputs - two of L0, n and the hook
+    heights give the third. Returns (L0, n, o1, o2) or a message."""
+    pre = m.get("prestress", PS_REC) != PS_NONE
+    t = float(m.get("t", 0.0))
+    if not pre and t <= 0:
+        return "The coil pitch t must be positive."
+    li = m.get("len_in", LIE_N_O)
+    n = float(m.get("n", 0.0))
+    L0 = float(m.get("L0", 0.0))
+    o1 = float(m.get("o1", 0.0))
+    o2 = float(m.get("o2", 0.0))
+    h1 = m.get("hook1", HK_FULL)
+    h2 = m.get("hook2", HK_FULL)
+    if h1 == h2:
+        o2 = o1
+    if li == LIE_L0_O:
+        Lz = L0 - o1 - o2
+        n = (Lz / (COIL_GAP * d) - 1.0) if pre else (Lz - d) / t
+    else:
+        if n <= 0:
+            return "The number of active coils n must be positive."
+        if li == LIE_N_O:
+            L0 = coiled_length(pre, d, n, t) + o1 + o2
+        else:
+            o1, o2 = split_hooks(h1, h2, L0 - coiled_length(pre, d, n, t),
+                                 d, D)
+    return L0, n, o1, o2
+
+
+def ext_dims(m):
+    """(d, D, n, L0, o1, o2, t) of the Design tab, or a message; t is the
+    pitch of the coiled part (the typed one without pre-stress)."""
+    d = float(m.get("d", 0.0))
+    if d <= 0:
+        return "The wire diameter d must be positive."
+    D = mean_diameter(m.get("dia_in", DIA_MEAN), float(m.get("Dval", 0)), d)
+    if D <= d:
+        return ("The mean diameter %.4g mm is not larger than the wire "
+                "%.4g mm: there is no coil." % (D, d))
+    got = ext_lengths(m, d, D)
+    if isinstance(got, str):
+        return got
+    L0, n, o1, o2 = got
+    if n <= 0:
+        return ("The free length leaves no room for active coils: "
+                "n = %.4g." % n)
+    pre = m.get("prestress", PS_REC) != PS_NONE
+    t = float(m.get("t", 0.0))
+    Lz = coiled_length(pre, d, n, t)
+    if o1 < -1e-9 or o2 < -1e-9:
+        return ("The free length L0 = %.4g mm is shorter than the coiled "
+                "part L_z = %.4g mm and the hooks need: o1 = %.4g, o2 = "
+                "%.4g mm - a hook cannot be negative." % (L0, Lz, o1, o2))
+    if not pre and t < d - 1e-9:
+        return ("The coil pitch t = %.4g mm is under the wire d = %.4g mm: "
+                "the coils would overlap." % (t, d))
+    return d, D, n, L0, max(o1, 0.0), max(o2, 0.0), \
+        (t if not pre else (Lz - d) / n)
+
+
+def ext_state(m, d, D, n, L0, o1, o2, t, F1, F8):
+    """Every output of the page's "Calculation of spring output
+    parameters" for one spring and its two working forces, with the
+    check. rows: values; checks: name -> (ok, message)."""
+    G = float(m["G"])
+    rho = float(m["rho"])
+    tauA = float(m["tauA"])
+    us = float(m["us"])
+    pre = m.get("prestress", PS_REC) != PS_NONE
+    c = D / d
+    K = correction(m.get("corr", CORR_WAHL), c)
+    k = axial_rate(G, d, D, n)
+    tau0 = ext_free_stress(m, c)
+    beta = math.pi * d ** 3 / (8.0 * D * K)      # force per MPa
+    F0 = beta * tau0
+    Lz = coiled_length(pre, d, n, t)
+    # under a force below F0 a pre-stressed spring does not open
+    s1 = max(F1 - F0, 0.0) / k
+    s8 = max(F8 - F0, 0.0) / k
+    F9 = beta * tauA
+    h1 = m.get("hook1", HK_FULL)
+    h2 = m.get("hook2", HK_FULL)
+    l = 3.2 * D * n + hook_dev_length(h1, o1, d, D) + \
+        hook_dev_length(h2, o2, d, D)
+    tau8 = shear_stress(F8, D, d, K)
+    rows = {
+        "c": c, "D": D, "D1": D + d, "D2": D - d,
+        "K": K, "k": k, "Lz": Lz, "s1": s1, "s8": s8, "F0": F0, "F9": F9,
+        "tau1": shear_stress(F1, D, d, K), "tau8": tau8,
+        "f": surge_frequency(d, D, n, G, rho),
+        "W8": (F8 + F0) * s8 / 2000.0,
+        "l": l, "m": wire_mass(l, d, rho),
+        "ko1": o1 / (D - d), "ko2": o2 / (D - d),
+        "L0": L0, "L1": L0 + s1, "L8": L0 + s8, "H": s8 - s1,
+        "F1": F1, "F8": F8, "n": n, "d": d, "o1": o1, "o2": o2, "t": t,
+        "tauA": tauA, "us_tauA": us * tauA,
+    }
+    if pre:
+        rows["tau0"] = tau0
+    checks = {}
+    ok = tau8 <= us * tauA * (1 + 1e-12)
+    checks["strength"] = (
+        ok, "Max. load stress tau8 = %.4g MPa %s the allowable u_s tau_A = "
+        "%.4g x %.4g = %.4g MPa." % (tau8, "is within" if ok else
+                                     "EXCEEDS", us, tauA, us * tauA))
+    if F9 > F0 * (1 + 1e-12):
+        rows["s9"] = (F9 - F0) / k
+        rows["L9"] = L0 + rows["s9"]
+    else:
+        checks["limit"] = (
+            False, "The initial tension F0 = %.4g N is not below the spring "
+            "limit force F9 = %.4g N: the free-state stress tau0 = %.4g MPa "
+            "is not below the allowable tau_A = %.4g MPa, so the spring is "
+            "over-stressed at rest and has no limit deflection."
+            % (F0, F9, tau0, tauA))
+    return rows, checks
+
+
+def ext_warnings(m, rows):
+    """The page's recommended geometry and the hook page's ranges,
+    reported rather than enforced on a spring that is checked."""
+    out = []
+    c, D, d = rows["c"], rows["D"], rows["d"]
+    L0, n = rows["L0"], rows["n"]
+    if c < 4 or c > 16:
+        out.append("Spring index c = D/d = %.4g is outside the recommended "
+                   "4 ... 16." % c)
+    if n < 2:
+        out.append("Active coils n = %.4g is under the recommended 2." % n)
+    if L0 < D:
+        out.append("Free length L0 = %.4g mm is shorter than the mean "
+                   "diameter D = %.4g mm (the design asks for L0 >= D)."
+                   % (L0, D))
+    if L0 > SA_MIN_INCH:
+        out.append("Free length L0 = %.4g mm is over the 31.5 in (800.1 mm) "
+                   "the page sets." % L0)
+    if rows["F0"] >= rows["F8"] * (1 - 1e-12):
+        out.append("The initial tension F0 = %.4g N is not below the max. "
+                   "load F8 = %.4g N: the spring does not open under its "
+                   "working loads at all, it stays at its free length (L1 "
+                   "= L8 = L0 = %.4g mm)." % (rows["F0"], rows["F8"], L0))
+    elif rows["F0"] > rows["F1"] * (1 + 1e-12) + 1e-12:
+        out.append("The initial tension F0 = %.4g N is above the min. load "
+                   "F1 = %.4g N: under F1 the spring does not open, it "
+                   "stays at its free length (L1 = L0 = %.4g mm)."
+                   % (rows["F0"], rows["F1"], L0))
+    ps = m.get("prestress", PS_REC)
+    if ps == PS_FREE:
+        lo, mid, hi = ext_tau0(c)
+        t0 = rows["tau0"]
+        if t0 < lo - 1e-9 or t0 > hi + 1e-9:
+            out.append("Free-state stress tau0 = %.4g MPa is outside the "
+                       "recommended 300/c ... 300/c + 60 = %.4g ... %.4g "
+                       "MPa." % (t0, lo, hi))
+    elif ps == PS_NONE:
+        t = rows["t"]
+        if t < PITCH_LO * D - 1e-9 or t > PITCH_HI * D + 1e-9:
+            out.append("Pitch t = %.4g mm is outside the recommended "
+                       "0.3 D ... 0.4 D = %.4g ... %.4g mm."
+                       % (t, PITCH_LO * D, PITCH_HI * D))
+    for tag, hk, o in (("Start", m.get("hook1", HK_FULL), rows["o1"]),
+                       ("End", m.get("hook2", HK_FULL), rows["o2"])):
+        if hk == HK_NONE and o <= 1e-9:
+            continue                             # a natural end
+        lo, hi = hook_band(hk, d, D)
+        if o < lo - 1e-9 or o > hi + 1e-9:
+            out.append("%s hook (%s): height o = %.4g mm is outside its "
+                       "recommended %.4g ... %.4g mm (%s, and d <= o <= "
+                       "30 d)." % (tag, hk.lower(), o, lo, hi,
+                                   HOOK_RULE[hk]))
+        if hk == HK_HALF and (d > 6.3 or D < 3.15 or c < 9):
+            out.append("%s hook: half hooks are usually made with d <= 6.3 "
+                       "mm, D >= 3.15 mm and c >= 9." % tag)
+        if hk == HK_INSIDE and (d > 10 or c < 7):
+            out.append("%s hook: full loops inside are usually made with "
+                       "d <= 10 mm and c >= 7." % tag)
+        if hk == HK_RAISED and (d < 0.5 or d > 4 or o > 100):
+            out.append("%s hook: raised hooks are usually made with d = "
+                       "0.5 ... 4 mm and o <= 100 mm." % tag)
+    return out
+
+
+# ------------------------------------------------------ the design
+def _ext_free(m, d, D, corrected):
+    """(x0, lo, hi) of a design pass's free parameter x - the free-state
+    stress tau0 of a pre-stressed spring, the pitch t of one without:
+    the value the page prefers, and the range a corrected pass may move
+    it in. A stress the user typed (Free Pre-stress) is not moved."""
+    ps = m.get("prestress", PS_REC)
+    if ps == PS_FREE:
+        v = float(m.get("tau0", 0.0))
+        return v, v, v
+    if ps == PS_NONE:
+        lo, x0, hi = PITCH_LO * D, PITCH_REC * D, PITCH_HI * D
+    else:
+        lo, x0, hi = ext_tau0(D / d)
+    return (x0, lo, hi) if corrected else (x0, x0, x0)
+
+
+def _ext_eval(m, dt, d, D, n, ha, hb, x, F1, F8, L1, L8):
+    """One candidate of a design at the free parameter x. Returns
+    (record, margins) - the candidate passes when every margin is >= 0,
+    and each margin is linear in x, which is what lets a corrected pass
+    find its x exactly - or (None, None) for a candidate no x can save."""
+    pre = m.get("prestress", PS_REC) != PS_NONE
+    c = D / d
+    if c < 4.0 - 1e-9 or c > 16.0 + 1e-9 or n < 2.0 - 1e-9:
+        return None, None
+    a1, b1 = hook_band(ha, d, D)
+    a2, b2 = hook_band(hb, d, D)
+    if a1 > b1 + 1e-12 or a2 > b2 + 1e-12:
+        return None, None
+    K = correction(m.get("corr", CORR_WAHL), c)
+    k = axial_rate(float(m["G"]), d, D, n)
+    beta = math.pi * d ** 3 / (8.0 * D * K)
+    tau0 = x if pre else 0.0
+    t = None if pre else x
+    F0 = beta * tau0
+    Lz = coiled_length(pre, d, n, t)
+    g = [float(m["us"]) * float(m["tauA"]) - shear_stress(F8, D, d, K)]
+    if dt in (DT_E_D, DT_E_D_HOOK):
+        o1, o2 = hook_target(ha, d, D), hook_target(hb, d, D)
+        L0 = Lz + o1 + o2
+        L1 = L0 + (F1 - F0) / k
+        L8 = L0 + (F8 - F0) / k
+    else:
+        if dt == DT_E_F8:
+            L0 = L8 - (F8 - F0) / k
+            F1 = F0 + (L1 - L0) * k
+        else:
+            L0 = L1 - (F1 - F0) / k
+        O = L0 - Lz
+        g += [O - a1 - a2, b1 + b2 - O]
+        o1, o2 = split_hooks(ha, hb, O, d, D)
+    g += [F1 - F0, L0 - D, SA_MIN_INCH - L0]
+    if not pre:
+        g.append(t - d)
+    rec = {"d": d, "D": D, "n": n, "L0": L0, "F1": F1, "F8": F8,
+           "L1": L1, "L8": L8, "H": L8 - L1, "hook1": ha, "hook2": hb,
+           "o1": o1, "o2": o2, "tau0": tau0, "F0": F0,
+           "t": t if not pre else (Lz - d) / n}
+    return rec, g
+
+
+def _fit(ga, gb, lo, hi, x0):
+    """The x nearest x0 within [lo, hi] at which every margin is >= 0,
+    from the margins at the two ends (each linear in x), or None."""
+    xa, xb = lo, hi
+    for u, v in zip(ga, gb):
+        s = (v - u) / (hi - lo)
+        if s == 0.0:
+            if u < -1e-9:
+                return None
+            continue
+        r_ = lo - u / s
+        if s > 0:
+            xa = max(xa, r_)
+        else:
+            xb = min(xb, r_)
+    if xa > xb + 1e-12:
+        return None
+    return min(max(x0, xa), xb)
+
+
+def _ext_try(m, dt, d, D, n, ha, hb, F1, F8, L1, L8, corrected):
+    x0, lo, hi = _ext_free(m, d, D, corrected)
+    x = x0
+    if hi > lo:
+        ga = _ext_eval(m, dt, d, D, n, ha, hb, lo, F1, F8, L1, L8)[1]
+        if ga is None:
+            return None
+        gb = _ext_eval(m, dt, d, D, n, ha, hb, hi, F1, F8, L1, L8)[1]
+        x = _fit(ga, gb, lo, hi, x0)
+        if x is None:
+            return None
+    rec, g = _ext_eval(m, dt, d, D, n, ha, hb, x, F1, F8, L1, L8)
+    if rec is None or min(g) < -1e-7:
+        return None
+    rec["x"] = x
+    return rec
+
+
+_HOOK_PLURAL = {
+    HK_HALF: "half hooks", HK_FULL: "full loops",
+    HK_SIDE: "full loops on side", HK_INSIDE: "full loops inside",
+    HK_RAISED: "raised hooks", HK_DOUBLE: "double twisted full loops",
+    HK_DOUBLE_SIDE: "double twisted full loops on side",
+    HK_NONE: "non-specified ends",
+}
+
+
+def hooks_text(ha, hb):
+    """The two hooks named for a sentence: "full loops", or "a half hook
+    and a full loop"."""
+    if ha == hb:
+        return _HOOK_PLURAL.get(ha, ha.lower())
+    return "a %s and a %s" % (ha.lower(), hb.lower())
+
+
+def _ext_walk(m, dt, corrected):
+    """One pass of a design: wires from the smallest up (after the one
+    the page's formula prefers, where there is one), then the hook types
+    in the page's order where the design chooses the hook, then coils
+    from the fewest up - so the spring found has the least wire, the
+    first basic hook type that fits it, and the least coils."""
+    G = float(m["G"])
+    step = float(m.get("round", 0.5)) or 0.5
+    pre = m.get("prestress", PS_REC) != PS_NONE
+    F1 = float(m.get("F1", 0.0))
+    F8 = float(m.get("F8", 0.0))
+    us_tA = float(m["us"]) * float(m["tauA"])
+    meth = m.get("corr", CORR_WAHL)
+    if dt in (DT_E_ASSY, DT_E_D):
+        pairs = [(h, h) for h in HOOK_ORDER]
+    else:
+        pairs = [(m.get("hook1", HK_FULL), m.get("hook2", HK_FULL))]
+    found = []
+
+    def lz_low(d, D, n):
+        # the shortest coiled part any x of this pass gives
+        return coiled_length(pre, d, n, _ext_free(m, d, D, corrected)[1])
+
+    if dt in (DT_E_ASSY, DT_E_ASSY_HOOK):
+        L1, L8, H = ext_assembly(m)
+        k = (F8 - F1) / H
+        dd = m.get("dia_design", DD_NONE)
+        want = float(m.get("Dreq", 0.0))
+        ranged = dd == DD_RANGE
+        for d in wire_series():
+            nmax = G * d / (512.0 * k)          # D >= 4 d
+            if nmax < 2.0 - 1e-9:
+                continue
+            done = False
+            for ha, hb in pairs:
+                cands = []
+                n = round_coils(2.0, step)
+                while n <= nmax + 1e-9:
+                    D = (G * d ** 4 / (8.0 * k * n)) ** (1.0 / 3.0)
+                    # L0 <= L1 and both hooks are at least d: past this
+                    # no more coils can help
+                    if lz_low(d, D, n) + 2.0 * d > L1 + 1e-9:
+                        break
+                    rec = _ext_try(m, dt, d, D, n, ha, hb, F1, F8, L1, L8,
+                                   corrected)
+                    if rec and dd == DD_MIN and \
+                            D - d < float(m["D2min"]) - 1e-9:
+                        rec = None
+                    if rec and dd == DD_MAX and \
+                            D + d > float(m["D1max"]) + 1e-9:
+                        rec = None
+                    if rec:
+                        cands.append(rec)
+                        if not ranged:
+                            break
+                    n += step
+                if cands:
+                    done = _settle(cands, found, ranged, "D", want)
+                    break
+            if done:
+                break
+        if not found:
+            return ("No spring of the wire series (%.4g ... %.4g mm) carries "
+                    "F1 = %.4g / F8 = %.4g N between L1 = %.4g and L8 = %.4g "
+                    "mm with %s within the design conditions."
+                    % (WIRE_MIN, WIRE_MAX, F1, F8, L1, L8,
+                       "any basic hook type" if dt == DT_E_ASSY else
+                       hooks_text(*pairs[0])))
+        return _best(found, ranged, "D", want)
+
+    D0 = mean_diameter(m.get("dia_in", DIA_MEAN), float(m.get("Dval", 0)),
+                       float(m.get("d", 1.0)))
+
+    def coil_D(d):
+        if m.get("dia_in", DIA_MEAN) == DIA_MEAN:
+            return D0
+        return mean_diameter(m.get("dia_in"), float(m.get("Dval", 0)), d)
+
+    def wire_ok(d, Dd):
+        if Dd <= d:
+            return False
+        c = Dd / d
+        if c < 4 - 1e-9 or c > 16 + 1e-9:
+            return False
+        return shear_stress(F8, Dd, d, correction(meth, c)) <= us_tA
+
+    if dt in (DT_E_D, DT_E_D_HOOK):
+        dw = m.get("defl_design", DW_NONE)
+        want = float(m.get("Hreq", 0.0))
+        ranged = dw == DW_RANGE
+        for d in _wires_first(_preferred_wire(m, D0, F8, 0.85)):
+            Dd = coil_D(d)
+            if not wire_ok(d, Dd):
+                continue
+            Hn = (F8 - F1) * 8.0 * Dd ** 3 / (G * d ** 4)   # H = n Hn
+            n0 = 2.0
+            if dw == DW_MIN:
+                n0 = max(n0, float(m["Hmin"]) / Hn)
+            done = False
+            for ha, hb in pairs:
+                cands = []
+                n = round_coils(n0, step)
+                for _ in range(4000):
+                    H = Hn * n
+                    if dw == DW_MAX and H > float(m["Hmax"]) + 1e-9:
+                        break                      # H only grows with n
+                    if lz_low(d, Dd, n) > SA_MIN_INCH:
+                        break
+                    rec = _ext_try(m, dt, d, Dd, n, ha, hb, F1, F8, 0.0,
+                                   0.0, corrected)
+                    if rec:
+                        cands.append(rec)
+                        if not ranged or H >= want - 1e-9:
+                            break
+                    n += step
+                if cands:
+                    done = _settle(cands, found, ranged, "H", want)
+                    break
+            if done:
+                break
+        if not found:
+            return ("No spring of the wire series carries F1 = %.4g / F8 = "
+                    "%.4g N on a coil of D = %.4g mm with %s within the "
+                    "design conditions%s."
+                    % (F1, F8, D0, "any basic hook type" if dt == DT_E_D
+                       else hooks_text(*pairs[0]),
+                       "" if dw == DW_NONE else
+                       " and the working deflection asked for"))
+        return _best(found, ranged, "H", want)
+
+    # DT_E_F8: the maximum force, the diameter, the assembly dimensions
+    # and the hooks
+    L1, L8, H = ext_assembly(m)
+    ha, hb = pairs[0]
+    for d in _wires_first(_preferred_wire(m, D0, F8, 0.9)):
+        Dd = coil_D(d)
+        if not wire_ok(d, Dd):
+            continue
+        n = round_coils(2.0, step)
+        for _ in range(4000):
+            if lz_low(d, Dd, n) + 2.0 * d > L8 + 1e-9:
+                break
+            rec = _ext_try(m, dt, d, Dd, n, ha, hb, 0.0, F8, L1, L8,
+                           corrected)
+            if rec:
+                found.append(rec)
+                break
+            n += step
+        if found:
+            break
+    if not found:
+        return ("No spring of the wire series carries F8 = %.4g N on a coil "
+                "of D = %.4g mm between L1 = %.4g and L8 = %.4g mm with %s "
+                "within the design conditions."
+                % (F8, D0, L1, L8, hooks_text(ha, hb)))
+    return found[0]
+
+
+def ext_design(m):
+    """The five design procedures of "Spring Design Calculation".
+
+    A pre-stressed spring is designed first with the free-state stress of
+    the formula, one without pre-stress with the pitch t = 0.35 D; when
+    no wire gives a spring that way, the page repeats the design "with
+    the corrected stress value in a free state within the recommended
+    range" (or the corrected pitch within 0.3 D ... 0.4 D): each
+    candidate then takes the value nearest the preferred one that makes
+    it pass. Returns the designed spring's record ('corrected' says
+    whether the second pass found it) or a message."""
+    dt = m.get("design_type", DT_E_ASSY)
+    F1 = float(m.get("F1", 0.0))
+    F8 = float(m.get("F8", 0.0))
+    if F8 <= 0:
+        return "The maximum working force F8 must be positive."
+    if dt != DT_E_F8 and (F1 < 0 or F1 >= F8):
+        return ("The working forces must satisfy 0 <= F1 < F8 (F1 = %.4g, "
+                "F8 = %.4g N)." % (F1, F8))
+    if dt in (DT_E_ASSY, DT_E_ASSY_HOOK, DT_E_F8):
+        asm = ext_assembly(m)
+        if isinstance(asm, str):
+            return asm
+    passes = (False,) if m.get("prestress", PS_REC) == PS_FREE \
+        else (False, True)
+    got = None
+    for corrected in passes:
+        got = _ext_walk(m, dt, corrected)
+        if not isinstance(got, str):
+            got["corrected"] = corrected
+            return got
+    return got
+
+
+EXT_ROWS = (
+    ("K", "Wahl Correction Factor", "Kw", "-"),
+    ("k", "Spring Constant", "k", "N/mm"),
+    ("Lz", "Length of Coiled Spring Part", "Lz", "mm"),
+    ("L9", "Theoretic Limit Length of Spring", "L9", "mm"),
+    ("s1", "Min. Load Spring Deflection", "s1", "mm"),
+    ("s8", "Total Spring Deflection", "s8", "mm"),
+    ("s9", "Limit Spring Deflection", "s9", "mm"),
+    ("F0", "Initial Extension", "F0", "N"),
+    ("F9", "Spring Limit Force", "F9", "N"),
+    ("tau1", "Min. Load Stress", "tau1", "MPa"),
+    ("tau8", "Max. Load Stress", "tau8", "MPa"),
+    ("f", "Natural Frequency of Spring Surge", "f", "Hz"),
+    ("W8", "Deformation Energy", "W8", "J"),
+    ("l", "Developed Wire Length", "l", "mm"),
+    ("m", "Spring Mass", "m", "kg"),
+)
+EXT_EXTRA = (
+    ("tau0", "Free State Stress", "tau0", "MPa"),
+    ("ko1", "Start Hook Height Factor", "ko1", "-"),
+    ("ko2", "End Hook Height Factor", "ko2", "-"),
+)
+
+
+def ext_calculate(m):
+    """Run the calculation the Calculation tab asks for.
+
+    r = {'ok', 'fatal', 'msgs', 'rows', 'checks', 'apply', 'red'} as
+    comp_calculate returns it."""
+    m = sync_material(dict(m))
+    calc = m.get("calc", CALC_CHECK)
+    msgs = []
+    apply = {}
+    red = set()
+
+    def fatal(txt, keys):
+        return {"ok": False, "fatal": True, "msgs": [txt], "rows": {},
+                "checks": {}, "apply": {}, "red": set(keys)}
+    if float(m.get("G", 0)) <= 0 or float(m.get("rho", 0)) <= 0:
+        return fatal("The material needs a positive shear modulus G and "
+                     "density.", ("G", "rho"))
+    if float(m.get("tauA", 0)) <= 0 or float(m.get("us", 0)) <= 0:
+        return fatal("The allowable stress tau_A and the utilization factor "
+                     "u_s must be positive.", ("tauA", "us"))
+    ps = m.get("prestress", PS_REC)
+    if ps == PS_FREE and float(m.get("tau0", 0)) < 0:
+        return fatal("The free-state stress tau0 cannot be negative.",
+                     ("tau0",))
+    if calc == EXT_DESIGN:
+        des = ext_design(m)
+        if isinstance(des, str):
+            return fatal(des, ("F8",))
+        d, D, n, L0 = des["d"], des["D"], des["n"], des["L0"]
+        F1, F8 = des["F1"], des["F8"]
+        o1, o2, t = des["o1"], des["o2"], des["t"]
+        m.update({"hook1": des["hook1"], "hook2": des["hook2"]})
+        apply.update({"d": d, "n": n, "L0": L0, "o1": o1, "o2": o2,
+                      "hook1": des["hook1"], "hook2": des["hook2"],
+                      "Dval": shown_diameter(m.get("dia_in", DIA_MEAN),
+                                             D, d),
+                      "F1": F1, "L1": des["L1"], "L8": des["L8"],
+                      "H": des["H"]})
+        if ps == PS_NONE:
+            apply["t"] = t
+        if des.get("corrected"):
+            if ps == PS_NONE:
+                msgs.append("No wire fits the pitch t = 0.35 D = %.4g mm: "
+                            "the design was repeated with the pitch "
+                            "corrected within 0.3 D ... 0.4 D, to t = %.4g "
+                            "mm." % (PITCH_REC * D, t))
+            else:
+                # the formula would give another value on a re-check:
+                # the stress used is carried as a free one
+                m.update({"prestress": PS_FREE, "tau0": des["tau0"]})
+                apply.update({"prestress": PS_FREE, "tau0": des["tau0"]})
+                msgs.append("No wire fits the free-state stress of the "
+                            "formula, tau0 = 300/c + 30 = %.4g MPa: the "
+                            "design was repeated with it corrected within "
+                            "the recommended range, to tau0 = %.4g MPa. The "
+                            "Spring Prestress is now Free Pre-stress at "
+                            "that value." % (ext_tau0(D / d)[1],
+                                             des["tau0"]))
+        msgs.append("Designed: wire d = %.4g mm, D = %.4g mm, n = %.4g "
+                    "active coils, L0 = %.4g mm, %s with o1 = %.4g and o2 = "
+                    "%.4g mm (%s)." % (d, D, n, L0,
+                                       hooks_text(des["hook1"],
+                                                   des["hook2"]),
+                                       o1, o2, m.get("design_type")))
+    else:
+        dims = ext_dims(m)
+        if isinstance(dims, str):
+            dd_ = float(m.get("d", 0.0))
+            bad = dd_ <= 0 or mean_diameter(
+                m.get("dia_in", DIA_MEAN), float(m.get("Dval", 0)),
+                dd_) <= dd_
+            return fatal(dims, ("d", "Dval") if bad else
+                         ("L0", "n", "o1", "o2", "t"))
+        d, D, n, L0, o1, o2, t = dims
+        if calc == CALC_FORCES:
+            asm = ext_assembly(m)
+            if isinstance(asm, str):
+                return fatal(asm, ("L1", "L8", "H"))
+            L1, L8, H = asm
+            if L1 < L0 - 1e-9:
+                return fatal("The pre loaded length L1 = %.4g mm is shorter "
+                             "than the free length L0 = %.4g mm: an "
+                             "extension spring there is not pulled but "
+                             "pushed." % (L1, L0), ("L1",))
+            k = axial_rate(float(m["G"]), d, D, n)
+            c = D / d
+            F0 = math.pi * d ** 3 * ext_free_stress(m, c) / (
+                8.0 * D * correction(m.get("corr", CORR_WAHL), c))
+            F1 = F0 + (L1 - L0) * k
+            F8 = F0 + (L8 - L0) * k
+            apply.update({"F1": F1, "F8": F8, "L1": L1, "L8": L8, "H": H})
+        else:
+            F1 = float(m.get("F1", 0.0))
+            F8 = float(m.get("F8", 0.0))
+            if F1 < 0 or F8 <= F1:
+                return fatal("The working forces must satisfy 0 <= F1 < F8 "
+                             "(F1 = %.4g, F8 = %.4g N)." % (F1, F8),
+                             ("F1", "F8"))
+    rows, checks = ext_state(m, d, D, n, L0, o1, o2, t, F1, F8)
+    if calc == CALC_CHECK:
+        apply.update({"L1": rows["L1"], "L8": rows["L8"], "H": rows["H"]})
+    if calc != EXT_DESIGN:
+        apply.update({"n": n, "L0": L0, "o1": o1, "o2": o2})
+    if m.get("prestress", PS_REC) != PS_NONE:
+        # a pre-stressed spring is close-coiled: the locked Coil Pitch
+        # field shows the pitch of its coiled part, L_z = t n + d
+        apply["t"] = rows["t"]
+    if m.get("prestress", PS_REC) == PS_REC:
+        apply["tau0"] = rows["tau0"]
+    for name, (ok, txt) in sorted(checks.items()):
+        msgs.append(txt)
+        if not ok:
+            red.update({"strength": {"F8", "us"},
+                        "limit": {"tauA", "tau0"}}[name])
+    msgs.extend(ext_warnings(m, rows))
+    ok = all(v for v, _ in checks.values())
+    msgs.insert(0, "The spring passes the calculation." if ok else
+                "The spring does NOT pass: %s."
+                % ", ".join(sorted(n_ for n_, (v, _) in checks.items()
+                                   if not v)))
+    return {"ok": ok, "fatal": False, "msgs": msgs, "rows": rows,
+            "checks": checks, "apply": apply, "red": red}
+
+
+def ext_installed_length(m, r):
+    """The length the 3D model is built at, between the insides of its
+    hooks (where L0, L1 and L8 are measured): Min. Load is L1, Work Load
+    L8, Max. Load the limit length L9, Custom the length typed. None when
+    the state asked for has no length (no L9: see the limit check)."""
+    rows = r.get("rows") or {}
+    inst = m.get("installed", INST_WORK)
+    if inst == INST_CUSTOM:
+        return float(m.get("Lcustom", 0.0))
+    key = {INST_MIN: "L1", INST_WORK: "L8", INST_MAX: "L9"}.get(inst)
+    return rows.get(key)
+
+
+# --------------------------------------------------- hook geometry
+def _loop_gap(d, rl, phi=0.0):
+    """The angle a loop of centreline radius rl, started at the angle phi
+    above level, stops short of a whole turn so that its end lies 1.15 d
+    above its start: 0.15 d of air between the two wires. None when the
+    loop is too small for it."""
+    q = math.cos(phi) - 1.15 * d / rl
+    if q <= -1.0:
+        return None
+    return phi + math.acos(q)
+
+
+def _hook_local(kind, o, d, D, ds, p=0.0):
+    """One hook's centreline in its end's own frame, as (r, t, h) points
+    from the end P = (0, 0, 0) of the coiled part: r radial (outward at
+    P), t the way the wire travels at P, h along the axis away from the
+    coils; p is the pitch the coils arrive at P with. The hook height o
+    runs from the end face of the coiled part to the inside of the hook,
+    where the load bears: the centreline's far point lies at h = o + d.
+    Returns the points or a message.
+
+    Every hook leaves P in the coil's own direction, climbing at its
+    pitch angle. Central hooks first cross the coil's end to the axis on
+    a half circle of radius D/4 that keeps climbing as the coil does and
+    eases to level (so it stays a pitch clear of the coil below it); a
+    loop is then a circle in the plane of the axis, stopped short of
+    closing by _loop_gap; a half hook stops at three quarters of it; a
+    double twisted loop makes two turns, the second 1.05 d beside the
+    first (away from the coil's end). A raised hook bends up the axis on
+    radius 0.3 D, runs straight, and turns over on radius 0.3 D so its
+    top lies on the axis. Hooks on the side rise straight off the coil's
+    end in the plane tangent to the coil there. A non-specified end of
+    height 0 is the coil's natural end; of height o, the wire is bent up
+    parallel to the axis to end o above the coils."""
+    R = 0.5 * D
+    phi = math.atan2(p, math.pi * D)        # the coil's pitch angle at P
+    pts = [(0.0, 0.0, 0.0)]
+
+    def run(f, a0, a1, length, turn=0.0):
+        # no step longer than ds, none turning more than 15 degrees
+        N = max(4, int(math.ceil(abs(length) / ds)),
+                int(math.ceil(abs(turn) / (math.pi / 12.0))))
+        for i in range(1, N + 1):
+            pts.append(f(a0 + (a1 - a0) * i / N))
+
+    if kind == HK_NONE:
+        if o <= 1e-9:
+            return pts
+        top = o + 0.5 * d
+        rb = max(0.6 * d, min(1.5 * d, 0.5 * o))
+        ct, ch = -rb * math.sin(phi), rb * math.cos(phi)
+        # bend from the pitch angle up to the axis' direction, or as far
+        # as the height allows
+        bmax = 0.5 * math.pi
+        if ch >= top:
+            bmax = math.acos((ch - top) / rb)
+        run(lambda b: (0.0, ct + rb * math.sin(b), ch - rb * math.cos(b)),
+            phi, bmax, rb * (bmax - phi), bmax - phi)
+        h0 = ch - rb * math.cos(bmax)
+        if top > h0 + 1e-9:
+            t0 = ct + rb * math.sin(bmax)
+            run(lambda z: (0.0, t0, z), h0, top, top - h0)
+        return pts
+    if kind in (HK_SIDE, HK_DOUBLE_SIDE):
+        rl = (o + d) / (1.0 + math.cos(phi))
+        gap = _loop_gap(d, rl, phi)
+        if gap is None:
+            return ("the hook height o = %.4g mm is too small for a loop of "
+                    "%.4g mm wire" % (o, d))
+        two = kind == HK_DOUBLE_SIDE
+        kd = 1.05 * d / (2.0 * math.pi) if two else 0.0
+        amax = (4.0 if two else 2.0) * math.pi - gap
+        ct, ch = -rl * math.sin(phi), rl * math.cos(phi)
+
+        def f(a):
+            # the second turn 1.05 d beside the first: k (a - sin a) moves
+            # 2 pi k a turn, and leaves P with no sideways slope
+            return (kd * (a - math.sin(a)), ct + rl * math.sin(a + phi),
+                    ch - rl * math.cos(a + phi))
+        # sampled in pieces that end on each far point, so the swept
+        # wire's inside lies exactly at the length it is built at
+        cuts = [0.0] + [x - phi for x in (math.pi, 3.0 * math.pi)
+                        if x - phi < amax] + [amax]
+        for a0, a1 in zip(cuts, cuts[1:]):
+            run(f, a0, a1, rl * (a1 - a0), a1 - a0)
+        return pts
+    if R < 0.6 * d:
+        return ("the coil is too tight to turn the wire to the axis: the "
+                "turn's radius D/4 = %.4g mm is not over the wire's radius"
+                % (0.5 * R))
+    # the half circle to the axis, climbing at the pitch angle at P and
+    # level at the axis: h = (p/4)(u - u^2/2), u = psi/pi
+    run(lambda u: (-0.5 * R + 0.5 * R * math.cos(math.pi * u),
+                   0.5 * R * math.sin(math.pi * u),
+                   0.25 * p * (u - 0.5 * u * u)), 0.0, 1.0,
+        0.5 * math.pi * R, math.pi)
+    h0 = 0.125 * p
+    if kind == HK_RAISED:
+        rb = rh = 0.3 * D
+        if rb + rh > o + d - h0:
+            rb = rh = 0.5 * (o + d - h0)
+        run(lambda b: (-R, -rb * math.sin(b), h0 + rb - rb * math.cos(b)),
+            0.0, 0.5 * math.pi, 0.5 * math.pi * rb, 0.5 * math.pi)
+        sh = o + d - rh
+        if sh > h0 + rb + 1e-9:
+            run(lambda z: (-R, -rb, z), h0 + rb, sh, sh - h0 - rb)
+        for g0, g1 in ((0.0, 0.5 * math.pi), (0.5 * math.pi,
+                                               1.25 * math.pi)):
+            run(lambda g: (-R, -rb + rh - rh * math.cos(g),
+                           sh + rh * math.sin(g)), g0, g1, rh * (g1 - g0),
+                g1 - g0)
+        return pts
+    rl = 0.5 * (o + d - h0)
+    gap = _loop_gap(d, rl)
+    if gap is None:
+        return ("the hook height o = %.4g mm is too small for a loop of "
+                "%.4g mm wire" % (o, d))
+    if kind == HK_HALF:
+        amax, kd = 1.5 * math.pi, 0.0
+    elif kind == HK_DOUBLE:
+        amax, kd = 4.0 * math.pi - gap, -1.05 * d / (2.0 * math.pi)
+    else:
+        amax, kd = 2.0 * math.pi - gap, 0.0
+    cuts = [0.0] + [x for x in (math.pi, 3.0 * math.pi) if x < amax] + \
+        [amax]
+    for a0, a1 in zip(cuts, cuts[1:]):
+        run(lambda a: (-R + kd * (a - math.sin(a)), -rl * math.sin(a),
+                       h0 + rl - rl * math.cos(a)), a0, a1, rl * (a1 - a0),
+            a1 - a0)
+    return pts
+
+
+def _seg_gap(p1, q1, p2, q2):
+    """Least distance between the segments p1-q1 and p2-q2."""
+    d1 = [q1[i] - p1[i] for i in range(3)]
+    d2 = [q2[i] - p2[i] for i in range(3)]
+    r_ = [p1[i] - p2[i] for i in range(3)]
+    a = sum(x * x for x in d1)
+    e = sum(x * x for x in d2)
+    f = sum(d2[i] * r_[i] for i in range(3))
+    if a <= 1e-18 and e <= 1e-18:
+        s = t = 0.0
+    elif a <= 1e-18:
+        s, t = 0.0, min(max(f / e, 0.0), 1.0)
+    else:
+        c = sum(d1[i] * r_[i] for i in range(3))
+        if e <= 1e-18:
+            t, s = 0.0, min(max(-c / a, 0.0), 1.0)
+        else:
+            b = sum(d1[i] * d2[i] for i in range(3))
+            den = a * e - b * b
+            s = min(max((b * f - c * e) / den, 0.0), 1.0) if den > 1e-18 \
+                else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t, s = 0.0, min(max(-c / a, 0.0), 1.0)
+            elif t > 1.0:
+                t, s = 1.0, min(max((b - c) / a, 0.0), 1.0)
+    return math.sqrt(sum((p1[i] + d1[i] * s - p2[i] - d2[i] * t) ** 2
+                         for i in range(3)))
+
+
+def wire_clearance(pts, d, sep=None):
+    """Least distance between two stretches of a polyline centreline that
+    lie more than sep (3 d) apart along the wire - closer than that they
+    are one piece of wire bending - and so the least gap the swept wire
+    leaves, plus d. Returns (distance, i, j) with the segment indices."""
+    sep = 3.0 * d if sep is None else sep
+    s = [0.0]
+    for i in range(1, len(pts)):
+        s.append(s[-1] + math.sqrt(sum((pts[i][k] - pts[i - 1][k]) ** 2
+                                       for k in range(3))))
+    mids = [tuple(0.5 * (pts[i][k] + pts[i + 1][k]) for k in range(3))
+            for i in range(len(pts) - 1)]
+    half = [0.5 * (s[i + 1] - s[i]) for i in range(len(pts) - 1)]
+    best = (float("inf"), -1, -1)
+    for i in range(len(mids)):
+        for j in range(i + 1, len(mids)):
+            if s[j] - s[i + 1] < sep:
+                continue
+            reach = half[i] + half[j] + best[0]
+            dx = mids[i][0] - mids[j][0]
+            if abs(dx) > reach:
+                continue
+            dy = mids[i][1] - mids[j][1]
+            if abs(dy) > reach:
+                continue
+            dz = mids[i][2] - mids[j][2]
+            if dx * dx + dy * dy + dz * dz > reach * reach:
+                continue
+            g = _seg_gap(pts[i], pts[i + 1], pts[j], pts[j + 1])
+            if g < best[0]:
+                best = (g, i, j)
+    return best
+
+
+def _to_global(loc, P, er, et, ez):
+    return [tuple(P[k] + r * er[k] + t * et[k] + h * ez[k]
+                  for k in range(3)) for r, t, h in loc]
+
+
+def ext_path(d, D, n, hook1, o1, hook2, o2, L, per_turn=24, refuse=True):
+    """The wire centreline of an extension spring standing at length L -
+    between the insides of its hooks, where L0, L1 and L8 are measured -
+    as a list of (x, y, z) points [mm]: the axis along z, the start hook's
+    inside at z = 0 and the end hook's at z = L, the coils right-hand
+    (mirror y for a left-hand coil). The coiled part keeps its n turns
+    and stretches between o1 and L - o2. Returns (points, info) or a
+    message - also when a hook would run into the wire (refuse=False
+    returns that path anyway, for checking the check)."""
+    if d <= 0:
+        return "the wire diameter %.4g mm is not a wire" % d
+    if D <= d:
+        return ("the mean diameter %.4g mm is not larger than the wire "
+                "%.4g mm: there is no coil" % (D, d))
+    if n <= 0:
+        return "there are no active coils (n = %.4g)" % n
+    if L <= 0:
+        return ("the spring cannot stand at %.4g mm: a length has to be "
+                "positive" % L)
+    R = 0.5 * D
+    za = o1 + 0.5 * d
+    zb = L - o2 - 0.5 * d
+    p = (zb - za) / n
+    if p < d - 1e-9:
+        return ("the spring cannot stand at %.4g mm: its coils would "
+                "overlap (pitch %.4g mm under the wire %.4g mm)" % (L, p, d))
+    ds = math.pi * D / per_turn
+
+    def body(u0, u1, step):
+        k_ = max(1, int(math.ceil(abs(u1 - u0) / step)))
+        out = []
+        for i in range(k_ + 1):
+            u = u0 + (u1 - u0) * i / k_
+            th = 2.0 * math.pi * u
+            out.append((R * math.cos(th), R * math.sin(th), za + p * u))
+        return out
+    th = 2.0 * math.pi * n
+    frames = (((R, 0.0, za), (1.0, 0.0, 0.0), (0.0, -1.0, 0.0),
+               (0.0, 0.0, -1.0)),
+              ((R * math.cos(th), R * math.sin(th), zb),
+               (math.cos(th), math.sin(th), 0.0),
+               (-math.sin(th), math.cos(th), 0.0), (0.0, 0.0, 1.0)))
+    hooks = ((hook1, o1, "start"), (hook2, o2, "end"))
+    locs = []
+    for (kind, o, tag), fr in zip(hooks, frames):
+        loc = _hook_local(kind, o, d, D, ds, p)
+        if isinstance(loc, str):
+            return "the %s hook: %s" % (tag, loc)
+        locs.append(_to_global(loc, *fr))
+    pts = list(reversed(locs[0][1:])) + body(0.0, n, 1.0 / per_turn) + \
+        locs[1][1:]
+    # Does a hook run into the wire? Each hook is checked finely against
+    # its own wire and the coils beside it (a turn and a quarter of
+    # them), the whole spring at once when it is that short.
+    fine = 0.25 * d
+    lf = [_to_global(_hook_local(kind, o, d, D, fine, p), *fr)
+          for (kind, o, tag), fr in zip(hooks, frames)]
+    stretch = 1.25
+    per = fine / (math.pi * D)
+    clear = []
+    if n <= 2.0 * stretch + 0.5:
+        whole = list(reversed(lf[0][1:])) + body(0.0, n, per) + lf[1][1:]
+        g = wire_clearance(whole, d)[0]
+        clear = [g, g]
+    else:
+        ends = (list(reversed(lf[0][1:])) + body(0.0, stretch, per),
+                body(n - stretch, n, per) + lf[1][1:])
+        clear = [wire_clearance(e, d)[0] for e in ends]
+    for (kind, o, tag), g in zip(hooks, clear):
+        if refuse and g < d * (1.0 - 1e-6):
+            return ("the %s hook (%s, o = %.4g mm) would run into the wire: "
+                    "%.4g mm between centrelines is under the wire's %.4g mm"
+                    % (tag, kind.lower(), o, g, d))
+    zs = [q[2] for q in pts]
+    length = n * math.sqrt((math.pi * D) ** 2 + p * p)
+    for loc in lf:
+        for i in range(1, len(loc)):
+            length += math.sqrt(sum((loc[i][k] - loc[i - 1][k]) ** 2
+                                    for k in range(3)))
+    info = {"pitch": p, "turns": n, "z_min": min(zs), "z_max": max(zs),
+            "length": length, "clear": tuple(clear), "za": za, "zb": zb}
     return pts, info

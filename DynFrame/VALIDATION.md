@@ -9,6 +9,7 @@ run. The checks are executable and reproducible — they live in
 ```
 python3 DynFrame/tests/validate.py        # the V&V suite (numbers below)
 python3 DynFrame/tests/test_registration.py   # all commands register
+freecadcmd DynFrame/tests/freecad_spring_solids.py  # needs FreeCAD
 ```
 
 This is the same discipline commercial tools rely on; here it is open and you
@@ -1084,7 +1085,55 @@ the length and the cost becomes near-linear:
     16 mm, 89 sizes, each within 1.26 % of 10^(i/40) — the page does not
     print its list. The page's wire length 3.2 D (n + nz) is 640.00 mm
     against the helix's own 631.60 mm, 1.3 % over: an allowance, kept.
-  - **The panel is checked separately** (`tests/test_spring_panel.py`, 16
+  - **The ground volume has a closed form, checked three ways.** A level
+    seat plane cuts the wire's circle, which is square to the wire, along a
+    chord parallel to the principal normal — and the principal normal of
+    a coil is level. What is kept is therefore symmetric about it, the
+    curvature term of the tube's volume element integrates out, and the
+    volume is the area of the circle between the two chords integrated
+    along the wire (`coil_volume`). Unground it is the wire's area times
+    the helix length n √((π D)² + t²) to **1e-12**; a level ring cut by a
+    plane is Pappus' 2 π R (r²/2)(α − sin α) to **1e-12**; and five coils
+    ground at one or both ends agree with a polar quadrature of the tube's
+    volume integral, curvature term (1 − κ ρ cos φ) and all, to
+    **8.0e-7**. At the solid length every slice is alike (Cavalieri) and
+    the closed form gives L/d turns to 1e-12 — the two ends' cuts are
+    complementary there, so that checks the book-keeping, not the chord.
+  - **The solid, built in FreeCAD, was wrong, and is now checked against
+    that closed form every time.** Built in FreeCAD 26.3 (OpenCascade
+    8.0.1), the shipped builder — a circle swept with the Frenet frame
+    along one spline of a few hundred spans — gave a tube up to 0.0104 mm
+    inside the true one, 0.9 % light, and an **invalid solid for 10 of the
+    28 springs tried**, every one of them ground a whole wire at each end.
+    Two causes. OpenCascade cannot sweep along a spline of that many spans
+    accurately (in the corrected frame it fails outright); swept along one
+    edge a span it gives the true tube, its volume the wire's area times
+    the spine's length to 1e-6. And
+    a ground spring's closed coils touch, and the seat plane meets the two
+    touching wires exactly where they touch, so the ground flat is pinched
+    to a point there; FreeCAD's boolean cannot cut a solid that touches
+    itself, and came back empty, invalid or a few per cent off. Thinning
+    the wire by 0.2 % still failed on some springs; by **0.5 %** (10 µm
+    on a 2 mm wire, inside EN 10270's wire tolerance) with the spline cut
+    halfway between its points, **all 81** springs tried — d from 0.2 to
+    16 mm, index 5 to 15, 0.5 to 2.5 closed and 0 to 1 transition coils,
+    a quarter to a whole wire ground, each at its solid length, its free
+    length and between — came out valid, in one piece and flat on their
+    seats — median 0.0014 % off the closed
+    form, 90 % within 0.037 %, worst 0.33 % (the source of that last
+    difference was not isolated). The builder now does exactly that,
+    checks the cut against the closed form to 0.5 %, makes it again with
+    the spline cut at its points if it is off, and if that fails too
+    builds the spring unground with a note saying so — which also covers
+    an older OpenCascade, on which none of this was tried.
+    `tests/freecad_spring_solids.py`, run with `freecadcmd`, builds 18
+    springs through the generator's own builder — every end type, a
+    whole wire ground and one end unground, the solid length, open ends,
+    a left hand on a placed axis, d from 0.5 to 6 mm — and finds every
+    one valid, in one piece, within **0.07 %** of the closed form, flat
+    on its seats to 1e-6 mm and, where unground, standing on them where
+    the tilted end of its wire says it must, to 1e-5 mm.
+  - **The panel is checked separately** (`tests/test_spring_panel.py`, 17
     sections): the two tabs and the switch that turns the calculation off,
     every drop-down against the engine's list, which fields are inputs and
     which the calculation fills under each calculation, design type,
@@ -1093,21 +1142,89 @@ the length and the cost becomes near-linear:
     rounding taken back into the fields as the engine designs them, the
     four correction methods, the material lock, the two factor dialogs,
     buckling and fatigue, the placement from faces, edges and work
-    features, and the solid: the centreline is the engine's profile point
-    for point on the mean radius, swept as a solid with the Frenet frame
-    and a d/2 circle, its ends cut by a cylinder of D/2 + d at the
-    installed length, mirrored for a left hand, standing on the picked
-    plane and axis and turned by Flip. Ten deliberate breakages of the
-    panel — a computed field left typed, a left hand not mirrored, Flip
+    features, the reference image, and the solid: the centreline is the
+    engine's profile point for point on the mean radius, swept with the
+    corrected Frenet frame along one edge a span, its circle square to
+    the first edge and, ground, 0.5 % under d/2; its ends cut by a
+    cylinder of D/2 + d at the installed length; mirrored for a left hand,
+    standing on the picked plane and axis and turned by Flip. With the
+    boolean's answer stood in for, a cut 0.35 % off the closed form is
+    kept and one 1 % off is not; nor is a cut FreeCAD calls invalid, or
+    one in two pieces; the second try and the unground fallback, with
+    its note word for word, are each checked. Ten deliberate breakages of
+    the panel — a computed field left typed, a left hand not mirrored, Flip
     ignored, a dialog's OK dropped, the diameter not converted, the red not
     painted, the grinding cylinder too small, a design not taken back, the
     material lock ignored, the spring placed off the plane — are each
-    caught. Three defects were caught while it was written: a spring loaded
-    past solid was refused with "no coil", which said nothing — it now
-    names the length it cannot stand at and why; the note "built although
-    it does NOT pass — the reasons are below it" was put after the reasons;
-    and since OK closes the panel, the verdict now also goes in the sheet's
-    title and the Report view.
+    caught, and so are the sweep and cut breakages listed under the
+    extension spring below. Three defects were caught while it was
+    written: a spring loaded past solid was refused with "no coil", which
+    said nothing — it now names the length it cannot stand at and why; the
+    note "built although it does NOT pass — the reasons are below it" was
+    put after the reasons; and since OK closes the panel, the verdict now
+    also goes in the sheet's title and the Report view.
+- **Extension spring generator** — the engine behind the Extension Spring
+  Component Generator (`dynframe_spring.py`), from Autodesk's Calculation
+  and Design tab pages, the extension spring formulas and the hook page.
+  - **The characteristic is one line.** F0, F1, F8 and F9 lie on one line
+    through (L0, F0) of slope k = 2.62044 N/mm; τ(F0) is the free-state
+    stress τ0 = 300/c + 30 = 67.5 MPa and τ(F9) is τ_A; W8 is the line's
+    own integral to 1e-9 J. The page's own free length
+    L0 = (L1 (F8 − F0) − L8 (F1 − F0))/(F8 − F1) and the engine's
+    L1 − (F1 − F0)/k agree to 1e-9.
+  - **The designs are bracketed by brute force.** The five design types,
+    pre-stressed by the formula and by a free stress, and one with a half
+    hook and a full loop: **192 830** earlier (wire, hook, coils)
+    candidates, tried with the conditions written out a second time, all
+    fail; each design passes them and, checked back, stands at the lengths
+    it was designed for. Where no wire passes at the formula's τ0 (F1 =
+    6 N), the corrected pass takes d = 1.9 mm at τ0 = 41.8460 MPa against
+    41.8450 MPa found by scanning 60 001 values of the recommended band,
+    and no smaller wire passes anywhere in its band. Work Forces
+    Calculation recovers F1 and F8 from the check's L1 and L8 to 1e-9, and
+    the three length inputs recover one another.
+  - **The hooks are geometry, measured.** The page gives each hook a
+    height band and no shape; the shapes are this workbench's (see below).
+    For every type at the middle of its band, built on the default spring:
+    the inside of each hook lies at the free length's end to 1e-5 d, the
+    central ones on the axis; the least distance between any two
+    stretches of wire, found again from a point cloud of the path, is at
+    least the wire plus 0.06 mm; no step turns more than half a degree. A full loop of
+    o = 30 d is refused — its loop would come within 1.769 mm (centre to
+    centre) of the wire, under the wire's 2 mm; the point cloud finds
+    1.780 mm. The coiled part is L_z = 1.03 (n + 1) d long at L0.
+  - **The solid, built in FreeCAD.** `tests/freecad_spring_solids.py`
+    builds 44 springs through the generator's own builder — the eight hook
+    types and five mixed pairs, each at L0, Min. and Max. Load; plain
+    ends of height 0; no pre-stress, a left hand on a placed axis; d =
+    0.3, 1 and 6 mm — and every one is a valid single solid within
+    **0.01 %** of the wire's area times its centreline's length, its
+    extent along the axis where the centreline puts it to 2e-3 mm. The
+    sweep it replaced (the Frenet frame along one spline) failed outright
+    in the corrected frame and was up to 1.6 % off in the Frenet one, and
+    neither frame can follow a straight leg inside a spline: straight runs
+    are now lines, the rest a spline that leaves and meets them along
+    them (with FreeCAD's default tangent scaling the spline overshoots
+    them by a tenth of its length).
+  - **The panel is checked separately** (`tests/test_extension_panel.py`,
+    15 sections): every control of both tabs against the page, which
+    fields are inputs under each calculation, design type, length input
+    and pre-stress, hook heights that follow their twin, the designs taken
+    back into the fields, the dialogs, the calculation off, the preview
+    and the reference image, and the solid: the engine's centreline at the
+    installed length, one edge a span, each plumb run of a raised hook or a
+    bent-up plain end swept as one line from its first point to its last
+    (found from the coordinates, not by the builder's own test), the
+    splines that meet a line leaving and arriving along it with the
+    tangent as given, the circle square to the first edge. 18 deliberate
+    breakages of the panel and **30 of the sweep and the cut** — FreeCAD's
+    tangent scaling left on, the spline left whole, a straight leg swept
+    as a spline, a tangent reversed or held at the wrong end or not
+    normalized, the wire not thinned or thinned only in the check, the
+    volume, validity or piece count not checked, no second try, the
+    fallback thinned or untold, the grinding cylinder too long or too
+    narrow — are caught, all but one: bends taken for straight below half
+    a degree of turn, which no path the engine draws has.
 - **Key connection generator** — the engine behind the component
   generator. The strength side is transcription from a published page, so
   the question is whether it was transcribed correctly; the geometry side
@@ -1834,12 +1951,65 @@ Said here rather than left to be discovered:
 - **There is no report.** The results go to the Results pane, the Summary
   of Messages and a spreadsheet; Inventor's HTML report is not produced,
   as for the other generators.
-- **The solid is checked as what it was asked to be, not by its volume.**
-  The test checks the swept centreline, the section and the grinding
-  cylinder exactly; the volume the modelling kernel reports cannot be
-  checked without FreeCAD.
+- **A ground spring's wire is modelled 0.5 % thin.** Its closed coils
+  touch, and FreeCAD cannot cut a solid that touches itself flat at the
+  point where it touches; the wire is made 10 µm thinner on a 2 mm wire
+  so the cut can be made, and the Summary says so. The mass and the
+  calculation use the true wire; only the solid is thin. If even that cut
+  fails the check against the closed form, the spring is built unground.
+- **The test battery cannot run the solid.** It checks what the builder
+  asks FreeCAD for — the centreline, the edges, the section, the grinding
+  cylinder — and stands in for the boolean's answer. Whether FreeCAD can
+  actually make it is checked by `tests/freecad_spring_solids.py`, which
+  needs FreeCAD and is run by hand, on FreeCAD 26.3 so far.
 - **Placement is recorded, not constrained.** The spring is placed on the
   axis and plane picked; moving them afterwards does not move it.
+
+### What the extension spring generator does *not* do
+
+- **The hooks' shapes are this workbench's.** The hook page gives each
+  type a height band and a picture, not a shape. Here a central hook
+  crosses to the axis on a climbing half circle of D/4 and then loops in
+  the plane of the axis, a raised hook bends up on 0.3 D, runs straight
+  and turns over, and so on (`_hook_local` says how). So the modelled
+  wire of a hook is not the page's developed length l0 — a full loop
+  here is 54.5 mm of wire against half the page's l0, 46.3 mm, on the
+  default spring — and the wire length and mass in the results are the
+  page's, not the model's.
+- **The hooks are not checked for strength.** The page checks the coils;
+  a hook's bending stress, which is often what breaks first, is not
+  calculated, by Inventor or here.
+- **Some readings of the pages are this workbench's.** "o ≈ D2" and
+  "o ≈ D" in the hook page are read as ±10 %. The design condition printed
+  as "L0 ≤ D" is read as L0 ≥ D — a free length under the diameter is
+  the warning. Where a design type designs the hook, its height is put
+  in the middle of the type's band; where it chooses the hook, it takes
+  the first type in the page's order that fits the least wire before it
+  takes fewer coils. A min. load under the initial tension is a warning
+  (the spring stays shut at L1), not an error. The spring pre-stress
+  that uses the formula is called "Recommended Pre-stress" here; no page
+  read prints its name.
+- **A design that moves τ0 leaves the panel on Free Pre-stress.** When no
+  wire passes at the formula's τ0, the design is made again with τ0 moved
+  within the page's band; the stress it settles on is put in the Free
+  State Stress field and the pre-stress switched to Free, so that a
+  check afterwards keeps it, and the Summary says so.
+- **The results leave out L_minf.** The page's results list carries the
+  compression spring's "Limit Test Length of Spring (L minf)"; an
+  extension spring has none, and the page's formulas give none.
+- **A double twisted loop's load lies off the axis.** Its second turn is
+  1.05 d beside the first, so the loop the load bears on is up to about
+  a wire's diameter off the spring's axis.
+- **Two of the page's notes are not followed to the letter.** Its Loads
+  note says the force fields are enabled under Work Forces Calculation,
+  which is the one calculation that works them out; here they are
+  locked there, as every computed field is. And it calls F0 the "Initial
+  Extension", though it is a force; the name is kept.
+- **The Spring Reference Image is a fixed key.** It names the basic
+  dimensions and dimensions the diameter typed, as Inventor's does; it is
+  not a drawing of the spring in the panel — the preview is.
+- **Placement is recorded, not constrained**, as for the compression
+  spring.
 
 On the generated gear and cam solids: the **profiles** are validated above
 without FreeCAD, which is where the geometry actually lives. The few lines

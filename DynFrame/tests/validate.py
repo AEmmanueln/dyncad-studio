@@ -11536,6 +11536,100 @@ assert abs(max(p[1] for p in _pts) + 1.0 - 1.5 - 60.0) < 1e-9
 assert abs(_pts[-1][0] / (2 * _sm.pi) - 10.0) < 1e-12
 
 # ----------------------------------------------------------------------
+# 6b. The ground solid's volume. The builder checks the solid FreeCAD
+#    cuts to the seats against coil_volume: the area of the wire's circle
+#    between the chords the seat planes cut from it, integrated along the
+#    coil - the curvature term of the tube's volume element cancels
+#    because a level plane cuts every circle along a chord parallel to
+#    the principal normal, which is level, so what is kept is symmetric
+#    about it. Checked three ways: unground it is the circle's area times
+#    the helix's own length n sqrt((pi D)^2 + t^2); a level ring cut by a
+#    plane is Pappus' 2 pi R times the textbook segment (r^2/2)(a - sin
+#    a); and on real coils, ground at either or both ends, against the
+#    volume integral over the tube with its curvature term
+#    (1 - kappa rho cos phi), a polar quadrature of every disc that
+#    crosses a plane - nothing shared with the chord argument but the
+#    centreline.
+def _tube_integral(prof, R, r, zlo, zhi, nr=120, nt=240, sub=8):
+    rho = (_snp.arange(nr) + 0.5) * r / nr
+    th = (_snp.arange(nt) + 0.5) * 2 * _sm.pi / nt
+    RR, TT = _snp.meshgrid(rho, th, indexing="ij")
+    dA = (r / nr) * (2 * _sm.pi / nt)
+    tot = 0.0
+    for (t0, z0), (t1, z1) in zip(prof, prof[1:]):
+        c = (z1 - z0) / (t1 - t0)
+        w = _sm.sqrt(R * R + c * c)
+        kap = R / (w * w)
+        zr = r * R / w
+        seg = w * abs(t1 - t0)
+        if min(z0, z1) - zr >= zlo and max(z0, z1) + zr <= zhi:
+            tot += _sm.pi * r * r * seg
+            continue
+        if max(z0, z1) + zr <= zlo or min(z0, z1) - zr >= zhi:
+            continue
+        for k in range(sub):
+            zm = z0 + (z1 - z0) * (k + 0.5) / sub
+            # a point rho, phi of the disc: phi from the principal normal
+            # (level, to the axis) towards the binormal, which rises R/w
+            z = zm + RR * _snp.sin(TT) * R / w
+            inside = (z >= zlo) & (z <= zhi)
+            tot += float(((1 - kap * RR * _snp.cos(TT)) * RR
+                          * inside).sum()) * dA * seg / sub
+    return tot
+
+
+# (a) unground: the helix's own length
+for (_d, _D, _n, _t) in ((2.0, 20.0, 8.0, 7.125), (0.5, 3.0, 17.5, 0.9)):
+    _L0f = _t * _n + _d
+    _pts, _inf = SP.coil_profile(_d, _D, _n, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 _L0f)
+    _want = _sm.pi * _d * _d / 4 * _n * _sm.hypot(_sm.pi * _D, _t)
+    assert abs(SP.coil_volume(_pts, _D, _d) / _want - 1) < 1e-12
+# (b) a level ring cut by a plane at height h: Pappus on the segment
+for _h in (-0.9, -0.3, 0.0, 0.45, 0.99):
+    _r, _Rr = 1.0, 10.0
+    _a = 2 * _sm.acos(_h / _r)
+    _seg = 0.5 * _r * _r * (_a - _sm.sin(_a))
+    _ring = [(0.0, 0.0), (2 * _sm.pi, 0.0)]
+    assert abs(SP.coil_volume(_ring, 2 * _Rr, 2 * _r, _h) -
+               2 * _sm.pi * _Rr * _seg) < 1e-12 * _Rr
+    assert abs(SP.coil_volume(_ring, 2 * _Rr, 2 * _r, None, _h) -
+               2 * _sm.pi * _Rr * (_sm.pi - _seg)) < 1e-12 * _Rr
+# (c) real coils against the tube integral
+_worst = 0.0
+for (_d, _D, _n, _z1, _z2, _t1, _t2, _g1, _g2, _L) in (
+        (2.0, 20.0, 8.0, 1.0, 1.0, 0.5, 0.5, 0.75, 0.75, 28.2),
+        (2.0, 20.0, 8.0, 1.0, 1.0, 0.5, 0.5, 0.75, 0.75, 60.0),
+        (2.0, 20.0, 8.0, 1.0, 1.0, 0.5, 0.5, 1.0, 1.0, 24.0),
+        (2.0, 20.0, 8.0, 1.0, 1.0, 0.5, 0.5, 1.0, 0.0, 40.0),
+        (3.0, 25.0, 6.5, 2.0, 1.5, 1.0, 0.5, 0.25, 0.5, 50.0)):
+    _pts, _inf = SP.coil_profile(_d, _D, _n, _z1, _z2, _t1, _t2, _g1, _g2,
+                                 _L)
+    _dm = _d * 0.995
+    _cv = SP.coil_volume(_pts, _D, _dm, 0.0, _L)
+    _ti = _tube_integral(_pts, 0.5 * _D, 0.5 * _dm, 0.0, _L)
+    _worst = max(_worst, abs(_cv / _ti - 1))
+    assert _cv < SP.coil_volume(_pts, _D, _dm)
+assert _worst < 2e-6, _worst
+# (d) at the solid length every coil has the pitch d, so every level
+#     slice of the wire between the seats is the same (Cavalieri): what
+#     is kept is L/d turns of wire. Ground a whole wire at each end, no
+#     wire's end reaches between the seats and that is exact. (The two
+#     ends' cuts are complementary there, so this checks the book-keeping
+#     of what is kept, not the chord - (c) does that.)
+_pts, _inf = SP.coil_profile(2.0, 20.0, 8.0, 1.0, 1.0, 0.5, 0.5, 1.0, 1.0,
+                             18.0)
+_dm = 2.0 * 0.995
+_cav = 18.0 / 2.0 * _sm.pi * _dm * _dm / 4 * _sm.hypot(_sm.pi * 20.0, 2.0)
+assert abs(SP.coil_volume(_pts, 20.0, _dm, 0.0, 18.0) / _cav - 1) < 1e-12
+print("  ground volume: unground the wire's area times the helix length "
+      "n sqrt((pi D)^2 + t^2) to 1e-12; a level ring cut by a plane is "
+      "Pappus' 2 pi R (r^2/2)(a - sin a) to 1e-12; five coils ground at "
+      "one or both ends agree with the tube's volume integral, curvature "
+      "term and all, to %.1e; at the solid length the slices give "
+      "Cavalieri's L/d turns to 1e-12" % _worst)
+
+# ----------------------------------------------------------------------
 # 7. The fatigue diagram's endurance limit, by intersecting the two lines
 #    of the page's picture numerically rather than by the closed form.
 for (_te0, _rr, _su) in ((700.0, 0.3, 1800.0), (500.0, 0.0, 1600.0),
@@ -11678,5 +11772,390 @@ print("  F, D and F8, D, Assembly designs pass their own checks; Work Forces "
       "length 3.2 D (n + nz) = %.2f mm is %.1f %% over the helix's own "
       "%.2f mm (the page's allowance)"
       % (_R["l"], 100 * (_R["l"] / _lh - 1), _lh))
+
+print("\n--- EXTENSION SPRINGS ---")
+
+_E = SP.ext_defaults()
+_re = SP.ext_calculate(_E)
+assert _re["ok"] and not _re["fatal"], _re["msgs"]
+_R = _re["rows"]
+
+
+# ----------------------------------------------------------------------
+# 1. The spring's characteristic. A pre-stressed extension spring's
+#    force-length line starts at F0 on L0 and rises with the rate k; the
+#    page writes the same line five ways (F0, L1, L8, F9/L9 and its
+#    stresses). Every state the calculation reports has to lie on that
+#    one line, and the stress of each force has to be the stress the page
+#    ties to it: tau0 at F0, tau_A at F9.
+def _wahl(c):
+    return (4 * c - 1) / (4 * c - 4) + 0.615 / c
+
+
+_d, _D, _n = _R["d"], _R["D"], _R["n"]
+_k = _E["G"] * _d ** 4 / (8 * _D ** 3 * _n)
+_Kw = _wahl(_D / _d)
+for _F, _L in ((_R["F0"], _R["L0"]), (_E["F1"], _R["L1"]),
+               (_E["F8"], _R["L8"]), (_R["F9"], _R["L9"])):
+    assert abs(_R["F0"] + _k * (_L - _R["L0"]) - _F) < 1e-9 * _F, (_F, _L)
+_tau = lambda F: 8 * F * _D * _Kw / (_sm.pi * _d ** 3)
+assert abs(_tau(_R["F0"]) - _R["tau0"]) < 1e-9
+assert abs(_tau(_R["F9"]) - _E["tauA"]) < 1e-9
+assert abs(_R["tau0"] - (300.0 / (_D / _d) + 30.0)) < 1e-12
+assert abs(_R["Lz"] - 1.03 * (_n + 1) * _d) < 1e-12
+assert abs(_R["L0"] - (_R["Lz"] + _E["o1"] + _E["o2"])) < 1e-12
+# W8 is the work of the force along that line: integrate it
+_s = _snp.linspace(0.0, _R["s8"], 2001)
+_W = _snp.trapezoid(_R["F0"] + _k * _s, _s) / 1000.0
+assert abs(_W - _R["W8"]) < 1e-9, (_W, _R["W8"])
+print("  characteristic: F0, F1, F8, F9 lie on one line through (L0, F0) of "
+      "slope k = %.5f N/mm; tau(F0) = tau0 = 300/c + 30 = %.4f MPa and "
+      "tau(F9) = tau_A; W8 is the line's own integral to 1e-9 J"
+      % (_k, _R["tau0"]))
+
+# ----------------------------------------------------------------------
+# 2. The page's own free length. For the design from the forces and the
+#    assembly dimensions the formula page prints
+#        L0 = (L1 (F8 - F0) - L8 (F1 - F0)) / (F8 - F1);
+#    the engine builds L0 another way, L1 - (F1 - F0)/k with
+#    k = (F8 - F1)/H. Both on the spring designed.
+_m = dict(_E)
+_m["calc"] = SP.EXT_DESIGN
+_m["design_type"] = SP.DT_E_ASSY
+_rd = SP.ext_calculate(_m)
+assert _rd["ok"], _rd["msgs"]
+_F0 = _rd["rows"]["F0"]
+_L0p = (_m["L1"] * (_m["F8"] - _F0) - _m["L8"] * (_m["F1"] - _F0)) / \
+    (_m["F8"] - _m["F1"])
+assert abs(_L0p - _rd["rows"]["L0"]) < 1e-9, (_L0p, _rd["rows"]["L0"])
+print("  the page's L0 = (L1 (F8 - F0) - L8 (F1 - F0))/(F8 - F1) = %.6f mm "
+      "and the engine's L1 - (F1 - F0)/k agree to 1e-9" % _L0p)
+
+
+# ----------------------------------------------------------------------
+# 3. The design procedures, by brute force. The conditions are written
+#    out again here from the pages - strength, the index, the coils, the
+#    free length, the preload, and the hook page's heights with
+#    d <= o <= 30 d - and every candidate the page's order puts before
+#    the design found (a smaller wire; on its wire an earlier basic hook
+#    type; on its hook fewer coils) must fail them.
+_BAND = {"Half hook": (0.55, "D2", 0.80, "D2"),
+         "Full loop": (0.80, "D2", 1.10, "D2"),
+         "Full loop on side": (0.90, "D2", 1.10, "D2"),
+         "Full loop inside": (1.05, "D2", 1.20, "D2"),
+         "Raised hook": (1.20, "D2", 30.0, "d"),
+         "Double twisted full loop": (0.90, "D", 1.10, "D"),
+         "Double twisted full loop on side": (0.90, "D2", 1.10, "D2"),
+         "Non-specified": (1.0, "d", 30.0, "d")}
+_ORDER = ("Full loop", "Full loop inside", "Half hook",
+          "Full loop on side", "Raised hook", "Double twisted full loop",
+          "Double twisted full loop on side")
+
+
+def _band(h, d, D):
+    f1, r1, f2, r2 = _BAND[h]
+    ref = {"D2": D - d, "D": D, "d": d}
+    return max(f1 * ref[r1], d), min(f2 * ref[r2], 30 * d)
+
+
+def _epass(m, dt, d, D, n, h1, h2, x, F1, F8, L1, L8):
+    """Does this candidate pass? x is tau0 (pre-stressed) or t."""
+    pre = m["prestress"] != SP.PS_NONE
+    c = D / d
+    if not (4 - 1e-9 <= c <= 16 + 1e-9) or n < 2 - 1e-9:
+        return False
+    Kw = _wahl(c)
+    if 8 * F8 * D * Kw / (_sm.pi * d ** 3) > m["us"] * m["tauA"] * \
+            (1 + 1e-12):
+        return False
+    F0 = _sm.pi * d ** 3 * x / (8 * D * Kw) if pre else 0.0
+    Lz = 1.03 * (n + 1) * d if pre else x * n + d
+    if not pre and x < d - 1e-9:
+        return False
+    k = m["G"] * d ** 4 / (8 * D ** 3 * n)
+    (a1, b1), (a2, b2) = _band(h1, d, D), _band(h2, d, D)
+    if a1 > b1 or a2 > b2:
+        return False
+    if dt in (SP.DT_E_D, SP.DT_E_D_HOOK):
+        L0 = Lz + 0.5 * (a1 + b1) + 0.5 * (a2 + b2)
+    else:
+        if dt == SP.DT_E_F8:
+            L0 = L8 - (F8 - F0) / k
+            F1 = F0 + (L1 - L0) * k
+        else:
+            L0 = (L1 * (F8 - F0) - L8 * (F1 - F0)) / (F8 - F1)
+        O = L0 - Lz
+        if not (a1 + a2 - 1e-7 <= O <= b1 + b2 + 1e-7):
+            return False
+    if F1 < F0 - 1e-7:
+        return False
+    return D - 1e-7 <= L0 <= 31.5 * 25.4 + 1e-7
+
+
+def _x0(m, d, D):
+    if m["prestress"] == SP.PS_NONE:
+        return 0.35 * D
+    if m["prestress"] == SP.PS_FREE:
+        return m["tau0"]
+    return 300.0 / (D / d) + 30.0
+
+
+def _pref(m, D, F8, frac):
+    tau = frac * m["tauA"]
+    d = 2 * (F8 * D / (_sm.pi * tau)) ** (1 / 3.0)
+    for _ in range(80):
+        d = 2 * (F8 * D * _wahl(D / d) / (_sm.pi * tau)) ** (1 / 3.0)
+    return min(w for w in SP.wire_series() if w >= d - 1e-9)
+
+
+def _brute(m, r):
+    """Check one design against the brute force; returns the count of
+    earlier candidates tried."""
+    a = r["apply"]
+    dt = m["design_type"]
+    d_, n_, h_ = a["d"], a["n"], a["hook1"]
+    F1, F8 = m["F1"], m["F8"]
+    tried = 0
+    pairs = [(h, h) for h in _ORDER] if dt in (SP.DT_E_ASSY, SP.DT_E_D) \
+        else [(m["hook1"], m["hook2"])]
+    if dt in (SP.DT_E_ASSY, SP.DT_E_ASSY_HOOK):
+        L1, L8 = m["L1"], m["L8"]
+        k = (F8 - F1) / (L8 - L1)
+        Dof = lambda d, n: (m["G"] * d ** 4 / (8 * k * n)) ** (1 / 3.0)
+        wires = [w for w in SP.wire_series() if w <= d_ + 1e-12]
+    else:
+        L1, L8 = m.get("L1"), m.get("L8")
+        Dof = lambda d, n: m["Dval"]
+        p = _pref(m, m["Dval"], F8, 0.9 if dt == SP.DT_E_F8 else 0.85)
+        wires = [p] if d_ == p else [p] + [w for w in SP.wire_series()
+                                           if w <= d_ + 1e-12 and w != p]
+    for w in wires:
+        for hp in pairs:
+            n = 2.0
+            while n < 120.0:
+                last = (w == d_ and hp[0] == h_)
+                if last and n >= n_ - 1e-9:
+                    break
+                D = Dof(w, n)
+                ok = _epass(m, dt, w, D, n, hp[0], hp[1], _x0(m, w, D),
+                            F1, F8, L1, L8)
+                assert not ok, (dt, w, hp, n)
+                tried += 1
+                n += 0.5
+            if w == d_ and hp[0] == h_:
+                break
+    D = Dof(d_, n_)
+    assert _epass(m, dt, d_, D, n_, a["hook1"], a["hook2"], _x0(m, d_, D),
+                  F1, F8, L1, L8), (dt, d_, n_)
+    return tried
+
+
+_tot = 0
+for _ps in (SP.PS_REC, SP.PS_FREE):
+    for _dt in SP.EXT_DESIGN_TYPES:
+        _m = dict(_E)
+        _m.update({"calc": SP.EXT_DESIGN, "design_type": _dt,
+                   "prestress": _ps})
+        _r = SP.ext_calculate(_m)
+        assert _r["ok"] and not _r["msgs"][1].startswith("No wire"), \
+            (_dt, _r["msgs"])
+        _tot += _brute(_m, _r)
+        # fed back into a check calculation the designed spring passes
+        # and stands at the lengths it was designed for
+        _c = dict(_m)
+        _c.update(_r["apply"])
+        _c.update({"calc": SP.CALC_CHECK, "dia_in": SP.DIA_MEAN,
+                   "Dval": _r["rows"]["D"], "len_in": SP.LIE_L0_N})
+        _rc = SP.ext_calculate(_c)
+        assert _rc["ok"], _rc["msgs"]
+        for _key in ("L1", "L8", "o1", "o2", "F0"):
+            assert abs(_rc["rows"][_key] - _r["rows"][_key]) < 1e-9, _key
+        if _dt in (SP.DT_E_ASSY, SP.DT_E_ASSY_HOOK, SP.DT_E_F8):
+            assert abs(_rc["rows"]["L1"] - _m["L1"]) < 1e-9
+            assert abs(_rc["rows"]["L8"] - _m["L8"]) < 1e-9
+# a design with two hook types: each hook is put at the same place of its
+# own band, so both are inside their bands at once
+_m = dict(_E)
+_m.update({"calc": SP.EXT_DESIGN, "design_type": SP.DT_E_ASSY_HOOK,
+           "hook1": SP.HK_HALF, "hook2": SP.HK_FULL})
+_r = SP.ext_calculate(_m)
+_a = _r["apply"]
+_tot += _brute(_m, _r)
+(_a1, _b1) = _band(SP.HK_HALF, _a["d"], _r["rows"]["D"])
+(_a2, _b2) = _band(SP.HK_FULL, _a["d"], _r["rows"]["D"])
+_l1 = (_a["o1"] - _a1) / (_b1 - _a1)
+_l2 = (_a["o2"] - _a2) / (_b2 - _a2)
+assert 0 <= _l1 <= 1 and abs(_l1 - _l2) < 1e-9
+print("  designs: the five design types, pre-stressed by the formula and "
+      "by a free stress, and one with a half hook and a full loop: %d "
+      "earlier (wire, hook, coils) candidates tried by brute force with "
+      "the conditions written out again, none passes; each design passes "
+      "them, and checked back stands at the lengths it was designed for"
+      % _tot)
+
+# ----------------------------------------------------------------------
+# 4. The corrected pass. With F1 = 6 N the formula's free-state stress
+#    makes F0 > F1 on every wire that is strong enough, so the page
+#    repeats the design with tau0 corrected within 300/c ... 300/c + 60.
+#    Brute force: no wire passes at the formula's tau0; on the wire found
+#    a scan of tau0 finds the passing values, and the engine's is the one
+#    nearest the formula; no smaller wire has any.
+_m = dict(_E)
+_m.update({"calc": SP.EXT_DESIGN, "design_type": SP.DT_E_D, "F1": 6.0})
+_r = SP.ext_calculate(_m)
+assert _r["ok"] and _r["apply"]["prestress"] == SP.PS_FREE, _r["msgs"]
+assert "corrected within the recommended range" in _r["msgs"][1]
+_a = _r["apply"]
+_dd, _nn, _t0 = _a["d"], _a["n"], _a["tau0"]
+_DD = _m["Dval"]
+for _w in SP.wire_series():
+    for _hp in _ORDER:
+        for _nq in (2.0, 2.5, 3.0, 5.0, 10.0, 30.0):
+            assert not _epass(_m, SP.DT_E_D, _w, _DD, _nq, _hp, _hp,
+                              _x0(_m, _w, _DD), 6.0, 100.0, None, None)
+_lo, _mid, _hi = SP.ext_tau0(_DD / _dd)
+_xs = _snp.linspace(_lo, _hi, 60001)
+_ok = [x for x in _xs if _epass(_m, SP.DT_E_D, _dd, _DD, _nn, _a["hook1"],
+                                _a["hook2"], x, 6.0, 100.0, None, None)]
+_near = min(_ok, key=lambda x: abs(x - _mid))
+assert abs(_near - _t0) <= (_hi - _lo) / 60000 + 1e-9, (_near, _t0)
+for _w in SP.wire_series():
+    if _w >= _dd - 1e-12:
+        break
+    _l, _md, _h = SP.ext_tau0(_DD / _w)
+    for _x in _snp.linspace(_l, _h, 241):
+        assert not _epass(_m, SP.DT_E_D, _w, _DD, 2.0, SP.HK_FULL,
+                          SP.HK_FULL, _x, 6.0, 100.0, None, None)
+print("  corrected pass: with F1 = 6 N no wire passes at the formula's tau0; "
+      "corrected, d = %.4g mm takes tau0 = %.4f MPa (the formula's %.4f), "
+      "the passing value nearest it on a 60001-point scan of 300/c ... "
+      "300/c + 60 (%.4f); no smaller wire passes anywhere in its range"
+      % (_dd, _t0, _mid, _near))
+
+# ----------------------------------------------------------------------
+# 5. Work Forces Calculation is the check run backwards, and a spring
+#    pushed instead of pulled is refused by name.
+_m = dict(_E)
+_m.update({"calc": SP.CALC_FORCES, "assy_in": SP.AI_L1_L8,
+           "L1": _R["L1"], "L8": _R["L8"]})
+_rf = SP.ext_calculate(_m)
+assert abs(_rf["apply"]["F1"] - _E["F1"]) < 1e-9 and \
+    abs(_rf["apply"]["F8"] - _E["F8"]) < 1e-9
+_m["L1"] = _R["L0"] - 3.0
+_rf = SP.ext_calculate(_m)
+assert _rf["fatal"] and "pushed" in _rf["msgs"][0]
+# the three Length Inputs are one relation: each recovers the others
+for _li in SP.EXT_LENGTH_INPUTS:
+    _m = dict(_E)
+    _m.update({"len_in": _li, "L0": _R["L0"]})
+    _x = SP.ext_dims(_m)
+    assert abs(_x[2] - _n) < 1e-9 and abs(_x[3] - _R["L0"]) < 1e-9 and \
+        abs(_x[4] - _E["o1"]) < 1e-9, (_li, _x)
+print("  Work Forces recovers F1, F8 from the check's L1, L8 to 1e-9; the "
+      "three Length Inputs recover one another")
+
+# ----------------------------------------------------------------------
+# 6. The hook geometry. For every hook type at the middle of its band on
+#    the default coil, standing at its free length:
+#    - the hook's inside lies at the free length's ends: the centreline's
+#      far point is o + d from the coils' end (o + d/2 for a straight
+#      end, whose tip face is the end);
+#    - a central hook's far point lies on the axis;
+#    - the wire clears itself everywhere: the engine's segment-to-segment
+#      clearance is checked against a dense point cloud's;
+#    - the centreline turns smoothly (no kink over the helix angle).
+_ds = _D / 2000.0
+_rows = []
+for _h in SP.HOOKS:
+    _o = SP.hook_target(_h, _d, _D)
+    _loc = SP._hook_local(_h, _o, _d, _D, _ds)
+    _far = max(p[2] for p in _loc)
+    _want = _o + (0.5 if _h == SP.HK_NONE else 1.0) * _d
+    assert abs(_far - _want) < 1e-5 * _d, (_h, _far, _want)
+    if _h in (SP.HK_HALF, SP.HK_FULL, SP.HK_INSIDE, SP.HK_RAISED):
+        _fp = max(_loc, key=lambda p: p[2])
+        assert abs(_fp[0] + 0.5 * _D) < 1e-6 and abs(_fp[1]) <= _ds, \
+            (_h, _fp)
+    _L = 1.03 * (_n + 1) * _d + 2 * _o
+    _pts, _inf = SP.ext_path(_d, _D, _n, _h, _o, _h, _o, _L)
+    _P = _snp.array(_pts)
+    # dense cloud: every segment cut in 20
+    _seg = _snp.repeat(_P[:-1], 20, axis=0) + \
+        _snp.tile(_snp.linspace(0, 1, 20, endpoint=False)[:, None],
+                  (len(_P) - 1, 1)) * _snp.repeat(_P[1:] - _P[:-1], 20,
+                                                   axis=0)
+    _sl = _snp.concatenate([[0.0], _snp.cumsum(_snp.linalg.norm(
+        _snp.diff(_seg, axis=0), axis=1))])
+    # only the ends can clash - between them the coil is a helix of pitch
+    # >= d - so each end zone (its hook and two turns) is searched whole
+    _best = _sm.inf
+    _zc = _seg[:, 2]
+    for _zone in (_zc <= _o + 2 * _inf["pitch"] + 2 * _d,
+                  _zc >= _L - _o - 2 * _inf["pitch"] - 2 * _d):
+        _Z = _seg[_zone]
+        _S = _sl[_zone]
+        for _i in range(0, len(_Z), 2):
+            _far_ = _snp.abs(_S - _S[_i]) >= 3 * _d
+            _dist = _snp.linalg.norm(_Z[_far_] - _Z[_i], axis=1)
+            if len(_dist):
+                _best = min(_best, float(_dist.min()))
+    _eng = min(_inf["clear"])
+    # the coarse path's own clearance is the engine's within its sampling
+    assert _best >= _d * (1 - 1e-6) and abs(_best - _eng) < 0.08 * _d, \
+        (_h, _best, _eng)
+    # smoothness on a fine path (steps of D/2000): sampling turns it a
+    # few tenths of a degree per step; a kink - at least the helix angle -
+    # would show as more than a degree
+    _Pf = _snp.array(SP.ext_path(_d, _D, _n, _h, _o, _h, _o, _L,
+                                 per_turn=2000)[0])
+    _v = _snp.diff(_Pf, axis=0)
+    _v = _v / _snp.linalg.norm(_v, axis=1)[:, None]
+    _turn = _snp.degrees(_snp.arccos(_snp.clip(
+        _snp.sum(_v[1:] * _v[:-1], axis=1), -1, 1))).max()
+    assert _turn < 1.0, (_h, _turn)
+    _lm = sum(_sm.dist(_loc[i], _loc[i - 1]) for i in range(1, len(_loc)))
+    _rows.append((_h, _o, _best, _turn, _lm,
+                  SP.hook_dev_length(_h, _o, _d, _D)))
+print("  hooks at mid-band on d = %g, D = %g, n = %g, at L0: the inside of "
+      "each lies at the free length's end to 1e-5 d, the central ones on "
+      "the axis; least wire-to-wire distance (point cloud / engine), "
+      "largest turn between steps of D/2000 (no kink), and the hook's "
+      "modelled length against half the page's l0:" % (_d, _D, _n))
+for _h, _o, _b, _t, _lm, _lp in _rows:
+    print("    %-33s o = %6.3f  clear %.3f mm  turn %4.2f deg  "
+          "length %6.2f vs %6.2f mm" % (_h, _o, _b, _t, _lm, _lp))
+# a full loop as tall as the design's 30 d reaches the coil cylinder
+# only just above the last coil: refused, by name, and the point cloud
+# agrees that the wire would cut itself
+_got = SP.ext_path(_d, _D, _n, SP.HK_FULL, 30 * _d, SP.HK_FULL, 13.0,
+                   1.03 * (_n + 1) * _d + 30 * _d + 13.0)
+assert isinstance(_got, str) and "would run into the wire" in _got, _got
+_pts, _inf = SP.ext_path(_d, _D, _n, SP.HK_FULL, 30 * _d, SP.HK_FULL, 13.0,
+                         1.03 * (_n + 1) * _d + 30 * _d + 13.0,
+                         refuse=False)
+_P = _snp.array(_pts)
+_seg = _snp.repeat(_P[:-1], 20, axis=0) + \
+    _snp.tile(_snp.linspace(0, 1, 20, endpoint=False)[:, None],
+              (len(_P) - 1, 1)) * _snp.repeat(_P[1:] - _P[:-1], 20, axis=0)
+_sl = _snp.concatenate([[0.0], _snp.cumsum(_snp.linalg.norm(
+    _snp.diff(_seg, axis=0), axis=1))])
+_Z = _seg[_seg[:, 2] <= 30 * _d + 2 * _inf["pitch"] + 2 * _d]
+_S = _sl[_seg[:, 2] <= 30 * _d + 2 * _inf["pitch"] + 2 * _d]
+_best = min(float(_snp.linalg.norm(_Z[_snp.abs(_S - _S[i]) >= 3 * _d] -
+                                   _Z[i], axis=1).min())
+            for i in range(len(_Z)))
+assert _best < _d and abs(_best - _inf["clear"][0]) < 0.05 * _d, \
+    (_best, _inf["clear"])
+print("  a full loop of o = 30 d is refused: %s; a point cloud of the path "
+      "finds %.3f mm" % (_got, _best))
+# the path's coiled part stands at its free length: n turns between
+# the hooks, the end faces at o1 and L0 - o2
+_pts, _inf = SP.ext_path(_d, _D, _n, SP.HK_FULL, 13.0, SP.HK_FULL, 13.0,
+                         _R["L0"])
+assert abs(_inf["za"] - 0.5 * _d - 13.0) < 1e-12 and \
+    abs(_inf["zb"] + 0.5 * _d - (_R["L0"] - 13.0)) < 1e-12
+assert abs(_inf["pitch"] * _n + _d - _R["Lz"]) < 1e-12
+print("  the coiled part of the path is L_z = %.4f mm long at L0, pitch "
+      "%.4f mm = 1.03 d (n + 1)/n - d/n" % (_R["Lz"], _inf["pitch"]))
 
 print("\nALL RUNTIME CHECKS PASSED")

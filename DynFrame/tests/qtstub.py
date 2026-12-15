@@ -354,10 +354,23 @@ class Shape(W):
     # clean) has the overshoot counted as removed even though it was
     # never there. So assert on primitives and their radii, which are
     # exact, and treat a boolean's volume as indicative only.
+    # A test stands in for what the stub cannot compute - a boolean's
+    # result - by naming the volume FreeCAD would give, per kind:
+    # Shape.VOLUME_OF["common"] = lambda sh: ... . Empty, every kind
+    # answers as below.
+    VOLUME_OF = {}
+
     @property
     def Volume(s):
         a = [x for x in s.cargs if isinstance(x, (int, float))]
         k = s.kind
+        if k in Shape.VOLUME_OF:
+            return float(Shape.VOLUME_OF[k](s))
+        if k == "PipeShell":
+            # a circle swept square to its spine: the circle's area times
+            # the spine's length (Pappus), which is what a real sweep of
+            # a wire gives
+            return _pipe_volume(s)
         try:
             if k == "makeCylinder":
                 return math.pi * a[0] ** 2 * a[1]
@@ -396,7 +409,8 @@ class Shape(W):
         k = s.kind
         if k == "PipeShell":
             return "Solid" if (s.cargs and s.cargs[0]) else "Shell"
-        if k in ("makeLine", "Arc", "makeCircle", "BSplineCurve"):
+        if k in ("makeLine", "Arc", "makeCircle", "BSplineCurve",
+                 "LineSegment"):
             return "Edge"
         if k == "Wire":
             return "Wire"
@@ -416,9 +430,34 @@ class Shape(W):
     # compound, and a builder that wants the one solid in it reads
     # Solids. Invented as a widget it had no length, so the builder's
     # "nothing left after the cut" branch could not be told from success.
+    # A boolean can also come back as more than one solid - a sliver cut
+    # off - which a test stands in for the same way, per kind:
+    # Shape.SOLIDS_OF["common"] = lambda sh: [sh, sh].
+    SOLIDS_OF = {}
+
     @property
     def Solids(s):
+        if s.kind in Shape.SOLIDS_OF:
+            return list(Shape.SOLIDS_OF[s.kind](s))
         return [s] if s.ShapeType == "Solid" else []
+
+    # A wire's Edges, in order - a wire made of wires (an edge split into
+    # pieces) gives its pieces - and an edge is its own one edge. Any
+    # other shape answers as before (the AttributeError hands the name
+    # on to __getattr__).
+    @property
+    def Edges(s):
+        if s.kind == "Wire":
+            out = []
+            for k in s.kids:
+                out.extend(k.Edges if isinstance(k, Shape) else [k])
+            return out
+        if s.kind in ("BSplineCurve", "LineSegment", "Arc", "makeLine",
+                      "Circle", "ArcOfCircle"):
+            return [s]
+        raise AttributeError("Edges")
+
+    OrderedEdges = Edges
 
     # makePipeShell is how a closed planar spine is swept, and it is a
     # method on the spine wire, not a module function.
@@ -457,12 +496,35 @@ class Shape(W):
         if k in ("cut", "fuse", "common", "multiFuse", "removeSplitter",
                  "copy", "extrude", "revolve"):
             return s._bool(k)
+        if s.kind == "LineSegment" and len(s.cargs) >= 2:
+            # A line's edge runs over [0, 1] from its first point to its
+            # second, along the one direction it has.
+            if k == "FirstParameter":
+                return 0.0
+            if k == "LastParameter":
+                return 1.0
+            if k == "tangentAt":
+                a, b = s.cargs[0], s.cargs[1]
+
+                def tan(_u):
+                    v = b - a
+                    ln = v.Length
+                    return Vec(v.x / ln, v.y / ln, v.z / ln)
+                return tan
         if k in ("translate", "rotate"):
             def mv(*a):
                 s.moves.append((k, a))
                 return s
             return mv
         return W()
+
+    def isValid(s):
+        # a recorded primitive or boolean is taken to be the valid shape
+        # FreeCAD would have made; a test that needs FreeCAD's answer to
+        # be "no" says so with INVALID
+        return s.kind not in Shape.INVALID
+
+    INVALID = set()
 
     def walk(s):
         """This shape and everything it was built from."""
@@ -482,6 +544,32 @@ def _vol(x):
         return float(x.Volume)
     except (TypeError, ValueError, AttributeError):
         return 0.0
+
+
+def _edge_length(e):
+    if e.kind == "LineSegment" and len(e.cargs) >= 2:
+        return (e.cargs[1] - e.cargs[0]).Length
+    pts = getattr(e, "points", None) or []
+    return sum((b - a).Length for a, b in zip(pts, pts[1:]))
+
+
+def _pipe_volume(sh):
+    """A swept circle's volume: pi r^2 times its spine's length, the
+    spine's edges measured along the points they run through."""
+    if not sh.kids or not isinstance(sh.kids[0], Shape):
+        return 0.0
+    try:
+        spine = sh.kids[0].Edges
+    except AttributeError:
+        return 0.0
+    r = None
+    for prof in sh.kids[1:]:
+        for x in getattr(prof, "kids", ()):
+            if isinstance(x, Shape) and x.kind == "Circle" and x.cargs:
+                r = float(x.cargs[-1])
+    if r is None:
+        return 0.0
+    return math.pi * r * r * sum(_edge_length(e) for e in spine)
 
 
 PART_LOG = []
@@ -535,14 +623,66 @@ class BSplineCurve(object):
 
     def __init__(s, *a, **k):
         s.points = []
+        s.kw = {}
 
     def interpolate(s, *a, **k):
         pts = k.get("Points", a[0] if a else [])
         s.points = list(pts)
+        # The keywords are kept too - Tangents, TangentFlags, Scale - so a
+        # test can see which ends were held to a direction and whether the
+        # tangents went in as given: FreeCAD's default Scale=True
+        # stretches them by the whole chord and the curve overshoots.
+        s.kw = dict(k)
+
+    def getKnots(s):
+        # One knot a point, evenly over [0, 1] like the parameter below:
+        # an interpolating spline has a knot at every point it goes
+        # through, and a builder that cuts it into one edge a span cuts
+        # there.
+        k = len(s.points) - 1
+        return [i / float(k) for i in range(k + 1)] if k > 0 else [0.0]
 
     def toShape(s, *a):
         sh = Shape("BSplineCurve", (len(s.points),))
         sh.points = list(s.points)
+        sh.kw = dict(s.kw)
+        # The edge's parameter range and its tangent, which a sweep reads
+        # to start its profile square to the spine. Invented as widgets
+        # they gave a profile "square" to nothing. The curve runs over
+        # [0, 1] through its points evenly; the tangent is the unit chord
+        # at the nearest point, which for densely sampled points is the
+        # interpolating spline's direction there.
+        sh.FirstParameter = 0.0
+        sh.LastParameter = 1.0
+
+        def tangent_at(u, pts=sh.points):
+            k = len(pts) - 1
+            if k < 1:
+                raise ValueError("a curve through one point has no tangent")
+            i = min(max(int(round(float(u) * k)), 0), k)
+            a, b = (i, i + 1) if i < k else (i - 1, i)
+            v = pts[b] - pts[a]
+            ln = math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+            return Vec(v.x / ln, v.y / ln, v.z / ln)
+        sh.tangentAt = tangent_at
+
+        def split(params, pts=sh.points):
+            # Edge.split cuts the edge at the parameters and gives back a
+            # wire of the pieces, in order; each piece keeps the points
+            # it runs through (its ends included where they are points),
+            # its own parameter range and the tangent there.
+            k = len(pts) - 1
+            cuts = [0.0] + sorted(float(x) for x in params) + [1.0]
+            out = []
+            for ua, ub in zip(cuts, cuts[1:]):
+                e = Shape("BSplineCurve", ())
+                e.points = [pts[i] for i in range(k + 1)
+                            if ua - 1e-12 <= i / float(k) <= ub + 1e-12]
+                e.FirstParameter, e.LastParameter = ua, ub
+                e.tangentAt = tangent_at
+                out.append(e)
+            return Shape("Wire", (), tuple(out))
+        sh.split = split
         PART_LOG.append(sh)
         return sh
 

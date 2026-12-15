@@ -133,9 +133,76 @@ that float around for springs are a minefield of unit conventions.
     τ1, τ8, the surge frequency, W8, the wire length and the mass — with
     the free state stress and the hook height factors; OK writes them to
     a spreadsheet whose title names the hooks and the verdict.
-- **Torsion Spring (EN 13906-3)** — the wire works in **bending**, not
-  torsion, so the rate is E d⁴/(64 D n) per radian; inner-fibre stress with
-  the correction, and the wound-up coil diameter for arbor clearance.
+- **Torsion Spring** — the Torsion Spring Component Generator, as
+  Inventor builds it: the same two tabs, **Calculation** switch, Results
+  pane, Summary of Messages, **OK** and **Cancel** as the compression
+  spring. It replaces the earlier one-page form.
+  - **Placed on an axis and a start plane**, Flip, right- or left-hand,
+    and built with its arms where the **Model** puts them: at Min. Load
+    (φ1), Working Load (φ8), Max. Load (the limit test angle φmax) or a
+    Custom **Angle Between Spring Arms** — the field is open only for
+    Custom, as the page says, and otherwise shows the angle the state
+    gives. The coil is built wound up or opened, the way the **Direction
+    of Spring Load** turns it: the wire keeps its length, so the coil
+    takes n ± φ/360 turns on a mean diameter of D n/(n ± φ/360), and a
+    close-wound one grows by d φ/360. With the calculation off the
+    spring is built free. Built in FreeCAD, all 23 springs tried — every
+    arm type at both ends, every state, both directions of load,
+    close-wound and loose, a left hand on a placed axis, wires of 0.5 to
+    6 mm — came out valid, in one piece and within 0.001 % of the wire's
+    area times its length. Arms that would run into each other or into
+    the coil are refused before OK, with the gap found.
+  - **The arms:** at the start and at the end, each of Inventor's four
+    types — tangential straight, radial external, axial straight, radial
+    internal — with its arm length and, for a bent arm, its bending
+    radius (off for a tangential arm, as the page says). The start arm
+    is the working arm (R1, Lr1, r1) and the end arm the support arm (R2,
+    Lr2, r2). Lengths along an arm are measured as the page's figure
+    measures them, from the foot of the perpendicular dropped from the
+    axis, so a force square to the arm R along it has the moment F R
+    exactly; a force off its arm paints the arm red.
+  - **The Design tab:** the **Spring Reference Image** (drawn by the
+    engine for a key spring, it changes with the arm types, the direction
+    of load and the coil direction, which is what the page says
+    Inventor's does), the Model and its angle, the coil direction, the
+    wire, the spring diameter given as outer, mean or inner, both arms,
+    and the **Spring Length**: the length inputs (L0, t → n; t, n → L0),
+    the Loose Spring Length (only for L0, t → n), **Close Pitch** with
+    its "…" button that opens **Pitch between Spring Coils**
+    (0.3 … 0.5 D), and the active coils.
+  - **Three strength calculations.** **Torsion Spring Design** with its
+    four design types (F8, Assembly Dimensions → d, n, D, F1;
+    F, φh → d, n, D, Deflections; F, D → d, n, Assembly Dimensions;
+    F8, D, φh → d, n, F1, Deflections), walking the wire series from the
+    smallest wire up and taking its design back into the fields; **Spring
+    Check Calculation** (the angles from the loads) and **Work Forces
+    Calculation** (the loads from the angles). The loads are typed as
+    forces on the arms ("Calculate the Moments") or as moments
+    ("Calculate the Forces").
+  - **The calculation options:** the direction of spring load; the
+    method of stress curvature correction — none, the page's factor
+    (Wahl's, for a bent bar) or DIN EN 13906-3's; the assembly inputs
+    (φ1, φh → φ8; φ8, φh → φ1; φ1, φ8 → φh); the coil rounding;
+    **Spring Mounting** — the rod, the housing's diameter and its length,
+    checked against the loaded coil; and under **More** the design of the
+    working stroke angle (minimum, maximum, a range; for F, D → d, n,
+    Assembly Dimensions) and of the spring diameter (for the two design
+    types that design it).
+  - **Material** from the same six wires, locked to the database or
+    typed: Allowable Bending Stress, Modulus of Elasticity, Density, and
+    the **Utilization of Material**, picked in a dialog showing the
+    recommended 0.85 … 0.95.
+  - **Results:** the page's list — σ1, σ8, L8, D28, k_f, k_φ, φmax, W8,
+    the wire length and the mass — with the stresses and the factor at the
+    arm bends, D18, the space between the coils and the angle between the
+    arms at each state; on the Design tab α0, c, D, D1 and D2. OK writes
+    them to a spreadsheet whose title carries the verdict.
+  - **One published formula is replaced.** The page's loaded inside
+    diameter D28 = D2/(1 + φ8/(360 n)) shrinks the inside diameter as the
+    mean one shrinks, which thins the wire: the coil really closes onto a
+    rod sooner (17.24 mm on the default spring, where the page says
+    17.32). The engine takes both loaded diameters from the wire itself;
+    VALIDATION.md shows why.
 - **Belleville Washer (DIN 2092)** — the Almen–Laszlo force–deflection
   curve, stress at the upper inner edge, and series/parallel stacking. Its
   character is set by h₀/t: below √2 it stiffens all the way to flat, above

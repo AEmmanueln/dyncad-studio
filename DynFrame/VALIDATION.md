@@ -1225,6 +1225,109 @@ the length and the cost becomes near-linear:
     fallback thinned or untold, the grinding cylinder too long or too
     narrow — are caught, all but one: bends taken for straight below half
     a degree of turn, which no path the engine draws has.
+- **Torsion spring generator** — the engine behind the Torsion Spring
+  Component Generator (`dynframe_spring.py`), from Autodesk's Calculation
+  and Design tab pages and the torsion spring formulas. One formula is
+  wrong as printed, and is shown to be before it is replaced.
+  - **The stress factor is checked against the curved bar.** A torsion
+    spring's wire is bent, not twisted. The curved bar's own inner-fibre
+    stress (Winkler–Bach), integrated across the round section, its
+    neutral radius checked against the closed form, puts the page's k_f —
+    Wahl's factor for a bent bar — within **0.092 %** for index 3 to 20;
+    DIN EN 13906-3's q = (i + 0.07)/(i − 0.75) lies **0.36 to 2.43 %**
+    above it. The default spring's σ8 = 825.48 MPa is the curved bar's to
+    1e-3.
+  - **The deflection is taken again from the strain energy.** The page
+    turns the working arm by φ = 3660 M (π D n + R1/3 + R2/3)/(π E d⁴);
+    a bar bent by M turns by 64 M L/(π E d⁴) radians, so the exact
+    constant is 64 · 180/π = 3666.93 and the page's is **0.189 %** short.
+    Against the strain energy along the modelled wire — bent and twisted
+    by the moment's two components, so the helix angle counts, ν = 0.3 —
+    the page's φ is 0.273 % short on a close-wound coil (a lead of 1.91°)
+    and 1.115 % on a loose one of t = 7 mm (6.36°): the helix is longer
+    than its plan, and twists as well as bends.
+  - **The characteristic is one line through the origin.** φ1 and φ8 lie
+    on M = k_φ φ (k_φ = 0.008086 Nm/deg on the default spring); at
+    φmax = 113.27° the stress is σA to 1e-12; W8 = 0.38854 J is the line's
+    own integral; the page's coil count, with its 1220 = 3660/3, inverts
+    the rate it was taken from; the wire length is l = 3.2 D n + l_R1 +
+    l_R2 and the mass follows it.
+  - **The loaded coil, measured on the path the model is built on.**
+    Wound up by φ, every point of the coil lies at one radius to 1e-9
+    and its plan is as long as the free coil's to 1e-12 — the same wire
+    on n + φ/360 turns of D n/(n + φ/360) — and a close-wound coil grows
+    by d φ/360, the page's L8. The page's D28 = D2/(1 + x), with
+    x = φ8/(360 n), shrinks the inside diameter as the mean one shrinks,
+    and so thins the wire: it is d x/(1 + x) too large — **17.3200 mm
+    against 17.2444 mm** on the default spring — so a rod the page lets
+    through is gripped sooner. Its D18 = D1/(1 − x) errs the other way,
+    on the safe side (22.8991 against 22.8173 mm). The engine takes both
+    from the wire.
+  - **The arms are measured, not assumed.** On the path, at both ends of
+    the spring and for every arm type: the arm ends Lr from the foot of
+    the perpendicular dropped from the axis (an axial arm Lr past the
+    coil's end face); a force square to it anywhere along its straight
+    part has the moment F R about the axis to 1e-9 — the page's
+    M = F R/1000; and the centreline is the arm's true length, against
+    which the page's l_R is reported. On d = 2, D = 20 mm:
+
+    | arm | Lr (mm) | a force acts at (mm) | centreline (mm) | page's l_R (mm) |
+    |---|---|---|---|---|
+    | tangential straight | 35 | 0 … 35 | 35.000 | 39.000 |
+    | radial external | 32 | 13 … 32 | 24.712 | 25.249 |
+    | axial straight | 12 | 9.770 … 11.770 | 15.712 | 16.000 |
+    | radial internal | 4 | 4 … 7 | 8.712 | 7.343 |
+
+  - **The model's states.** Between the roots of the arms the angle is
+    α0 − φ to **3.4e-13°**, both ways of loading, on whole and part
+    turns. Away from the roots the wire turns at most 0.6° from one
+    point of a fine path (2000 points a turn) to the next; at a root the
+    straight arm meets the helix by its lead angle.
+    The least distance between stretches of the wire, found again from a
+    point cloud, is at least the wire's diameter and agrees with the
+    engine's own check (to 0.01 mm close-wound). Two springs whose arms
+    cross — two straight arms on 0.6 of a turn, two inward ones on three
+    quarters — are refused, the point cloud agreeing (1.26 mm between
+    centrelines on the first, under the 2 mm wire). Min. Load is built at
+    φ1, Working Load at φ8, Max. Load at φmax and Custom at the angle
+    typed.
+  - **The designs are bracketed by brute force.** 307 cases — the four
+    design types, close-wound and loose, four arm sets covering every arm
+    type, the three corrections, three loads, the diameter and stroke
+    options, the mounting, both directions of load, moments typed — are
+    walked wire by wire and coil by coil with the conditions written out
+    a second time: the engine's design is the brute force's in every
+    case (the 5 that ask for the nearest value find one equally near),
+    a bent arm gets the least bending radius its stress allows on a
+    0.01 mm grid, the design passes its own check, and the 6 that nothing
+    carries are refused by name. Work Forces Calculation gives the
+    moments of the page's rate (φ1 = 20°, φ8 = 65° → M8 = 0.52557 Nm), and
+    moments typed are the same spring as forces typed. Five deliberate
+    breakages of the engine — the bend radius, the loose index limit,
+    design type 4's rule, the Wahl factor, the D28 formula — are each
+    caught.
+  - **The solid, built in FreeCAD.** `tests/freecad_spring_solids.py`
+    builds 23 torsion springs through the generator's own builder — the
+    default at Min., Working and Max. Load, free and at a Custom angle;
+    five arm pairs that put every type at both ends, each wound up,
+    opened, and loose (t = 7 mm); a left hand on a placed axis; d = 0.5
+    and 6 mm — and every one is a valid single solid within **0.001 %**
+    of the wire's area times its centreline's length, its extent along
+    the axis where the centreline puts it to 2e-3 mm. Two straight arms
+    on 0.6 of a turn are refused.
+  - **The panel is checked separately** (`tests/test_torsion_panel.py`,
+    16 sections): every control of both tabs against the pages, which
+    fields are typed and which computed under each calculation, design
+    type, length input, load input and assembly input, the work forces,
+    the four designs taken back into the fields, the correction, the
+    material lock, the two dialogs, the Model and its angle field, the
+    calculation off, the build — the engine's centreline at the state
+    asked for, its straight runs swept as lines, mirrored for a left
+    hand — the preview and the reference image. The values it expects
+    are worked out in the test from the formulas, not read from the
+    engine. **25 deliberate breakages** of the panel are each caught; one
+    — with the calculation off, an L0 that did not follow a typed n —
+    got past the first version of the suite, which now checks it.
 - **Key connection generator** — the engine behind the component
   generator. The strength side is transcription from a published page, so
   the question is whether it was transcribed correctly; the geometry side
@@ -2008,6 +2111,54 @@ Said here rather than left to be discovered:
 - **The Spring Reference Image is a fixed key.** It names the basic
   dimensions and dimensions the diameter typed, as Inventor's does; it is
   not a drawing of the spring in the panel — the preview is.
+- **Placement is recorded, not constrained**, as for the compression
+  spring.
+
+### What the torsion spring generator does *not* do
+
+- **The arms' shapes are this workbench's.** The pages name four arm
+  types and give their lengths and a figure, not a shape. Here a bent arm
+  runs half a wire straight out of the coil, bends on a centreline radius
+  of r + d/2 and runs straight; an axial arm's length is how far its
+  tip's centreline stands past the coil's face, and its force acts at the
+  radius it stands at, √((D/2)² + (d/2 + r + d/2)²) ± d/2. The wire
+  length and mass in the results are the page's, l = 3.2 D n + l_R1 +
+  l_R2. The page gives l_R for a straight arm (√(R² − (D/2)²) + 2 d, the
+  arm and 2 d) and a hook arm (R − D1/2 + 2 d), R the distance from the
+  axis to the arm's end; read the same way, an inward arm is
+  D2/2 − R + 2 d and an axial one Lr + 2 d.
+- **Some readings of the pages are this workbench's.** The page names
+  the arms by what they do (R1 and r1 the working arm, R2 and r2 the
+  support arm) and the Design tab by where they are: the start arm is
+  taken as the working arm. α is measured between the arms' roots, from
+  the working arm round to the support arm the way the load turns it.
+  Max. Load builds the spring at φmax. The two Loads options are
+  described the other way round from their names on the page; the names
+  are followed ("Calculate the Moments" types the forces). The page's
+  curvature-correction text is the compression page's and names no
+  method for a bent wire: the page's own k_f is offered as "Wahl", with
+  DIN EN 13906-3's beside it and none. A design's loose pitch is the
+  least the page allows, max(0.3 D, 1.2 d); design type 4 takes, on each
+  wire, the least φ8 that leaves φ1 = φ8 − φh at least 2° (the page's
+  "about 2°") and tries no other. The More option the
+  page prints as "Design of Working Stoke Angle" is named "Design of
+  Working Stroke Angle".
+- **The deflection constant is the page's.** 3660 is kept, 0.19 % under
+  the exact constant, because the page's coil count and its designs are
+  built on it; the true helix turns 0.3 % (close-wound) to 1.1 % (t =
+  7 mm) further than the page's φ, as validated above.
+- **The allowable bending stress is a recommendation, not the page's.**
+  The page asks for it and does not tabulate it; the database fills
+  0.7 × the wire's typical tensile strength (DIN EN 13906-3's static
+  allowance), to be replaced by the figure on the wire's certificate, as
+  for the compression spring.
+- **The arms are not checked against the parts around them.** Spring
+  Mounting checks the loaded coil against the rod and the housing's
+  diameter and length; where the arms go is for the model to show.
+- **The Spring Reference Image is a key, drawn from a fixed spring.** It
+  changes with the arm types, the direction of load and the coil
+  direction, as the page says Inventor's does, but not with the wire,
+  the lengths or the loads — the preview does.
 - **Placement is recorded, not constrained**, as for the compression
   spring.
 

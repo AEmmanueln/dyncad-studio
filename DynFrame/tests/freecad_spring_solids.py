@@ -4,11 +4,12 @@ The test battery runs against a stand-in for FreeCAD and cannot tell
 whether OpenCascade can actually sweep the wire or cut it to its seats;
 this script can, and needs FreeCAD to run. Every spring is built by the
 generator's own builder - a compression spring ground flat to its seats,
-an extension spring with its hooks - and judged as a solid: valid, in
-one piece, its volume against the closed form (coil_volume, checked in
-validate.py against the tube's volume integral; for an extension spring
-the wire's area times its centreline's length) and its extent along the
-axis against what the centreline says it must be.
+an extension spring with its hooks, a torsion spring with its arms - and
+judged as a solid: valid, in one piece, its volume against the closed
+form (coil_volume, checked in validate.py against the tube's volume
+integral; for an extension or torsion spring the wire's area times its
+centreline's length) and its extent along the axis against what the
+centreline says it must be.
 
 Run it with FreeCAD's command line, from anywhere:
     freecadcmd DynFrame/tests/freecad_spring_solids.py
@@ -247,6 +248,70 @@ def main():
             note(False, "%s: the sweep failed: %s" % (tag, ex))
             continue
         judge(tag, body, dd, got[0], got[1], dt=time.time() - t0)
+
+    # ---------------------------------------------------------- torsion
+    print("--- torsion springs, with their arms")
+
+    def tors(tag, upd, inst=S.TINST_WORK, calc=True, place=None):
+        m = S.tor_defaults()
+        m.update(upd)
+        m["installed"] = inst
+        r = S.tor_calculate(m) if calc else None
+        if r is not None and (r.get("fatal") or not r.get("rows")):
+            note(False, "%s: the calculation failed %s" % (tag, r["msgs"]))
+            return
+        st = C._sprt_state(m, r)
+        if isinstance(st, str):
+            note(False, "%s: %s" % (tag, st))
+            return
+        d, D, n, L0, phi, alpha, free = st
+        got = S.tor_path(d, D, n, L0, bool(m.get("close", True)),
+                         S.tor_arms(m), phi,
+                         m["load_dir"] == S.LOAD_COILS)
+        t0 = time.time()
+        made, notes = C._sprt_build(None, m, r, place or {})
+        tag = "%s, %s" % (tag, "free" if free else
+                          "%s %.4g deg" % (inst, phi))
+        if isinstance(got, str):
+            note(not made, tag + " is refused: " + notes[0][:60])
+            return
+        if not made:
+            note(False, tag + ": " + str(notes))
+            return
+        judge(tag, made[0], d, got[0], got[1], place, time.time() - t0)
+
+    for inst in (S.TINST_WORK, S.INST_MIN, S.INST_MAX):
+        tors("defaults", {}, inst)
+    tors("calculation off", {}, calc=False)
+    tors("Custom 120 deg between the arms", {"acustom": 120.0},
+         S.INST_CUSTOM)
+    sets = (("radial ext / tangential", {"arm1": S.ARM_RADIAL_EXT,
+                                         "Lr1": 40.0}),
+            ("tangential / radial int", {"arm2": S.ARM_RADIAL_INT,
+                                         "Lr2": 4.0, "R2": 6.0}),
+            ("tangential / axial", {"arm2": S.ARM_AXIAL, "Lr2": 20.0,
+                                    "r2": 1.0, "R2": 11.0}),
+            ("axial / radial ext", {"arm1": S.ARM_AXIAL, "Lr1": 15.0,
+                                    "R1": 11.0, "arm2": S.ARM_RADIAL_EXT,
+                                    "Lr2": 30.0}),
+            ("radial int / axial", {"arm1": S.ARM_RADIAL_INT, "Lr1": 4.0,
+                                    "R1": 6.0, "arm2": S.ARM_AXIAL,
+                                    "Lr2": 12.0, "R2": 11.0}))
+    for tag, upd in sets:
+        tors(tag, upd)
+        tors(tag + ", uncoiled", dict(upd, load_dir=S.LOAD_UNCOILS))
+        tors(tag + ", loose t 7", dict(upd, close=False, t=7.0))
+    tors("left hand, axial / radial ext, on an axis along Y",
+         dict(sets[3][1], coil=S.COIL_LEFT),
+         place={"axis": ((5.0, -3.0, 7.0), (0.0, 1.0, 0.0)),
+                "plane": ((0.0, 4.0, 0.0), (0.0, 1.0, 0.0))})
+    tors("d 0.5, D 4, n 12", {"d": 0.5, "Dval": 4.0, "n": 12.0, "Lr1": 8.0,
+                              "Lr2": 8.0}, calc=False)
+    tors("d 6, D 40, n 6, radial ext / axial",
+         {"d": 6.0, "Dval": 40.0, "n": 6.0, "arm1": S.ARM_RADIAL_EXT,
+          "Lr1": 60.0, "r1": 6.0, "arm2": S.ARM_AXIAL, "Lr2": 40.0,
+          "r2": 6.0}, calc=False)
+    tors("two straight arms on 0.6 of a turn", {"n": 0.6}, calc=False)
     print("\n%d FAILED" % len(fails) if fails else
           "\nALL SPRING SOLID CHECKS PASSED")
 

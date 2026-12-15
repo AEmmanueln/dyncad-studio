@@ -12158,4 +12158,688 @@ assert abs(_inf["pitch"] * _n + _d - _R["Lz"]) < 1e-12
 print("  the coiled part of the path is L_z = %.4f mm long at L0, pitch "
       "%.4f mm = 1.03 d (n + 1)/n - d/n" % (_R["Lz"], _inf["pitch"]))
 
+print("\n--- TORSION SPRINGS ---")
+
+_T = SP.sync_material(SP.tor_defaults())
+_rt = SP.tor_calculate(_T)
+assert _rt["ok"] and not _rt["fatal"], _rt["msgs"]
+_TR = _rt["rows"]
+_TE = _T["E"]
+
+
+# ----------------------------------------------------------------------
+# 1. The stress factor. A torsion spring's wire is bent, not twisted, and
+#    the page's K_f = (4 i^2 - i - 1)/(4 i (i - 1)) is Wahl's factor for
+#    the inner fibre of a curved bar of round section. The curved bar's
+#    own stress (Winkler-Bach): with the neutral radius r_n = A/int(dA/r)
+#        sigma_i = M (r_n - r_i)/(A e r_i),   e = R - r_n,
+#    over the straight bar's 32 M/(pi d^3). The integral is taken
+#    numerically across the section, and checked against its closed form
+#    r_n = (R + sqrt(R^2 - a^2))/2.
+def _t_wb(i, N=4000):
+    a = 0.5
+    R = i * a
+    th = (_snp.arange(N) + 0.5) * _sm.pi / N - 0.5 * _sm.pi
+    dA = 2.0 * (a * _snp.cos(th)) ** 2 * (_sm.pi / N)
+    A = float(dA.sum())
+    rn = A / float((dA / (R + a * _snp.sin(th))).sum())
+    assert abs(rn - 0.5 * (R + _sm.sqrt(R * R - a * a))) < 1e-9 * R, i
+    ri = R - a
+    return (rn - ri) / (A * (R - rn) * ri) * _sm.pi * a ** 3 / 4.0
+
+
+_tw, _tdl, _tdh = 0.0, 9.0, -9.0
+for _i in _snp.linspace(3.0, 20.0, 69):
+    _k = _t_wb(_i)
+    _tw = max(_tw, abs(SP.tor_factor(SP.CORR_WAHL, _i) / _k - 1.0))
+    _q = SP.tor_factor(SP.CORR_DIN, _i) / _k - 1.0
+    _tdl, _tdh = min(_tdl, _q), max(_tdh, _q)
+assert _tw < 1e-3 and 0.0 < _tdl and _tdh < 0.03, (_tw, _tdl, _tdh)
+assert SP.tor_factor(SP.CORR_NONE, 5.0) == 1.0
+# the default spring's coil stress, by the curved bar
+_s8 = 32.0 * _TR["M8"] * 1000.0 * _t_wb(_TR["c"]) / (_sm.pi * _TR["d"] ** 3)
+assert abs(_s8 / _TR["s8"] - 1.0) < 1e-3, (_s8, _TR["s8"])
+print("  stress factor: the page's K_f (Wahl's) is the curved bar's inner-"
+      "fibre stress (Winkler-Bach, integrated across the round section) "
+      "within %.3f %% for i = 3 ... 20; DIN EN 13906-3's q lies %.2f ... "
+      "%.2f %% above it; the default spring's sigma8 = %.2f MPa is the "
+      "curved bar's %.2f MPa" % (100 * _tw, 100 * _tdl, 100 * _tdh,
+                                 _TR["s8"], _s8))
+
+
+# ----------------------------------------------------------------------
+# 2. The deflection. The page turns the working arm by
+#        phi = 3660 M 1000 (pi D n + R1/3 + R2/3)/(pi E d^4)  [deg]:
+#    the coil's wire, pi D n long, bent by M, and each arm a cantilever
+#    under M/R at R, which turns as R/3 more wire would. A bar bent by M
+#    turns 64 M L/(pi E d^4) rad, so in the page's form the exact
+#    constant is 64 180/pi = 3666.93 and its 3660 is 0.19 % short. Taken
+#    again from the
+#    strain energy along the modelled centreline: the moment about the
+#    axis bends the wire by its component square to the wire and twists
+#    it by its component along it (G J = E I/(1 + nu), nu = 0.3), so the
+#    helix angle counts; the arms by the page's own cantilevers.
+_K = 64.0 * 180.0 / _sm.pi
+assert abs(_K - 3666.93) < 0.005
+_tdev = []
+for _close, _t in ((True, 2.1), (False, 7.0)):
+    _d, _D, _n = 2.0, 20.0, 5.25
+    _pts, _inf = SP.tor_path(_d, _D, _n, _t * _n + _d, _close,
+                             ((SP.ARM_TANGENTIAL, 35.0, 2.0),
+                              (SP.ARM_TANGENTIAL, 30.0, 2.0)),
+                             per_turn=4000)
+    _P = _snp.array(_pts)
+    _i0 = int(_snp.argmin(_snp.linalg.norm(_P - _inf["roots"][0], axis=1)))
+    _i1 = int(_snp.argmin(_snp.linalg.norm(_P - _inf["roots"][1], axis=1)))
+    _seg = _snp.diff(_P[_i0:_i1 + 1], axis=0)
+    _ds = _snp.linalg.norm(_seg, axis=1)
+    _tz = _seg[:, 2] / _ds
+    _EI = _TE * _sm.pi * _d ** 4 / 64.0
+    _phe = _sm.degrees(float(_snp.sum(_ds * (1.0 + 0.3 * _tz ** 2))) / _EI +
+                       (30.0 + 25.0) / (3.0 * _EI))      # per N mm
+    _php = 1e-3 / SP.tor_rate(_TE, _d, _D, _n, 30.0, 25.0)
+    _tdev.append(_php / _phe - 1.0)
+# the energy can only add to the exact constant's turn: the helix is
+# longer than its plan and twists as well as bends
+assert 3660.0 / _K - 1.0 - 0.002 < _tdev[0] < 3660.0 / _K - 1.0 < 0, _tdev
+assert -0.015 < _tdev[1] < _tdev[0], _tdev
+print("  deflection: the page's 3660 is %.3f %% off the exact 64 180/pi = "
+      "%.2f; against the strain energy along the modelled wire (bending and "
+      "torsion, nu = 0.3) the page's phi is %.3f %% close-wound (helix "
+      "angle %.2f deg) and %.3f %% on a loose coil of t = 7 mm (%.2f deg)"
+      % (100 * (3660.0 / _K - 1.0), _K, 100 * _tdev[0],
+         _sm.degrees(_sm.atan(2.1 / (_sm.pi * 20.0))), 100 * _tdev[1],
+         _sm.degrees(_sm.atan(7.0 / (_sm.pi * 20.0)))))
+
+
+# ----------------------------------------------------------------------
+# 3. The characteristic M = k_phi phi runs through the origin: phi1 and
+#    phi8 lie on it, phi_max is where the coil's stress reaches sigma_A,
+#    and W8 = pi phi8 M8/360 is the line's own integral. The page's coil
+#    count inverts the rate: printed with its 1220 = 3660/3, the n it
+#    gives turns the spring by the angle asked for.
+_k = _TR["kphi"]
+assert abs(_TR["phi1"] * _k - _TR["M1"]) < 1e-12
+assert abs(_TR["phi8"] * _k - _TR["M8"]) < 1e-12
+assert abs(SP.tor_stress(_k * _TR["phimax"], _TR["Kf"], _TR["d"]) /
+           _T["sA"] - 1.0) < 1e-12
+_ph = _snp.linspace(0.0, _TR["phi8"], 2001)
+_W = float(_snp.trapezoid(_k * _ph, _snp.radians(_ph)))
+assert abs(_W / _TR["W8"] - 1.0) < 1e-12, (_W, _TR["W8"])
+_n = (_sm.pi * 74.0 * _TE * 2.0 ** 4 - 1220.0 * 0.6 * 55.0 * 1000.0) / \
+    (3660.0 * _sm.pi * 20.0 * 0.6 * 1000.0)
+assert abs(SP.tor_coils(_TE, 2.0, 20.0, 0.6, 74.0, 30.0, 25.0) - _n) < 1e-12
+assert abs(0.6 / SP.tor_rate(_TE, 2.0, 20.0, _n, 30.0, 25.0) - 74.0) < 1e-9
+# wire length and mass: l = 3.2 D n + l_R1 + l_R2, m = rho pi d^2/4 l
+_lR = sum(_Lr + 2.0 * _TR["d"] for _Lr in (_T["Lr1"], _T["Lr2"]))
+assert abs(_TR["l"] - (3.2 * _TR["D"] * _TR["n"] + _lR)) < 1e-9
+assert abs(_TR["m"] - _T["rho"] * _sm.pi / 4 * _TR["d"] ** 2 * _TR["l"] *
+           1e-9) < 1e-15
+print("  characteristic: phi1, phi8 on M = k_phi phi (k_phi = %.6f Nm/deg), "
+      "the stress at phi_max = %.2f deg is sigma_A, W8 = %.5f J is the "
+      "line's integral; the page's n formula inverts the rate"
+      % (_k, _TR["phimax"], _TR["W8"]))
+
+
+# ----------------------------------------------------------------------
+# 4. The loaded coil. The wire keeps its length: wound up by phi the coil
+#    has n + phi/360 turns on the mean diameter D n/(n + phi/360), and the
+#    wire is still d thick, so D28 = D n/(n + phi/360) - d. The page
+#    writes D28 = D2/(1 + phi8/(360 n)) - the inside diameter shrunk as
+#    the mean one is - which is d x/(1 + x) larger (x = phi8/(360 n)): a
+#    coil the page lets onto a rod grips it sooner. Unwinding, its D18 =
+#    D1/(1 - x) is d x/(1 - x) larger than the wire's D n/(n - x n) + d,
+#    on the safe side. Both taken from the path the 3D model is built on:
+#    every point of its loaded coil lies Dk/2 from the axis, its plan is
+#    as long as the free one's, and a close-wound coil grows by d phi/360,
+#    the page's L_Z8 = L_Z + d phi8/360.
+_d, _D, _n, _L0 = _TR["d"], _TR["D"], _TR["n"], _TR["L0"]
+_arms = SP.tor_arms(_T)
+_out = []
+for _coils in (True, False):
+    _m = dict(_T, load_dir=SP.LOAD_COILS if _coils else SP.LOAD_UNCOILS)
+    _r = SP.tor_calculate(_m)["rows"]
+    _pts, _inf = SP.tor_path(_d, _D, _n, _L0, True, _arms, _r["phi8"],
+                             _coils, per_turn=360)
+    _P = _snp.array(_pts)
+    _i0 = int(_snp.argmin(_snp.linalg.norm(_P - _inf["roots"][0], axis=1)))
+    _i1 = int(_snp.argmin(_snp.linalg.norm(_P - _inf["roots"][1], axis=1)))
+    _C = _P[_i0:_i1 + 1]
+    _rad = _snp.hypot(_C[:, 0], _C[:, 1])
+    assert _rad.max() - _rad.min() < 1e-9 and \
+        abs(2 * _rad.mean() - _inf["D"]) < 1e-9
+    # the plan: the radius times the angle the coil sweeps
+    _sw = _snp.unwrap(_snp.arctan2(_C[:, 1], _C[:, 0]))
+    _plan = _rad.mean() * abs(_sw[-1] - _sw[0])
+    assert abs(_plan / (_sm.pi * _D * _n) - 1.0) < 1e-12, _plan
+    _x = _r["phi8"] / (360.0 * _n)
+    if _coils:
+        assert abs(2 * _rad.mean() - _d - _r["D28"]) < 1e-9
+        assert abs(_inf["L"] - (_L0 + _d * _r["phi8"] / 360.0)) < 1e-12
+        assert abs(_r["L8"] - _inf["L"]) < 1e-12
+        _pg = (_D - _d) / (1.0 + _x)
+        assert abs(_pg - _r["D28"] - _d * _x / (1 + _x)) < 1e-12
+        _out.append((_r["D28"], _pg))
+    else:
+        assert abs(2 * _rad.mean() + _d - _r["D18"]) < 1e-9
+        assert abs(_inf["L"] - (_L0 - _d * _r["phi8"] / 360.0)) < 1e-12
+        _pg = (_D + _d) / (1.0 - _x)
+        assert abs(_pg - _r["D18"] - _d * _x / (1 - _x)) < 1e-12
+        _out.append((_r["D18"], _pg))
+print("  loaded coil, from the path: D28 = %.4f mm wound up (the page's "
+      "D2/(1 + x) = %.4f mm), D18 = %.4f mm unwound (the page's D1/(1 - x) "
+      "= %.4f mm); the plan length is conserved and L8 = L0 + d phi8/360"
+      % (_out[0][0], _out[0][1], _out[1][0], _out[1][1]))
+
+
+# ----------------------------------------------------------------------
+# 5. The arms. An arm's length and the arm of its force are measured as
+#    the page's figure measures R and Lr: along the arm from the foot of
+#    the perpendicular dropped from the spring axis onto it. Taken from
+#    the path the model is built on, at the start and at the end of the
+#    spring, for every arm type:
+#    - the arm ends Lr from that foot (an axial arm: Lr beyond the coil's
+#      end face) and its straight part runs over arm_span;
+#    - a horizontal force square to the arm at R along it has the moment
+#      F R about the axis - the page's M = F R/1000 - wherever the arm
+#      leaves the coil;
+#    - the modelled centreline is arm_length long (chords of a fine path
+#      fall short of the bend's arc by O(ds^2));
+#    - the page's l_R is reported against it.
+_t_lr = {SP.ARM_TANGENTIAL: 35.0, SP.ARM_RADIAL_EXT: 32.0,
+         SP.ARM_AXIAL: 12.0, SP.ARM_RADIAL_INT: 4.0}
+_rows = []
+for _kind in SP.ARM_TYPES:
+    _Lr, _rr = _t_lr[_kind], 2.0
+    _arm = (_kind, _Lr, _rr)
+    _lo, _hi = SP.arm_span(_kind, _Lr, _rr, _D, _d)
+    for _end in (0, 1):
+        _a2 = (_arm, (SP.ARM_TANGENTIAL, 30.0, 2.0)) if _end == 0 else \
+            ((SP.ARM_TANGENTIAL, 35.0, 2.0), _arm)
+        _ds = _D / 4000.0
+        _pts, _inf = SP.tor_path(_d, _D, _n, _L0, True, _a2,
+                                 per_turn=4000)
+        _P = _snp.array(_pts)
+        _ir = int(_snp.argmin(_snp.linalg.norm(_P - _inf["roots"][_end],
+                                               axis=1)))
+        _A = _P[:_ir + 1][::-1] if _end == 0 else _P[_ir:]
+        _tip = _A[-1]
+        _len = float(_snp.sum(_snp.linalg.norm(_snp.diff(_A, axis=0),
+                                               axis=1)))
+        _true = SP.arm_length(_kind, _Lr, _rr, _D, _d)
+        assert abs(_len / _true - 1.0) < 1e-4, (_kind, _len, _true)
+        _leg = _A[-1] - _A[-2]
+        _u = _leg / _snp.linalg.norm(_leg)
+        if _kind == SP.ARM_AXIAL:
+            _z0 = 0.0 if _end == 0 else _L0
+            _over = abs(_tip[2] - _z0)
+            assert abs(_over - _Lr) < 1e-9 and abs(abs(_u[2]) - 1) < 1e-12
+            _rl = _sm.hypot(_tip[0], _tip[1])
+            assert abs(_rl - 0.5 * (_lo + _hi)) < 1e-9
+            _rows.append((_kind, _end, _over, _lo, _hi))
+            continue
+        assert abs(_u[2]) < 1e-12 and abs(_tip[2] - _A[0][2]) < 1e-12
+        # the foot of the perpendicular from the axis onto the arm's line
+        _foot = _tip[:2] - _snp.dot(_tip[:2], _u[:2]) * _u[:2]
+        _R = float(_snp.dot(_tip[:2] - _foot, _u[:2]))
+        assert abs(abs(_R) - _Lr) < 1e-9, (_kind, _R)
+        # where the straight part starts: the last point off the line
+        _off = _snp.abs((_A[:, 0] - _tip[0]) * _u[1] -
+                        (_A[:, 1] - _tip[1]) * _u[0])
+        _bend = _snp.nonzero(_off > 1e-9)[0]
+        _j = int(_bend[-1]) + 1 if len(_bend) else 0   # tangential: all
+        _st = abs(float(_snp.dot(_A[_j][:2] - _foot, _u[:2])))
+        assert abs(min(_st, abs(_R)) - _lo) < 1e-9 and \
+            abs(max(_st, abs(_R)) - _hi) < 1e-9, (_kind, _st, _lo, _hi)
+        # a force square to the arm, horizontal, at R along it
+        for _Rq in _snp.linspace(_lo, _hi, 5):
+            _Pq = _foot + _Rq * _u[:2] * _snp.sign(_R)
+            _f = _snp.array([-_u[1], _u[0]])
+            assert abs(abs(_Pq[0] * _f[1] - _Pq[1] * _f[0]) - _Rq) < 1e-9
+        _rows.append((_kind, _end, abs(_R), _lo, _hi))
+    _rows[-1] += (_true, SP.arm_wire(_kind, _Lr, _rr, _D, _d))
+print("  arms on d = %g, D = %g, n = %g, measured on the path at both ends "
+      "of the spring: length from the foot of the perpendicular (axial: "
+      "beyond the end face), where a force acts on it (axial: the radius it "
+      "stands at, +-d/2), the moment of a square force = F R to 1e-9, and "
+      "the true centreline against the page's l_R:"
+      % (_d, _D, _n))
+for _rw in _rows[1::2]:
+    print("    %-20s Lr %6.3f  force at %6.3f ... %6.3f  length %6.3f vs "
+          "l_R %6.3f mm" % (_rw[0], _rw[2], _rw[3], _rw[4], _rw[5], _rw[6]))
+
+
+# ----------------------------------------------------------------------
+# 6. The 3D model's states. Between the points where the arms leave the
+#    coil the angle is alpha0 - phi exactly, both ways of loading, on
+#    springs of whole and part turns; the wire turns smoothly except at
+#    those two points, where the straight arm meets the helix by its lead
+#    angle (the sweep's spline takes it up in the coil's last span); and
+#    the wire clears itself - the engine's segment check against a dense
+#    point cloud of each end (pairs 3 d or more apart along the wire),
+#    two springs it refuses included.
+def _t_ang(p):
+    return _sm.degrees(_sm.atan2(p[1], p[0]))
+
+
+_worst = 0.0
+for _coils in (True, False):
+    for _n in (5.25, 4.6, 3.1, 7.0):
+        _a0 = SP.tor_free_angle(_n, _coils)
+        for _phi in (0.0, 30.0, 74.2, 200.0):
+            _got = SP.tor_path(2.0, 20.0, _n, 1.05 * 2 * _n + 2, True,
+                               _arms, _phi, _coils)
+            _a = (_t_ang(_got[1]["roots"][0]) - _t_ang(_got[1]["roots"][1]))
+            _a = (_a if _coils else -_a) % 360.0
+            _e = abs((_a - (_a0 - _phi)) % 360.0)
+            _worst = max(_worst, min(_e, 360.0 - _e))
+assert _worst < 1e-9, _worst
+
+
+def _t_cloud(P, d, keep):
+    """Least distance between points of a dense cloud of the polyline P
+    that lie 3 d or more apart along it, over the points kept."""
+    seg = _snp.repeat(P[:-1], 20, axis=0) + \
+        _snp.tile(_snp.linspace(0, 1, 20, endpoint=False)[:, None],
+                  (len(P) - 1, 1)) * _snp.repeat(P[1:] - P[:-1], 20, axis=0)
+    sl = _snp.concatenate([[0.0], _snp.cumsum(_snp.linalg.norm(
+        _snp.diff(seg, axis=0), axis=1))])
+    Z, S = seg[keep(sl, sl[-1])], sl[keep(sl, sl[-1])]
+    best = _sm.inf
+    for i in range(0, len(Z), 2):
+        far = _snp.abs(S - S[i]) >= 3 * d
+        if far.any():
+            best = min(best, float(_snp.linalg.norm(Z[far] - Z[i],
+                                                    axis=1).min()))
+    return best
+
+
+_smooth = []
+for _kind in SP.ARM_TYPES:
+    _arm2 = ((_kind, _t_lr[_kind], 2.0), (_kind, _t_lr[_kind], 2.0))
+    for _close, _t in ((True, 2.1), (False, 7.0)):
+        _L = _t * 5.25 + 2.0
+        _pts, _inf = SP.tor_path(2.0, 20.0, 5.25, _L, _close, _arm2,
+                                 per_turn=2000)
+        _P = _snp.array(_pts)
+        _v = _snp.diff(_P, axis=0)
+        _v = _v / _snp.linalg.norm(_v, axis=1)[:, None]
+        _turn = _snp.degrees(_snp.arccos(_snp.clip(
+            _snp.sum(_v[1:] * _v[:-1], axis=1), -1, 1)))
+        _roots = [int(_snp.argmin(_snp.linalg.norm(_P - _q, axis=1)))
+                  for _q in _inf["roots"]]
+        _lead = _sm.degrees(_sm.atan(_inf["pitch"] / (_sm.pi * 20.0)))
+        for _ix in _roots:
+            assert abs(_turn[_ix - 1] - _lead) < 0.6, (_kind, _turn[_ix - 1])
+        _turn[[_ix - 1 for _ix in _roots]] = 0.0
+        assert _turn.max() < 1.0, (_kind, _close, _turn.max())
+        # the clearance at each end: the arm and a turn and a half
+        _pc = _snp.array(SP.tor_path(2.0, 20.0, 5.25, _L, _close, _arm2,
+                                     per_turn=96)[0])
+        _arc = _sm.pi * 20.0 * 1.5 + 60.0
+        _best = min(_t_cloud(_pc, 2.0, lambda s, tot: s <= _arc),
+                    _t_cloud(_pc, 2.0, lambda s, tot: s >= tot - _arc))
+        _eng = min(_inf["clear"])
+        # close-wound the nearest wire is the next turn, met closely by
+        # both; on a loose coil it is the arm's own bend, two points 3 d
+        # apart along it - the engine, comparing segments of d/4, takes
+        # them 3 d ... 3.25 d apart and that chord up to d/4 longer
+        assert _best >= 2.0 * (1 - 1e-6) and \
+            abs(_best - _eng) < (0.01 if _close else 0.5), \
+            (_kind, _close, _best, _eng)
+        _smooth.append((_kind, _close, _turn.max(), _lead, _best, _eng))
+# refused: two inward arms on three quarters of a turn, and two straight
+# ones on 0.6 of a turn, cross each other; the point cloud agrees
+for _arm2, _nn in ((((SP.ARM_RADIAL_INT, 3.0, 2.0),
+                     (SP.ARM_RADIAL_INT, 3.0, 2.0)), 0.75),
+                   (((SP.ARM_TANGENTIAL, 35.0, 2.0),
+                     (SP.ARM_TANGENTIAL, 35.0, 2.0)), 0.6)):
+    _L = 2.1 * _nn + 2.0
+    _got = SP.tor_path(2.0, 20.0, _nn, _L, True, _arm2)
+    assert isinstance(_got, str) and "would run into" in _got, _got
+    _pts, _inf = SP.tor_path(2.0, 20.0, _nn, _L, True, _arm2, refuse=False)
+    _best = _t_cloud(_snp.array(_pts), 2.0, lambda s, tot: s >= 0)
+    assert _best < 2.0 and abs(_best - _inf["clear"][0]) < 0.1, \
+        (_best, _inf["clear"])
+print("  3D model: the angle between the arms' roots is alpha0 - phi to "
+      "%.1e deg both ways of loading; per arm type, close-wound and loose "
+      "(t = 7): largest turn between steps of D/2000 away from the roots, "
+      "the kink at the roots against the helix lead angle, least "
+      "wire-to-wire distance (point cloud / engine):" % _worst)
+for _kind, _close, _tm, _ld, _b, _e in _smooth:
+    print("    %-20s %-6s turn %4.2f deg  lead %4.2f deg  clear %.3f / "
+          "%.3f mm" % (_kind, "close" if _close else "loose", _tm, _ld, _b,
+                       _e))
+print("  arms that cross on short springs are refused: %s" % _got)
+
+
+# ----------------------------------------------------------------------
+# 7. The model's states. Min. Load is built at phi1, Working Load at
+#    phi8, Max. Load at phi_max and Custom at the angle typed.
+for _st, _key in ((SP.INST_MIN, "phi1"), (SP.TINST_WORK, "phi8"),
+                  (SP.INST_MAX, "phimax")):
+    _p, _al = SP.tor_model_phi(dict(_T, installed=_st), _rt)
+    assert _p == _TR[_key] and \
+        abs((_al - (_TR["alpha0"] - _p)) % 360.0) < 1e-9
+_p, _al = SP.tor_model_phi(dict(_T, installed=SP.INST_CUSTOM, acustom=200.0),
+                           _rt)
+assert _al == 200.0 and abs(_p - (_TR["alpha0"] - 200.0)) < 1e-12
+print("  model states: Min. Load at phi1, Working Load at phi8, Max. Load "
+      "at phi_max, Custom at alpha typed (phi = alpha0 - alpha)")
+
+
+# ----------------------------------------------------------------------
+# 8. Work Forces Calculation: the moments the spring needs for the angles
+#    typed, by the page's rate written out again; and Calculate the Forces
+#    (moments typed) is the same spring as Calculate the Moments.
+_m = dict(_T, calc=SP.CALC_FORCES, assy_in=SP.TAI_P1_P8, p1=20.0, p8=65.0)
+_rf = SP.tor_calculate(_m)
+_kk = _sm.pi * _TE * 2.0 ** 4 / (3660.0 * 1000.0 * (
+    _sm.pi * 20.0 * 5.25 + 55.0 / 3.0))
+assert abs(_rf["rows"]["M1"] - 20.0 * _kk) < 1e-12 and \
+    abs(_rf["rows"]["M8"] - 65.0 * _kk) < 1e-12
+assert abs(_rf["rows"]["F8"] - 65.0 * _kk * 1000.0 / 30.0) < 1e-9
+_m = dict(_T, loads_in=SP.LD_FORCES, M1=_TR["M1"], M8=_TR["M8"])
+_r2 = SP.tor_calculate(_m)["rows"]
+assert all(abs(_r2[_q] - _TR[_q]) < 1e-12 for _q in ("F1", "F8", "s8",
+                                                     "phi8"))
+print("  Work Forces: M = k_phi phi from the page's rate for phi1 = 20, "
+      "phi8 = 65 deg (M8 = %.5f Nm); moments typed are the forces typed"
+      % _rf["rows"]["M8"])
+
+
+# ----------------------------------------------------------------------
+# 9. The design procedures, by brute force. The page: "All spring wire
+#    diameters ... are considered, starting from the smallest ... Next,
+#    the compliance with required conditions for suitable coil numbers is
+#    tested. If all conditions are met, the design is finished", and for
+#    the design from the maximum load, the diameter and the stroke "a
+#    minimum of maximum angle deflection phi8 taking into account the
+#    requirement of minimum angle deflection phi1 equaling about 2 deg".
+#    The conditions are written out again here - strength in the coils
+#    and at the arm bends (with the least bending radius r >= d on the
+#    0.01 mm grid, by a plain scan), the index, the coils, the coiled
+#    length, the loose pitch, the forces on the arms, the mounting - and
+#    every wire and coil count is walked; a candidate is skipped unseen
+#    only where the conditions themselves rule out it and all after it.
+def _t_K(meth, i):
+    if meth == SP.CORR_NONE:
+        return 1.0
+    if meth == SP.CORR_DIN:
+        return (i + 0.07) / (i - 0.75)
+    return (4 * i * i - i - 1) / (4 * i * (i - 1))
+
+
+_t_rbc = {}
+
+
+def _t_rb(meth, d, M8, lim):
+    key = (meth, d, M8, lim)
+    if key not in _t_rbc:
+        s0 = 32.0 * M8 * 1000.0 / (_sm.pi * d ** 3)
+        r = None
+        if s0 * _t_K(meth, 3.0) <= lim:
+            r = d
+        elif meth != SP.CORR_NONE and s0 < lim:
+            k0 = int(_sm.floor(d * 100 + 1e-9)) + 1
+            rs = _snp.arange(k0, k0 + 200000) / 100.0
+            i = 2 * rs / d + 1
+            K = (i + 0.07) / (i - 0.75) if meth == SP.CORR_DIN else \
+                (4 * i * i - i - 1) / (4 * i * (i - 1))
+            ok = _snp.nonzero(s0 * K <= lim)[0]
+            r = float(rs[ok[0]]) if len(ok) else None
+        _t_rbc[key] = r
+    return _t_rbc[key]
+
+
+def _t_span(kind, Lr, r, D, d):
+    """Where along an arm a force can act, from the page's figure; None
+    when the arm cannot be made."""
+    if kind == SP.ARM_TANGENTIAL:
+        return (0.0, Lr) if Lr > 0 else None
+    rho = r + 0.5 * d
+    if kind == SP.ARM_RADIAL_EXT:
+        return (0.5 * D + rho, Lr) if Lr >= 0.5 * D + rho - 1e-9 else None
+    if kind == SP.ARM_RADIAL_INT:
+        top = 0.5 * D - rho
+        return (Lr, top) if top > 0 and 0 < Lr <= top + 1e-9 else None
+    Rl = _sm.hypot(0.5 * D, 0.5 * d + rho)
+    return (Rl - 0.5 * d, Rl + 0.5 * d) if Lr >= r - 1e-9 else None
+
+
+def _t_rate(m, d, D, n):
+    return _sm.pi * m["E"] * d ** 4 / (3660.0 * 1000.0 * (
+        _sm.pi * D * n + (m["R1"] + m["R2"]) / 3.0))
+
+
+def _t_pass(m, d, D, n, t, M1, M8, rb):
+    close = m["close"]
+    if not (4.0 - 1e-9 <= D / d <= (16.0 if close else 10.0) + 1e-9):
+        return False
+    if n < 1.5 - 1e-9:
+        return False
+    L0 = (1.05 * n + 1.0) * d if close else t * n + d
+    if L0 > min(10.0 * D, 800.1) + 1e-9:
+        return False
+    if not close and not (max(1.2 * d, 0.3 * D) - 1e-9 <= t <=
+                          0.5 * D + 1e-9):
+        return False
+    lim = m["us"] * m["sA"]
+    s0 = 32.0 * M8 * 1000.0 / (_sm.pi * d ** 3)
+    if s0 * _t_K(m["corr"], D / d) > lim + 1e-9:
+        return False
+    for kind, Lr, r, R in ((m["arm1"], m["Lr1"], m["r1"], m["R1"]),
+                           (m["arm2"], m["Lr2"], m["r2"], m["R2"])):
+        if kind != SP.ARM_TANGENTIAL:
+            if rb is None or s0 * _t_K(m["corr"], 2 * rb / d + 1) > \
+                    lim + 1e-9:
+                return False
+            r = rb
+        sp = _t_span(kind, Lr, r, D, d)
+        if sp is None or not sp[0] - 1e-9 <= R <= sp[1] + 1e-9:
+            return False
+    if m["mount"]:
+        x = M8 / _t_rate(m, d, D, n) / 360.0
+        sg = 1.0 if m["load_dir"] == SP.LOAD_COILS else -1.0
+        if n + sg * x <= 0:
+            return False
+        Dk = D * n / (n + sg * x)
+        L8 = L0 + sg * d * x if close else L0
+        if min(D, Dk) - d <= m["rod"] or max(D, Dk) + d >= m["hous"] or \
+                max(L0, L8) > m["hous_L"] + 1e-9:
+            return False
+    return True
+
+
+def _t_pitch(m, d, D):
+    """A design's pitch: close-wound 1.05 d, loose the least allowed."""
+    return 1.05 * d if m["close"] else max(0.3 * D, 1.2 * d)
+
+
+def _t_brute(m):
+    """The design by brute force: (d, D, n) or None."""
+    dt, step = m["design_type"], m["round"]
+    lim = m["us"] * m["sA"]
+    X = 16.0 if m["close"] else 10.0
+    if m["loads_in"] == SP.LD_FORCES:
+        M1, M8 = m["M1"], m["M8"]
+    else:
+        M1, M8 = m["F1"] * m["R1"] / 1000.0, m["F8"] * m["R1"] / 1000.0
+    k0 = int(_sm.ceil(1.5 / step - 1e-9))
+    pair = dt in (SP.DT_T_ASSY, SP.DT_T_STROKE)
+    if pair:
+        ranged, key, want = m["dia_design"] == SP.DD_RANGE, 0, m["Dreq"]
+    else:
+        ranged = dt == SP.DT_T_D and m["stroke_design"] == SP.SW_RANGE
+        key, want = 1, m["phreq"]
+    seen = []
+    for d in SP.wire_series():
+        s0 = 32.0 * M8 * 1000.0 / (_sm.pi * d ** 3)
+        if s0 * _t_K(m["corr"], X) > lim + 1e-9:
+            continue          # the factor only grows as the index falls
+        rb = _t_rb(m["corr"], d, M8, lim)
+        cands = []
+        if pair:
+            if dt == SP.DT_T_ASSY:
+                p1, p8 = m["p1"], m["p8"]
+                M1x = M8 * p1 / p8
+            else:
+                p8 = M8 * m["ph"] / (M8 - M1)
+                M1x = M1
+            Q = (_sm.pi * m["E"] * d ** 4 * p8 / (3660.0 * 1000.0 * M8) -
+                 (m["R1"] + m["R2"]) / 3.0) / _sm.pi
+            k = max(k0, int(_sm.ceil(Q / (X * d) / step - 1e-9)))
+            while True:
+                n = k * step
+                k += 1
+                D = Q / n
+                # D falls and the coiled length grows with n
+                if D < 4 * d - 1e-9 or (1.05 if m["close"] else 1.2) * \
+                        d * n + d > min(10.0 * D, 800.1) + 1e-9:
+                    break
+                if not _t_pass(m, d, D, n, _t_pitch(m, d, D), M1x, M8, rb):
+                    continue
+                if m["dia_design"] == SP.DD_MIN and D - d < m["D2min"]:
+                    continue
+                if m["dia_design"] == SP.DD_MAX and D + d > m["D1max"]:
+                    continue
+                cands.append((D, None, d, n))
+                if not ranged:
+                    break
+        else:
+            D = m["Dval"]
+            t = _t_pitch(m, d, D)
+            k = k0
+            while True:
+                n = k * step
+                k += 1
+                L0 = (1.05 * n + 1.0) * d if m["close"] else t * n + d
+                if L0 > min(10.0 * D, 800.1) + 1e-9:
+                    break
+                kr = _t_rate(m, d, D, n)
+                if dt == SP.DT_T_F8:
+                    p8 = M8 / kr
+                    if p8 - m["ph"] < 2.0 - 1e-9:
+                        continue
+                    if _t_pass(m, d, D, n, t, M8 * (p8 - m["ph"]) / p8, M8,
+                               rb):
+                        cands.append((D, None, d, n))
+                    break     # the least phi8 with phi1 about 2 deg
+                ph = (M8 - M1) / kr
+                sw = m["stroke_design"]
+                if (sw == SP.SW_MIN and ph < m["phmin"] - 1e-9) or \
+                        (sw == SP.SW_MAX and ph > m["phmax"] + 1e-9):
+                    continue
+                if _t_pass(m, d, D, n, t, M1, M8, rb):
+                    cands.append((D, ph, d, n))
+                    if not ranged:
+                        break
+        if cands and not ranged:
+            return cands[0]
+        if cands:
+            seen.extend(cands)
+            vals = [c[key] for c in cands]
+            if min(vals) - 1e-9 <= want <= max(vals) + 1e-9:
+                break
+    if not seen:
+        return None
+    return min(seen, key=lambda c: abs(c[key] - want))
+
+
+_tb = {"n": 0, "none": 0, "range": 0}
+_base = dict(_T, calc=SP.TOR_DESIGN, t=8.0)
+_cases = []
+# each arm set with force arms its arms can carry: a radial arm's force
+# acts out along it, an inward one's inside the coil, an axial one's
+# where it stands (about D/2 from the axis)
+for _close in (True, False):
+    for _arms in (((SP.ARM_TANGENTIAL, 35.0, 2.0, 30.0),
+                   (SP.ARM_TANGENTIAL, 30.0, 2.0, 25.0)),
+                  ((SP.ARM_RADIAL_EXT, 40.0, 2.0, 30.0),
+                   (SP.ARM_TANGENTIAL, 30.0, 2.0, 25.0)),
+                  ((SP.ARM_TANGENTIAL, 35.0, 2.0, 30.0),
+                   (SP.ARM_RADIAL_INT, 3.0, 1.0, 5.0)),
+                  ((SP.ARM_TANGENTIAL, 35.0, 2.0, 30.0),
+                   (SP.ARM_AXIAL, 20.0, 1.0, 11.0))):
+        for _meth in SP.TOR_CORRECTIONS:
+            for _dt in SP.TOR_DESIGN_TYPES:
+                for _F8, _F1 in ((20.0, 8.0), (60.0, 30.0), (5.0, 1.0)):
+                    _cases.append(dict(
+                        _base, close=_close, corr=_meth, design_type=_dt,
+                        F8=_F8, F1=_F1, arm1=_arms[0][0], Lr1=_arms[0][1],
+                        r1=_arms[0][2], R1=_arms[0][3], arm2=_arms[1][0],
+                        Lr2=_arms[1][1], r2=_arms[1][2], R2=_arms[1][3]))
+# the options that limit the design, the mounting, both ways of loading,
+# moments typed, and loads nothing carries
+for _o in ({"dia_design": SP.DD_MIN, "D2min": 30.0},
+           {"dia_design": SP.DD_MAX, "D1max": 18.0},
+           {"dia_design": SP.DD_RANGE, "Dreq": 22.0},
+           {"dia_design": SP.DD_RANGE, "Dreq": 22.0, "close": False},
+           {"design_type": SP.DT_T_STROKE, "dia_design": SP.DD_RANGE,
+            "Dreq": 30.0},
+           {"design_type": SP.DT_T_D, "stroke_design": SP.SW_MIN,
+            "phmin": 80.0},
+           {"design_type": SP.DT_T_D, "stroke_design": SP.SW_MAX,
+            "phmax": 20.0},
+           {"design_type": SP.DT_T_D, "stroke_design": SP.SW_RANGE,
+            "phreq": 50.0},
+           {"design_type": SP.DT_T_D, "stroke_design": SP.SW_RANGE,
+            "phreq": 50.0, "close": False},
+           {"mount": True, "rod": 14.0, "hous": 30.0, "hous_L": 40.0},
+           {"mount": True, "rod": 14.0, "hous": 30.0, "hous_L": 40.0,
+            "design_type": SP.DT_T_D},
+           {"load_dir": SP.LOAD_UNCOILS, "mount": True, "rod": 10.0,
+            "hous": 26.0, "hous_L": 40.0, "design_type": SP.DT_T_D},
+           {"loads_in": SP.LD_FORCES, "M1": 0.3, "M8": 0.9},
+           {"design_type": SP.DT_T_D, "F8": 3000.0, "F1": 100.0},
+           {"design_type": SP.DT_T_F8, "F8": 3000.0, "F1": 100.0},
+           {"F8": 3000.0, "F1": 100.0, "p1": 0.2, "p8": 0.5},
+           {"design_type": SP.DT_T_STROKE, "F8": 3000.0, "F1": 100.0,
+            "ph": 0.5},
+           {"R1": 500.0},
+           {"R1": 500.0, "design_type": SP.DT_T_D}):
+    _cases.append(dict(_base, **_o))
+for _m in _cases:
+    _r = SP.tor_calculate(_m)
+    _b = _t_brute(_m)
+    _tb["n"] += 1
+    if _b is None:
+        assert _r["fatal"] and _r["msgs"][0].startswith("No spring"), \
+            (_m["design_type"], _r["msgs"])
+        _tb["none"] += 1
+        continue
+    assert not _r["fatal"], (_m["design_type"], _r["msgs"], _b)
+    _a = _r["apply"]
+    _rw = _r["rows"]
+    _rng = _m["dia_design"] == SP.DD_RANGE or \
+        _m["stroke_design"] == SP.SW_RANGE
+    if _rng:
+        _tb["range"] += 1
+        _want = _m["Dreq"] if _m["dia_design"] == SP.DD_RANGE else \
+            _m["phreq"]
+        _got = _rw["D"] if _m["dia_design"] == SP.DD_RANGE else _rw["phih"]
+        _bv = _b[0] if _m["dia_design"] == SP.DD_RANGE else _b[1]
+        assert abs(abs(_got - _want) - abs(_bv - _want)) < 1e-9, \
+            (_got, _bv, _want)
+    else:
+        assert abs(_a["d"] - _b[2]) < 1e-12 and abs(_a["n"] - _b[3]) < \
+            1e-9 and abs(_rw["D"] - _b[0]) < 1e-9, \
+            (_m["design_type"], _m["close"], _m["corr"], _a, _b)
+    # the designed spring passes its own check, and its bent arms got the
+    # least radius
+    assert _r["ok"], _r["msgs"]
+    for _w in ("r1", "r2"):
+        if _w in _a:
+            assert _a[_w] == _t_rb(_m["corr"], _a["d"], _rw["M8"],
+                                   _m["us"] * _m["sA"])
+print("  designs: %d cases - the four design types, close-wound and loose, "
+      "four arm sets (every arm type), the three stress corrections, three "
+      "loads, the diameter and stroke options, the mounting, both ways of "
+      "loading, moments typed - "
+      "walked wire by wire and coil by coil with the conditions written out "
+      "again: the engine's design is the brute force's in every case (%d "
+      "that ask for the nearest value: equally near), and the %d that "
+      "nothing carries are refused by name" % (_tb["n"], _tb["range"],
+                                               _tb["none"]))
+
 print("\nALL RUNTIME CHECKS PASSED")

@@ -952,6 +952,8 @@ def row_label(key, label, sym, method):
     """The Results pane names the correction factor after its method."""
     if key == "K" and method != CORR_WAHL:
         return "Correction Factor (%s)" % method, "K"
+    if key in ("Kf", "Kr") and method != CORR_WAHL:
+        return "%s (%s)" % (label, method), sym
     return label, sym
 
 
@@ -2325,4 +2327,1065 @@ def ext_path(d, D, n, hook1, o1, hook2, o2, L, per_turn=24, refuse=True):
                                     for k in range(3)))
     info = {"pitch": p, "turns": n, "z_min": min(zs), "z_max": max(zs),
             "length": length, "clear": tuple(clear), "za": za, "zb": zb}
+    return pts, info
+
+
+# ========================================================== torsion
+# "Torsion Spring Calculations in Metric Units": a coil of n turns that
+# a torque about its axis winds up or unwinds, carried in by two arms -
+# the working arm, whose force F acts at R1 from the axis, and the
+# support arm, held at R2. The states are the free one (index 0), pre
+# loaded (1: M1, phi1), fully loaded (8: M8, phi8) and the limit (9: the
+# limit test angle phi_max, where the bending stress reaches sigma_A).
+#
+# The page names the arms by what they do (R1 and r1 the working arm, R2
+# and r2 the support arm), the Design tab by where they are (Start Arm,
+# End Arm), and Inventor's other spring generators number the start 1
+# and the end 2 (the extension spring's hooks o1 and o2): here the start
+# arm is the working arm and the end arm the support arm.
+#
+# Lengths along an arm are measured the way the page's figure measures
+# R1, Lr1, R2 and Lr2: along the arm, from the foot of the perpendicular
+# dropped from the spring axis onto the arm's line - for a tangential arm
+# the point where it leaves the coil, for a radial one (nearly) the axis.
+# A force square to the arm at R along it then has the moment F R about
+# the axis, the page's M = F R/1000, exactly. An axial arm runs along
+# the axis: its length is how far it stands out past the end of the
+# coil, and a force on it acts at the radius it stands at.
+TOR_DESIGN = "Torsion Spring Design"
+TOR_CALCS = (TOR_DESIGN, CALC_CHECK, CALC_FORCES)
+
+LOAD_COILS = "A Load Coils the Spring"
+LOAD_UNCOILS = "A Load Uncoils the Spring"
+LOAD_DIRECTIONS = (LOAD_COILS, LOAD_UNCOILS)
+
+PHI = "\u03c6"
+DT_T_ASSY = "F8, Assembly Dimensions -> d, n, D, F1"
+DT_T_STROKE = "F, %sh -> d, n, D, Deflections" % PHI
+DT_T_D = "F, D -> d, n, Assembly Dimensions"
+DT_T_F8 = "F8, D, %s*h -> d, n, F1, Deflections" % PHI
+TOR_DESIGN_TYPES = (DT_T_ASSY, DT_T_STROKE, DT_T_D, DT_T_F8)
+
+# "Method of Stress curvature correction": the torsion page prints one
+# factor, K_f = (4 i^2 - i - 1)/(4 i (i - 1)) - Wahl's for a bar bent
+# round, here "Wahl" - and copies its words about the choice from the
+# compression page. A torsion spring's wire is bent, not twisted, so the
+# compression spring's factors do not apply: the list is no correction,
+# the page's factor, and the one DIN EN 13906-3 gives for the same bar,
+# q = (i + 0.07)/(i - 0.75). validate.py checks both against the
+# curved bar's own stress (the Winkler-Bach theory) for a round wire.
+CORR_DIN = "DIN EN 13906-3"
+TOR_CORRECTIONS = (CORR_NONE, CORR_WAHL, CORR_DIN)
+
+LD_MOMENTS = "Calculate the Moments"
+LD_FORCES = "Calculate the Forces"
+LOAD_INPUTS = (LD_MOMENTS, LD_FORCES)
+
+TINST_WORK = "Working Load"
+TOR_MODELS = (INST_MIN, TINST_WORK, INST_MAX, INST_CUSTOM)
+
+ARM_TANGENTIAL = "Tangential Straight"
+ARM_RADIAL_EXT = "Radial External"
+ARM_AXIAL = "Axial Straight"
+ARM_RADIAL_INT = "Radial Internal"
+ARM_TYPES = (ARM_TANGENTIAL, ARM_RADIAL_EXT, ARM_AXIAL, ARM_RADIAL_INT)
+
+TLI_L0_T = "L0, t -> n"
+TLI_T_N = "t, n -> L0"
+TOR_LENGTH_INPUTS = (TLI_L0_T, TLI_T_N)
+
+TAI_P1_PH = "%s1, %sh -> %s8" % (PHI, PHI, PHI)
+TAI_P8_PH = "%s8, %sh -> %s1" % (PHI, PHI, PHI)
+TAI_P1_P8 = "%s1, %s8 -> %sh" % (PHI, PHI, PHI)
+TOR_ASSEMBLY_INPUTS = (TAI_P1_PH, TAI_P8_PH, TAI_P1_P8)
+
+SW_NONE = "Not Specified"
+SW_MIN = "Minimum Angle"
+SW_MAX = "Maximum Angle"
+SW_RANGE = "Angular Range"
+STROKE_DESIGNS = (SW_NONE, SW_MIN, SW_MAX, SW_RANGE)
+
+TOR_CLOSE = 1.05        # L0 = (1.05 n + 1) d: the close-wound pitch
+TOR_K = 3660.0          # phi = 3660 M 1000 (pi D n + R1/3 + R2/3)/(pi E d^4)
+TOR_N_MIN = 1.5         # "at least one and a half coils"
+TOR_X = {True: 16.0, False: 10.0}    # 4 <= D/d <= X: close, loose
+TOR_PHI1 = 2.0          # design type 4: phi1 "equaling about 2 deg"
+TOR_WIRE = 3.2          # l = 3.2 D n + l_R
+# A bent arm runs this many wire diameters straight out of the coil
+# before its bend: the bend is then a bend of its own, not a kink in the
+# coil's last turn. The page leaves the shape of the arms to the model.
+ARM_LEAD = 0.5
+
+
+def tor_factor(method, i):
+    """Stress concentration factor of a wire bent to index i - i = D/d
+    in the coils, i = 2 r/d + 1 at an arm's bend of inside radius r.
+
+    Wahl:           (4 i^2 - i - 1)/(4 i (i - 1))   (the page's K_f)
+    DIN EN 13906-3: (i + 0.07)/(i - 0.75)
+    None:           1
+    """
+    if i <= 1.0:
+        return float("inf")
+    if method == CORR_NONE:
+        return 1.0
+    if method == CORR_DIN:
+        return (i + 0.07) / (i - 0.75)
+    return (4.0 * i * i - i - 1.0) / (4.0 * i * (i - 1.0))
+
+
+def bend_index(r, d):
+    """i = 2 r/d + 1 of a bend of inside radius r: twice its centreline
+    radius r + d/2 over the wire."""
+    return 2.0 * r / d + 1.0
+
+
+def tor_rate(E, d, D, n, R1, R2):
+    """k_phi [Nm/deg] = M/phi by the page's
+    phi = 3660 M 1000 (pi D n + R1/3 + R2/3)/(pi E d^4): the coil's wire
+    bent by M along its length pi D n, and each arm a cantilever under
+    the force M/R at R, which turns it as R/3 more wire would."""
+    return math.pi * E * d ** 4 / (TOR_K * 1000.0 * (
+        math.pi * D * n + (R1 + R2) / 3.0))
+
+
+def tor_coils(E, d, D, M, phi, R1, R2):
+    """n = (pi phi E d^4 - 1220 M (R1 + R2) 1000)/(3660 pi D M 1000): the
+    page's coil count that turns phi under M."""
+    return (math.pi * phi * E * d ** 4 - TOR_K / 3.0 * M * (R1 + R2)
+            * 1000.0) / (TOR_K * math.pi * D * M * 1000.0)
+
+
+def tor_stress(M, K, d):
+    """sigma = 32 M K 1000/(pi d^3) [MPa], M in Nm."""
+    return 32.0 * M * K * 1000.0 / (math.pi * d ** 3)
+
+
+def tor_pitch(m, d):
+    """The pitch of the free coil: 1.05 d close-wound, else as typed."""
+    return TOR_CLOSE * d if m.get("close", True) else float(m.get("t", 0))
+
+
+# --------------------------------------------------------------- arms
+def arm_bent(kind):
+    return kind != ARM_TANGENTIAL
+
+
+def arm_rho(kind, r, d):
+    """Centreline radius of an arm's bend, r + d/2 - the page's bend
+    index i = 2 r/d + 1 is twice it over d. A tangential arm has none."""
+    return r + 0.5 * d if arm_bent(kind) else 0.0
+
+
+def arm_leg(kind, Lr, r, D, d):
+    """Length of an arm's straight leg after its bend (a tangential arm:
+    the whole arm), from the free spring of mean diameter D, or a
+    message when the arm cannot be made."""
+    if Lr <= 0:
+        return "its length %.4g mm is not a length" % Lr
+    if kind == ARM_TANGENTIAL:
+        return Lr
+    if r <= 0:
+        return ("its bending radius %.4g mm leaves the wire no room to "
+                "bend" % r)
+    rho = arm_rho(kind, r, d)
+    if kind == ARM_RADIAL_EXT:
+        s = Lr - 0.5 * D - rho
+        if s < -1e-9:
+            return ("its length %.4g mm does not reach past its bend, which "
+                    "ends %.4g mm out (D/2 + r + d/2)" % (Lr, 0.5 * D + rho))
+        return max(s, 0.0)
+    if kind == ARM_RADIAL_INT:
+        top = 0.5 * D - rho
+        if top <= 0:
+            return ("its bend (r + d/2 = %.4g mm) does not fit inside the "
+                    "coil's mean radius %.4g mm" % (rho, 0.5 * D))
+        s = top - Lr
+        if s < -1e-9:
+            return ("its length %.4g mm is more than the %.4g mm (D/2 - r - "
+                    "d/2) an inward arm leaves inside its bend"
+                    % (Lr, top))
+        return max(s, 0.0)
+    s = Lr - r                                  # axial
+    if s < -1e-9:
+        return ("its length %.4g mm is shorter than its bending radius "
+                "%.4g mm: it would not stand out past the coil" % (Lr, r))
+    return max(s, 0.0)
+
+
+def arm_span(kind, Lr, r, D, d):
+    """(lo, hi): where along the arm - from the foot of the perpendicular
+    from the axis - its straight part runs, so where a force square to it
+    can act; for an axial arm the reach of a force on its wire, at the
+    radius the leg stands at give or take d/2. A message when the arm
+    cannot be made."""
+    s = arm_leg(kind, Lr, r, D, d)
+    if isinstance(s, str):
+        return s
+    rho = arm_rho(kind, r, d)
+    if kind == ARM_TANGENTIAL:
+        return 0.0, Lr
+    if kind == ARM_RADIAL_EXT:
+        return 0.5 * D + rho, Lr
+    if kind == ARM_RADIAL_INT:
+        return Lr, 0.5 * D - rho
+    Rl = math.hypot(0.5 * D, ARM_LEAD * d + rho)
+    return Rl - 0.5 * d, Rl + 0.5 * d
+
+
+def arm_local(kind, Lr, r, D, d, ds=None):
+    """An arm's centreline in its root's frame - (u, t, h): u along the
+    coil radius at the root, t the way the wire leaves the coil, h along
+    the axis away from the coil - from the root (0, 0, 0) to its end. The
+    arm is the free spring's (mean diameter D): a loaded coil changes its
+    diameter, not its arms. Straight stretches get three points, bends a
+    point every ds (and 15 deg at least). A message when it cannot be
+    made."""
+    s = arm_leg(kind, Lr, r, D, d)
+    if isinstance(s, str):
+        return s
+    if kind == ARM_TANGENTIAL:
+        return [(0.0, 0.0, 0.0), (0.0, 0.5 * Lr, 0.0), (0.0, Lr, 0.0)]
+    rho = arm_rho(kind, r, d)
+    e = ARM_LEAD * d
+    ds = 0.25 * d if ds is None else ds
+    k = max(6, int(math.ceil(0.5 * math.pi * rho / ds)))
+    pts = [(0.0, 0.0, 0.0), (0.0, 0.5 * e, 0.0), (0.0, e, 0.0)]
+    sg = -1.0 if kind == ARM_RADIAL_INT else 1.0
+    for i in range(1, k + 1):
+        a = 0.5 * math.pi * i / k
+        c_, s_ = rho * (1.0 - math.cos(a)), e + rho * math.sin(a)
+        if kind == ARM_AXIAL:
+            pts.append((0.0, s_, c_))
+        else:
+            pts.append((sg * c_, s_, 0.0))
+    if s > 0.01 * d:
+        u, t, h = pts[-1]
+        for f in (0.5, 1.0):
+            if kind == ARM_AXIAL:
+                pts.append((u, t, h + f * s))
+            else:
+                pts.append((u + sg * f * s, t, h))
+    return pts
+
+
+def arm_wire(kind, Lr, r, D, d):
+    """The page's l_R of one arm, with R the distance from the axis to
+    the arm's end: a straight torsion arm sqrt(R^2 - (D/2)^2) + 2 d - the
+    arm itself, Lr, and 2 d - and a hook arm R - D1/2 + 2 d. The page has
+    no formula for an inward or an axial arm; the same reading gives
+    D2/2 - R + 2 d and Lr + 2 d."""
+    if kind == ARM_TANGENTIAL:
+        R = math.hypot(Lr, 0.5 * D)
+        return math.sqrt(max(R * R - 0.25 * D * D, 0.0)) + 2.0 * d
+    if kind == ARM_AXIAL:
+        return Lr + 2.0 * d
+    R = math.hypot(Lr, ARM_LEAD * d + arm_rho(kind, r, d))
+    if kind == ARM_RADIAL_INT:
+        return 0.5 * (D - d) - R + 2.0 * d
+    return R - 0.5 * (D + d) + 2.0 * d
+
+
+def arm_length(kind, Lr, r, D, d):
+    """The true centreline length of an arm as arm_local draws it."""
+    s = arm_leg(kind, Lr, r, D, d)
+    if isinstance(s, str):
+        return None
+    if kind == ARM_TANGENTIAL:
+        return Lr
+    return ARM_LEAD * d + 0.5 * math.pi * arm_rho(kind, r, d) + s
+
+
+def tor_arms(m):
+    """((kind, Lr, r), (kind, Lr, r)) of the start (working) and end
+    (support) arms."""
+    return ((m.get("arm1", ARM_TANGENTIAL), float(m.get("Lr1", 0.0)),
+             float(m.get("r1", 0.0))),
+            (m.get("arm2", ARM_TANGENTIAL), float(m.get("Lr2", 0.0)),
+             float(m.get("r2", 0.0))))
+
+
+def tor_free_angle(n, coils=True):
+    """alpha0, the angle between the arms of the free spring [deg],
+    measured about the axis between the points where they leave the
+    coil: from the working (start) arm round to the support (end) arm the
+    way the load turns the working arm - the angle the load closes. The
+    coil's ends are 360 n deg apart, and a load that turns the working
+    arm by phi turns them phi further apart or nearer, so the angle there
+    is alpha0 - phi exactly, whatever the shape of the arms - the coil's
+    shrinking as it winds up moves the arms' ends a little more, and does
+    not turn them."""
+    return (-360.0 * n * (1.0 if coils else -1.0)) % 360.0
+
+
+def tor_loaded(d, D, n, L0, close, phi, coils=True):
+    """(Dk, nk, Lk): the coil turned by phi deg. The wire keeps its
+    length, so D n = Dk nk with nk = n + phi/360 wound up (n - phi/360
+    unwound); a close-wound coil gains (or loses) d phi/360 of length -
+    the page's L_Z8 = L_Z + d phi8/360 - and a loose one keeps its own. A
+    message when the coil would unwind completely."""
+    x = phi / 360.0
+    nk = n + x if coils else n - x
+    if nk <= 1e-9:
+        return ("the coil would unwind completely: %.4g deg is more than "
+                "its %.4g turns" % (phi, n))
+    Lk = L0
+    if close:
+        Lk = L0 + (d * x if coils else -d * x)
+    return D * n / nk, nk, Lk
+
+
+# ----------------------------------------------------------- calculation
+def tor_defaults():
+    mat = material(MAT_PATENTED)
+    return {
+        "kind": "torsion",
+        # Design tab
+        "installed": TINST_WORK, "acustom": 90.0, "coil": COIL_RIGHT,
+        "d": 2.0, "dia_in": DIA_MEAN, "Dval": 20.0,
+        "arm1": ARM_TANGENTIAL, "Lr1": 35.0, "r1": 2.0,
+        "arm2": ARM_TANGENTIAL, "Lr2": 30.0, "r2": 2.0,
+        "len_in": TLI_T_N, "L0": 13.025, "close": True, "t": 6.0,
+        "n": 5.25,
+        # Calculation tab
+        "calc": CALC_CHECK, "load_dir": LOAD_COILS,
+        "design_type": DT_T_ASSY, "corr": CORR_WAHL,
+        "loads_in": LD_MOMENTS, "F1": 8.0, "F8": 20.0, "M1": 0.24,
+        "M8": 0.6, "R1": 30.0, "R2": 25.0,
+        "mount": False, "rod": 15.0, "hous": 26.0, "hous_L": 25.0,
+        "round": 0.25,
+        "mat": MAT_PATENTED, "mat_db": True, "su": mat["su"],
+        "sA": mat["sA_f"] * mat["su"], "E": mat["E"], "G": mat["G"],
+        "rho": mat["rho"], "us": 0.9,
+        "assy_in": TAI_P1_P8, "p1": 30.0, "p8": 75.0, "ph": 45.0,
+        # More
+        "stroke_design": SW_NONE, "phmin": 30.0, "phmax": 60.0,
+        "phreq": 45.0,
+        "dia_design": DD_NONE, "D2min": 15.0, "D1max": 26.0, "Dreq": 20.0,
+    }
+
+
+def tor_dims(m):
+    """(d, D, n, L0, t) of the Design tab, or a message: the Spring Length
+    inputs give n from L0 and the pitch, or L0 from the pitch and n."""
+    d = float(m.get("d", 0.0))
+    if d <= 0:
+        return "The wire diameter d must be positive."
+    D = mean_diameter(m.get("dia_in", DIA_MEAN), float(m.get("Dval", 0)), d)
+    if D <= d:
+        return ("The mean diameter %.4g mm is not larger than the wire "
+                "%.4g mm: there is no coil." % (D, d))
+    t = tor_pitch(m, d)
+    if t <= 0:
+        return "The coil pitch t must be positive."
+    if t < d - 1e-9:
+        return ("The coil pitch t = %.4g mm is under the wire d = %.4g mm: "
+                "the coils would overlap." % (t, d))
+    if m.get("len_in", TLI_T_N) == TLI_L0_T:
+        L0 = float(m.get("L0", 0.0))
+        n = (L0 - d) / t
+    else:
+        n = float(m.get("n", 0.0))
+        L0 = t * n + d
+    if n <= 0:
+        return ("The spring has no active coils (n = %.4g): the loose spring "
+                "length L0 has to be longer than the wire." % n)
+    return d, D, n, L0, t
+
+
+def tor_loads(m):
+    """(M1, M8, F1, F8) of the Loads group - "Calculate the Moments" takes
+    the forces and gives the moments, M = F R1/1000 [Nm]; "Calculate the
+    Forces" the other way - or a message."""
+    R1 = float(m.get("R1", 0.0))
+    if R1 <= 0:
+        return "The arm of the working force R1 must be positive."
+    if m.get("loads_in", LD_MOMENTS) == LD_FORCES:
+        M1 = float(m.get("M1", 0.0))
+        M8 = float(m.get("M8", 0.0))
+        return M1, M8, M1 * 1000.0 / R1, M8 * 1000.0 / R1
+    F1 = float(m.get("F1", 0.0))
+    F8 = float(m.get("F8", 0.0))
+    return F1 * R1 / 1000.0, F8 * R1 / 1000.0, F1, F8
+
+
+def tor_assembly(m):
+    """(phi1, phi8, phih) of the Assembly Dimensions inputs, or a
+    message."""
+    ai = m.get("assy_in", TAI_P1_P8)
+    p1 = float(m.get("p1", 0.0))
+    p8 = float(m.get("p8", 0.0))
+    ph = float(m.get("ph", 0.0))
+    if ai == TAI_P1_PH:
+        p8 = p1 + ph
+    elif ai == TAI_P8_PH:
+        p1 = p8 - ph
+    else:
+        ph = p8 - p1
+    if ph <= 0:
+        return ("The working stroke %sh = %s8 - %s1 = %.4g deg must be "
+                "positive: the fully loaded arm is turned the further."
+                % (PHI, PHI, PHI, ph))
+    if p1 < 0:
+        return ("The pre loaded deflection %s1 = %.4g deg cannot be "
+                "negative." % (PHI, p1))
+    return p1, p8, ph
+
+
+def _arm_check(m, which, D, d, R):
+    """(ok, text) for one arm: it can be made and the force acts on it."""
+    kind, Lr, r = tor_arms(m)[which]
+    name = ("start (working) arm", "end (support) arm")[which]
+    sym = "R%d" % (which + 1)
+    sp = arm_span(kind, Lr, r, D, d)
+    if isinstance(sp, str):
+        return False, "The %s (%s) cannot be made: %s." % (name,
+                                                           kind.lower(), sp)
+    lo, hi = sp
+    if lo - 1e-9 <= R <= hi + 1e-9:
+        return True, ("The %s's force acts on it: %s = %.4g mm lies within "
+                      "%.4g ... %.4g mm." % (name, sym, R, lo, hi))
+    if kind == ARM_AXIAL:
+        return False, ("The %s is axial: a force on it acts where it stands, "
+                       "%.4g ... %.4g mm from the axis, not at %s = %.4g mm."
+                       % (name, lo, hi, sym, R))
+    return False, ("The %s's force would act off it: %s = %.4g mm is outside "
+                   "the %.4g ... %.4g mm its straight part runs over."
+                   % (name, sym, R, lo, hi))
+
+
+def tor_state(m, d, D, n, L0, t, M1, M8):
+    """Every output of the page's "Calculation of spring output
+    parameters" for one spring and its two torques, with the checks.
+    Returns (rows, checks) or a message when the spring cannot carry
+    the load at all (it would unwind completely)."""
+    E = float(m["E"])
+    sA = float(m["sA"])
+    us = float(m["us"])
+    rho = float(m["rho"])
+    R1 = float(m.get("R1", 0.0))
+    R2 = float(m.get("R2", 0.0))
+    meth = m.get("corr", CORR_WAHL)
+    coils = m.get("load_dir", LOAD_COILS) == LOAD_COILS
+    close = bool(m.get("close", True))
+    arms = tor_arms(m)
+    c = D / d
+    Kf = tor_factor(meth, c)
+    kphi = tor_rate(E, d, D, n, R1, R2)
+    p1, p8 = M1 / kphi, M8 / kphi
+    s1, s8 = tor_stress(M1, Kf, d), tor_stress(M8, Kf, d)
+    got = tor_loaded(d, D, n, L0, close, p8, coils)
+    if isinstance(got, str):
+        return "The spring cannot carry M8 = %.4g Nm: %s." % (M8, got)
+    D8, n8, L8 = got
+    rows = {"d": d, "D": D, "n": n, "L0": L0, "t": t, "c": c,
+            "D1": D + d, "D2": D - d, "M1": M1, "M8": M8,
+            "F1": M1 * 1000.0 / R1, "F8": M8 * 1000.0 / R1,
+            "R1": R1, "R2": R2,
+            "phi1": p1, "phi8": p8, "phih": p8 - p1,
+            "s1": s1, "s8": s8, "Kf": Kf, "kphi": kphi,
+            "L8": L8, "D28": D8 - d, "D18": D8 + d,
+            "phimax": p8 * sA / s8 if s8 > 0 else float("inf"),
+            "W8": math.pi * p8 * M8 / 360.0}
+    if not close:
+        rows["a"] = t - d
+    bent = [r for kind, Lr, r in arms if arm_bent(kind)]
+    if bent:
+        rb = min(bent)
+        if rb > 0:
+            Kr = tor_factor(meth, bend_index(rb, d))
+            rows.update({"Kr": Kr, "rb": rb, "s1r": tor_stress(M1, Kr, d),
+                         "s8r": tor_stress(M8, Kr, d)})
+    lR = sum(arm_wire(kind, Lr, r, D, d) for kind, Lr, r in arms)
+    rows["l"] = TOR_WIRE * D * n + lR
+    rows["m"] = wire_mass(rows["l"], d, rho)
+    a0 = tor_free_angle(n, coils)
+    rows["alpha0"] = a0
+    rows["alpha1"] = (a0 - p1) % 360.0
+    rows["alpha8"] = (a0 - p8) % 360.0
+    if rows["phimax"] != float("inf"):
+        rows["alpha9"] = (a0 - rows["phimax"]) % 360.0
+    checks = {}
+    lim = us * sA
+    if "s8r" in rows:
+        ok = s8 <= lim + 1e-9 and rows["s8r"] <= lim + 1e-9 and \
+            rows["Kr"] != float("inf")
+        txt = ("Max. load stress in the coils %s8 = %.4g MPa and at the arm "
+               "bend %s8r = %.4g MPa %s u_s %sA = %.4g MPa."
+               % ("\u03c3", s8, "\u03c3", rows["s8r"],
+                  "<=" if ok else "exceed", "\u03c3", lim))
+    else:
+        ok = s8 <= lim + 1e-9
+        txt = ("Max. load stress %s8 = %.4g MPa %s u_s %sA = %.4g MPa."
+               % ("\u03c3", s8, "<=" if ok else ">", "\u03c3", lim))
+    checks["strength"] = (ok, txt)
+    checks["start arm"] = _arm_check(m, 0, D, d, R1)
+    checks["end arm"] = _arm_check(m, 1, D, d, R2)
+    if m.get("mount"):
+        rod = float(m.get("rod", 0.0))
+        hous = float(m.get("hous", 0.0))
+        hl = float(m.get("hous_L", 0.0))
+        di = min(D - d, rows["D28"])
+        do = max(D + d, rows["D18"])
+        lz = max(L0, L8)
+        bad = []
+        if di <= rod:
+            bad.append("the inside diameter falls to %.4g mm on a rod of "
+                       "%.4g mm" % (di, rod))
+        if do >= hous:
+            bad.append("the outside diameter grows to %.4g mm in a housing "
+                       "of %.4g mm" % (do, hous))
+        if lz > hl + 1e-9:
+            bad.append("the coiled part is %.4g mm long in a housing %.4g mm "
+                       "long" % (lz, hl))
+        checks["mounting"] = (not bad, "Spring mounting: " + (
+            "; ".join(bad) if bad else
+            "the inside diameter stays over the rod (%.4g > %.4g mm), the "
+            "outside one inside the housing (%.4g < %.4g mm) and the coiled "
+            "part within its length (%.4g <= %.4g mm)"
+            % (di, rod, do, hous, lz, hl)) + ".")
+    return rows, checks
+
+
+def tor_warnings(m, rows):
+    """The page's recommended geometry, reported rather than enforced on a
+    spring that is checked: it is the design's rule, not a failure."""
+    out = []
+    close = bool(m.get("close", True))
+    X = TOR_X[close]
+    c, D, d = rows["c"], rows["D"], rows["d"]
+    L0, t, n = rows["L0"], rows["t"], rows["n"]
+    if c < 4 or c > X:
+        out.append("Spring index c = D/d = %.4g is outside the recommended "
+                   "4 ... %g for %s coils." % (c, X, "close-wound" if close
+                                              else "loose-wound"))
+    if n < TOR_N_MIN:
+        out.append("Active coils n = %.4g: a torsion spring has at least one "
+                   "and a half." % n)
+    if L0 > 10 * D:
+        out.append("The coiled part L0 = %.4g mm is longer than the "
+                   "recommended 10 D = %.4g mm." % (L0, 10 * D))
+    if L0 > SA_MIN_INCH:
+        out.append("The coiled part L0 = %.4g mm is over the 31.5 in (800.1 "
+                   "mm) the page sets." % L0)
+    if not close:
+        if t < 1.2 * d or t >= D:
+            out.append("Pitch t = %.4g mm is outside 1.2 d ... D = %.4g ... "
+                       "%.4g mm." % (t, 1.2 * d, D))
+        elif t < 0.3 * D or t > 0.5 * D:
+            out.append("Pitch t = %.4g mm is outside the recommended 0.3 D "
+                       "... 0.5 D = %.4g ... %.4g mm of a loose-wound spring."
+                       % (t, 0.3 * D, 0.5 * D))
+    for i, (kind, Lr, r) in enumerate(tor_arms(m)):
+        if arm_bent(kind) and r < d - 1e-9:
+            out.append("The %s arm's bending radius r%d = %.4g mm is under "
+                       "the wire: the page designs r >= d."
+                       % (("start", "end")[i], i + 1, r))
+    return out
+
+
+def tor_bend_radius(meth, d, M8, lim):
+    """The least inside bending radius r >= d (the page's design
+    condition) at which a bend under M8 stays within lim, to 0.01 mm up;
+    None when none does."""
+    if M8 <= 0:
+        return d
+    kmax = lim * math.pi * d ** 3 / (32.0 * M8 * 1000.0)
+    if tor_factor(meth, bend_index(d, d)) <= kmax:
+        return d
+    if kmax <= 1.0:
+        return None
+    lo, hi = bend_index(d, d), 3.0
+    while tor_factor(meth, hi) > kmax:
+        hi *= 2.0
+        if hi > 1e7:
+            return None
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if tor_factor(meth, mid) > kmax:
+            lo = mid
+        else:
+            hi = mid
+    r = 0.5 * (hi - 1.0) * d
+    r = math.ceil(r * 100.0 - 1e-6) / 100.0
+    while tor_factor(meth, bend_index(r, d)) > kmax:
+        r += 0.01
+    return max(r, d)
+
+
+def _tor_c_min(meth, kmax):
+    """The least spring index whose stress factor stays within kmax (the
+    factor falls as the index grows); None when none does."""
+    if meth == CORR_NONE:
+        return 1.0 if kmax >= 1.0 else None
+    if kmax <= 1.0:
+        return None
+    lo, hi = 1.0, 2.0
+    while tor_factor(meth, hi) > kmax:
+        lo, hi = hi, hi * 2.0
+        if hi > 1e7:
+            return None
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if tor_factor(meth, mid) > kmax:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def _tor_try(m, d, D, n, t, M1, M8, r_b):
+    """All the design conditions for one candidate, with the bent arms at
+    the designed radius r_b. Returns (rows, the arms' radii) or None."""
+    close = bool(m.get("close", True))
+    X = TOR_X[close]
+    c = D / d
+    if c < 4.0 - 1e-9 or c > X + 1e-9 or n < TOR_N_MIN - 1e-9:
+        return None
+    L0 = t * n + d
+    if L0 > 10.0 * D + 1e-9 or L0 > SA_MIN_INCH + 1e-9:
+        return None
+    if not close and (t < 1.2 * d - 1e-9 or t >= D or
+                      t < 0.3 * D - 1e-9 or t > 0.5 * D + 1e-9):
+        return None
+    mm = dict(m)
+    radii = {}
+    for i, (kind, Lr, r) in enumerate(tor_arms(m)):
+        if arm_bent(kind):
+            radii["r%d" % (i + 1)] = r_b
+    mm.update(radii)
+    got = tor_state(mm, d, D, n, L0, t, M1, M8)
+    if isinstance(got, str):
+        return None
+    rows, checks = got
+    if not all(ok for ok, _ in checks.values()):
+        return None
+    return rows, radii
+
+
+def _tor_rec(rows, radii):
+    rec = {k: rows[k] for k in ("d", "D", "n", "L0", "t", "M1", "M8",
+                                "phi1", "phi8", "phih")}
+    rec.update(radii)
+    return rec
+
+
+def _tor_pitch_for(m, d, D):
+    """The free pitch a design gives a coil of D: 1.05 d close-wound, and
+    a loose one the least the page allows - 0.3 D, and 1.2 d at least.
+    The pitch is none of the design types' inputs, and taking it from
+    the field would let each design start from the last one's; the
+    least keeps the coiled part short."""
+    if m.get("close", True):
+        return TOR_CLOSE * d
+    return max(0.3 * D, 1.2 * d)
+
+
+def tor_design(m):
+    """The four design procedures of "Spring Design Calculation".
+
+    Returns the designed spring as {'d', 'D', 'n', 'L0', 't', 'M1', 'M8',
+    'phi1', 'phi8', 'phih', 'r1'/'r2' of its bent arms}, or a message
+    saying why nothing passes. Wires are walked from the smallest up and
+    coils from the fewest up, so the spring found has the least wire and
+    the least coils - the page's own rule - unless a range option asks
+    for the nearest value instead; the bent arms get the least bending
+    radius r >= d their bend stress allows."""
+    dt = m.get("design_type", DT_T_ASSY)
+    step = float(m.get("round", 0.25)) or 0.25
+    E = float(m["E"])
+    lim = float(m["us"]) * float(m["sA"])
+    meth = m.get("corr", CORR_WAHL)
+    R1 = float(m.get("R1", 0.0))
+    R2 = float(m.get("R2", 0.0))
+    lo = tor_loads(m)
+    if isinstance(lo, str):
+        return lo
+    M1, M8 = lo[0], lo[1]
+    if M8 <= 0:
+        return "The maximum load (F8, M8) must be positive."
+    found = []
+
+    def radius(d):
+        return tor_bend_radius(meth, d, M8, lim)
+
+    if dt in (DT_T_ASSY, DT_T_STROKE):
+        if dt == DT_T_ASSY:
+            asm = tor_assembly(m)
+            if isinstance(asm, str):
+                return asm
+            p1, p8, ph = asm
+            if p8 <= 0:
+                return "The fully loaded deflection %s8 must be positive." \
+                    % PHI
+            # the page's minimum load for the maximum one and the angles
+            M1 = M8 * p1 / p8
+        else:
+            if M1 < 0 or M1 >= M8:
+                return ("The working loads must satisfy 0 <= M1 < M8 (M1 = "
+                        "%.4g, M8 = %.4g Nm)." % (M1, M8))
+            ph = float(m.get("ph", 0.0))
+            if ph <= 0:
+                return "The working stroke %sh must be positive." % PHI
+            p8 = M8 * ph / (M8 - M1)
+        kreq = M8 / p8
+        dd = m.get("dia_design", DD_NONE)
+        want = float(m.get("Dreq", 0.0))
+        X = TOR_X[bool(m.get("close", True))]
+        for d in wire_series():
+            r_b = radius(d)
+            cmin = _tor_c_min(meth, lim * math.pi * d ** 3 /
+                              (32.0 * M8 * 1000.0))
+            if r_b is None or cmin is None:
+                continue
+            cmin = max(4.0, cmin)
+            # the rate asks for D n = Q: D falls as the coils are added,
+            # from X d down to the least index the stress allows
+            Q = (math.pi * E * d ** 4 / (TOR_K * 1000.0 * kreq)
+                 - (R1 + R2) / 3.0) / math.pi
+            if Q < cmin * d * TOR_N_MIN - 1e-9:
+                continue
+            n0 = round_coils(max(TOR_N_MIN, Q / (X * d)), step)
+            cands = []
+            for j in range(100000):
+                n = n0 + j * step
+                D = Q / n
+                t = _tor_pitch_for(m, d, D)
+                if D < cmin * d - 1e-9 or \
+                        t * n + d > min(10.0 * D, SA_MIN_INCH) + 1e-9:
+                    break
+                got = _tor_try(m, d, D, n, t, M1, M8, r_b)
+                if got and dd == DD_MIN and D - d < float(m["D2min"]):
+                    got = None
+                if got and dd == DD_MAX and D + d > float(m["D1max"]):
+                    got = None
+                if got:
+                    cands.append(_tor_rec(*got))
+                    if dd != DD_RANGE:
+                        break
+            if _settle(cands, found, dd == DD_RANGE, "D", want):
+                break
+        if not found:
+            return ("No spring of the wire series (%.4g ... %.4g mm) turns "
+                    "%.4g deg under M8 = %.4g Nm within the design conditions"
+                    "%s." % (WIRE_MIN, WIRE_MAX, p8, M8,
+                             "" if dd == DD_NONE else
+                             " and the spring diameter asked for"))
+        return _best(found, dd == DD_RANGE, "D", want)
+
+    if dt == DT_T_D and (M1 < 0 or M1 >= M8):
+        return ("The working loads must satisfy 0 <= M1 < M8 (M1 = %.4g, M8 "
+                "= %.4g Nm)." % (M1, M8))
+    ph_req = float(m.get("ph", 0.0))
+    if dt == DT_T_F8 and ph_req <= 0:
+        return "The working stroke %s*h must be positive." % PHI
+    dia_in = m.get("dia_in", DIA_MEAN)
+    sw = m.get("stroke_design", SW_NONE)
+    want = float(m.get("phreq", 0.0))
+    for d in wire_series():
+        D = mean_diameter(dia_in, float(m.get("Dval", 0.0)), d)
+        if D <= d:
+            continue
+        c = D / d
+        if c < 4.0 - 1e-9 or c > TOR_X[bool(m.get("close", True))] + 1e-9:
+            continue
+        if tor_stress(M8, tor_factor(meth, c), d) > lim + 1e-9:
+            continue
+        r_b = radius(d)
+        if r_b is None:
+            continue
+        t = _tor_pitch_for(m, d, D)
+        if dt == DT_T_F8:
+            # the least phi8 with phi1 about 2 deg: the least coils that
+            # turn phi*h + 2 deg or more
+            ne = tor_coils(E, d, D, M8, ph_req + TOR_PHI1, R1, R2)
+            n = round_coils(max(ne, TOR_N_MIN), step)
+            k = tor_rate(E, d, D, n, R1, R2)
+            p8 = M8 / k
+            got = _tor_try(m, d, D, n, t, M8 * (p8 - ph_req) / p8, M8, r_b)
+            if got:
+                found.append(_tor_rec(*got))
+                break
+            continue
+        n0 = round_coils(TOR_N_MIN, step)
+        cands = []
+        for j in range(100000):
+            n = n0 + j * step
+            if t * n + d > min(10.0 * D, SA_MIN_INCH) + 1e-9:
+                break
+            k = tor_rate(E, d, D, n, R1, R2)
+            ph = (M8 - M1) / k
+            if sw == SW_MAX and ph > float(m["phmax"]) + 1e-9:
+                break                       # the stroke grows with n
+            if sw == SW_MIN and ph < float(m["phmin"]) - 1e-9:
+                continue
+            got = _tor_try(m, d, D, n, t, M1, M8, r_b)
+            if got:
+                cands.append(_tor_rec(*got))
+                if sw != SW_RANGE:
+                    break
+        if _settle(cands, found, sw == SW_RANGE, "phih", want):
+            break
+    if not found:
+        D = mean_diameter(dia_in, float(m.get("Dval", 0.0)),
+                          float(m.get("d", 1.0)))
+        return ("No spring of the wire series carries M8 = %.4g Nm on a coil "
+                "of D = %.4g mm within the design conditions%s."
+                % (M8, D, "" if (dt == DT_T_F8 or sw == SW_NONE) else
+                   " and the working stroke asked for"))
+    return _best(found, dt == DT_T_D and sw == SW_RANGE, "phih", want)
+
+
+TOR_ROWS = (
+    ("s1", "Min. Load Bending Stress of the Spring Material", "\u03c31",
+     "MPa"),
+    ("s8", "Max. Load Bending Stress of the Spring Material", "\u03c38",
+     "MPa"),
+    ("L8", "Length of Max. Load Coiled Part", "L8", "mm"),
+    ("D28", "Spring Max. Load Inside Diameter", "D28", "mm"),
+    ("Kf", "Stress Concentration Factor", "kf", "-"),
+    ("kphi", "Spring Rate", "k\u03c6", "Nm/\u00b0"),
+    ("phimax", "Limit Test Angle Deflection of Working Arm", "\u03c6max",
+     "\u00b0"),
+    ("W8", "Deformation Energy", "W8", "J"),
+    ("l", "Wire Length", "l", "mm"),
+    ("m", "Spring Mass", "m", "kg"),
+)
+TOR_EXTRA = (
+    ("s1r", "Min. Load Bending Stress at the Arm Bend", "\u03c31r", "MPa"),
+    ("s8r", "Max. Load Bending Stress at the Arm Bend", "\u03c38r", "MPa"),
+    ("Kr", "Stress Concentration Factor at the Arm Bend", "kf r", "-"),
+    ("D18", "Spring Max. Load Outside Diameter", "D18", "mm"),
+    ("a", "Space between Coils of Free Spring", "a", "mm"),
+    ("alpha1", "Angle between Arms, Min. Load", "\u03b11", "\u00b0"),
+    ("alpha8", "Angle between Arms, Max. Load", "\u03b18", "\u00b0"),
+    ("alpha9", "Angle between Arms, Limit Test", "\u03b19", "\u00b0"),
+)
+TOR_DESIGN_ROWS = (
+    ("alpha0", "Angle between Arms for the Free State", "\u03b10",
+     "\u00b0"),
+    ("c", "Spring Index", "c", "-"),
+    ("D", "Mean Spring Diameter", "D", "mm"),
+    ("D1", "Outside Spring Diameter", "D1", "mm"),
+    ("D2", "Inside Spring Diameter", "D2", "mm"),
+)
+_TOR_RED = {"strength": ("F8", "M8", "us"),
+            "start arm": ("R1", "Lr1", "r1"),
+            "end arm": ("R2", "Lr2", "r2"),
+            "mounting": ("rod", "hous", "hous_L")}
+
+
+def tor_calculate(m):
+    """Run the calculation the Calculation tab asks for.
+
+    r = {'ok', 'fatal', 'msgs', 'rows', 'checks', 'apply', 'red'} as
+    comp_calculate returns it."""
+    m = sync_material(dict(m))
+    calc = m.get("calc", CALC_CHECK)
+    msgs = []
+    apply = {}
+    red = set()
+
+    def fatal(txt, keys):
+        return {"ok": False, "fatal": True, "msgs": [txt], "rows": {},
+                "checks": {}, "apply": {}, "red": set(keys)}
+    if float(m.get("E", 0)) <= 0 or float(m.get("rho", 0)) <= 0:
+        return fatal("The material needs a positive modulus of elasticity E "
+                     "and density.", ("E", "rho"))
+    if float(m.get("sA", 0)) <= 0 or float(m.get("us", 0)) <= 0:
+        return fatal("The allowable bending stress %sA and the utilization "
+                     "factor u_s must be positive." % "\u03c3", ("sA", "us"))
+    if float(m.get("R1", 0)) <= 0 or float(m.get("R2", 0)) <= 0:
+        return fatal("The arms of the working and the support force, R1 and "
+                     "R2, must be positive.", ("R1", "R2"))
+    loads_key = ("M1", "M8") if m.get("loads_in") == LD_FORCES else \
+        ("F1", "F8")
+    if calc == TOR_DESIGN:
+        des = tor_design(m)
+        if isinstance(des, str):
+            return fatal(des, (loads_key[1],))
+        d, D, n, L0, t = des["d"], des["D"], des["n"], des["L0"], des["t"]
+        M1, M8 = des["M1"], des["M8"]
+        radii = {k: des[k] for k in ("r1", "r2") if k in des}
+        m.update(radii)
+        m["t"] = t
+        apply.update(radii)
+        apply.update({"d": d, "n": n, "L0": L0,
+                      "Dval": shown_diameter(m.get("dia_in", DIA_MEAN),
+                                             D, d)})
+        if not m.get("close", True):
+            apply["t"] = t
+        msgs.append("Designed: wire d = %.4g mm, D = %.4g mm, n = %.4g "
+                    "active coils, L0 = %.4g mm%s (%s)."
+                    % (d, D, n, L0, "".join(
+                        ", r%s = %.4g mm" % (k[1], v)
+                        for k, v in sorted(radii.items())),
+                       m.get("design_type")))
+    else:
+        dims = tor_dims(m)
+        if isinstance(dims, str):
+            dd_ = float(m.get("d", 0.0))
+            bad = dd_ <= 0 or mean_diameter(
+                m.get("dia_in", DIA_MEAN), float(m.get("Dval", 0)),
+                dd_) <= dd_
+            return fatal(dims, ("d", "Dval") if bad else ("L0", "n", "t"))
+        d, D, n, L0, t = dims
+        if calc == CALC_FORCES:
+            asm = tor_assembly(m)
+            if isinstance(asm, str):
+                return fatal(asm, ("p1", "p8", "ph"))
+            k = tor_rate(float(m["E"]), d, D, n, float(m["R1"]),
+                         float(m["R2"]))
+            M1, M8 = k * asm[0], k * asm[1]
+        else:
+            lo = tor_loads(m)
+            if isinstance(lo, str):
+                return fatal(lo, ("R1",))
+            M1, M8 = lo[0], lo[1]
+            if M1 < 0 or M8 <= M1:
+                return fatal("The working loads must satisfy 0 <= M1 < M8 "
+                             "(M1 = %.4g, M8 = %.4g Nm; F1 = %.4g, F8 = %.4g "
+                             "N)." % lo, loads_key)
+    got = tor_state(m, d, D, n, L0, t, M1, M8)
+    if isinstance(got, str):
+        return fatal(got, loads_key + ("n",))
+    rows, checks = got
+    apply.update({"M1": rows["M1"], "M8": rows["M8"], "F1": rows["F1"],
+                  "F8": rows["F8"], "p1": rows["phi1"], "p8": rows["phi8"],
+                  "ph": rows["phih"]})
+    if calc != TOR_DESIGN:
+        # a close-wound spring's pitch, 1.05 d, is shown by the panel; the
+        # field keeps the loose pitch typed for when it is cleared
+        apply.update({"n": n, "L0": L0})
+    for name, (ok, txt) in sorted(checks.items()):
+        msgs.append(txt)
+        if not ok:
+            red.update(_TOR_RED[name])
+    msgs.extend(tor_warnings(m, rows))
+    ok = all(v for v, _ in checks.values())
+    msgs.insert(0, "The spring passes the calculation." if ok else
+                "The spring does NOT pass: %s."
+                % ", ".join(sorted(n_ for n_, (v, _) in checks.items()
+                                   if not v)))
+    return {"ok": ok, "fatal": False, "msgs": msgs, "rows": rows,
+            "checks": checks, "apply": apply, "red": red}
+
+
+def tor_model_phi(m, r):
+    """(phi, alpha): the working arm's deflection [deg] the 3D model is
+    built at and the angle between the arms there - the Design tab's
+    Model. Min. Load is the pre loaded state (phi1), Working Load the
+    fully loaded one (phi8), Max. Load the limit test angle phi_max (the
+    bending stress at sigma_A), Custom the angle typed (phi = alpha0 -
+    alpha, taken 0 ... 360). None when the state has no value."""
+    rows = (r or {}).get("rows") or {}
+    a0 = rows.get("alpha0")
+    if a0 is None:
+        return None
+    inst = m.get("installed", TINST_WORK)
+    if inst == INST_CUSTOM:
+        al = float(m.get("acustom", 0.0)) % 360.0
+        return (a0 - al) % 360.0, al
+    key = {INST_MIN: "phi1", TINST_WORK: "phi8",
+           INST_MAX: "phimax"}.get(inst)
+    if key not in rows or rows[key] == float("inf"):
+        return None
+    return rows[key], (a0 - rows[key]) % 360.0
+
+
+# --------------------------------------------------------- the 3D wire
+def tor_path(d, D, n, L0, close, arms, phi=0.0, coils=True, per_turn=24,
+             refuse=True):
+    """The wire centreline of a torsion spring turned by phi deg from its
+    free state, as (points, info): the axis along z, the coiled part from
+    the start plane z = 0 up, its first turn leaving the start (working)
+    arm at 0 deg and its last the end (support) arm, the coil right-hand
+    (mirror y for a left-hand one). Points run from the start arm's end
+    to the end arm's end; the arms are the free spring's and the coil the
+    turned one (tor_loaded). A message when it cannot be made - also
+    when an arm would run into the coil (refuse=False returns that path
+    anyway, for checking the check)."""
+    if d <= 0:
+        return "the wire diameter %.4g mm is not a wire" % d
+    if D <= d:
+        return ("the mean diameter %.4g mm is not larger than the wire "
+                "%.4g mm: there is no coil" % (D, d))
+    if n <= 0:
+        return "there are no active coils (n = %.4g)" % n
+    got = tor_loaded(d, D, n, L0, close, phi, coils)
+    if isinstance(got, str):
+        return got
+    Dk, nk, Lk = got
+    R = 0.5 * Dk
+    za, zb = 0.5 * d, Lk - 0.5 * d
+    p = (zb - za) / nk
+    if p < d - 1e-9:
+        return ("its coils would overlap (pitch %.4g mm under the wire %.4g "
+                "mm)" % (p, d))
+
+    def body(u0, u1, step):
+        k_ = max(1, int(math.ceil(abs(u1 - u0) / step - 1e-9)))
+        out = []
+        for i in range(k_ + 1):
+            u = u0 + (u1 - u0) * i / k_
+            th = 2.0 * math.pi * u
+            out.append((R * math.cos(th), R * math.sin(th), za + p * u))
+        return out
+    th = 2.0 * math.pi * nk
+    frames = (((R, 0.0, za), (1.0, 0.0, 0.0), (0.0, -1.0, 0.0),
+               (0.0, 0.0, -1.0)),
+              ((R * math.cos(th), R * math.sin(th), zb),
+               (math.cos(th), math.sin(th), 0.0),
+               (-math.sin(th), math.cos(th), 0.0), (0.0, 0.0, 1.0)))
+    names = ("start", "end")
+    locs = []
+    fine = []
+    for (kind, Lr, r), fr, tag in zip(arms, frames, names):
+        loc = arm_local(kind, Lr, r, D, d, math.pi * D / per_turn)
+        if isinstance(loc, str):
+            return "the %s arm (%s): %s" % (tag, kind.lower(), loc)
+        locs.append(_to_global(loc, *fr))
+        lf = arm_local(kind, Lr, r, D, d, 0.25 * d)
+        # the straight stretches finely too, for the clearance check
+        dense = [lf[0]]
+        for q in lf[1:]:
+            a = dense[-1]
+            k_ = max(1, int(math.ceil(math.sqrt(sum(
+                (q[j] - a[j]) ** 2 for j in range(3))) / (0.25 * d))))
+            dense.extend(tuple(a[j] + (q[j] - a[j]) * i / k_
+                               for j in range(3)) for i in range(1, k_ + 1))
+        fine.append(_to_global(dense, *fr))
+    pts = list(reversed(locs[0][1:])) + body(0.0, nk, 1.0 / per_turn) + \
+        locs[1][1:]
+    # Does an arm run into the coil? Each is checked finely against its
+    # own wire and the turn and a quarter beside it (the whole spring at
+    # once when it is that short).
+    per = 0.25 * d / (math.pi * Dk)
+    stretch = 1.25
+    whole = nk <= 2.0 * stretch + 0.5
+    if whole:
+        whole = list(reversed(fine[0][1:])) + body(0.0, nk, per) + \
+            fine[1][1:]
+        g = wire_clearance(whole, d)[0]
+        clear = [g, g]
+    else:
+        ends = (list(reversed(fine[0][1:])) + body(0.0, stretch, per),
+                body(nk - stretch, nk, per) + fine[1][1:])
+        clear = [wire_clearance(e, d)[0] for e in ends]
+    if refuse and whole and clear[0] < d * (1.0 - 1e-6):
+        return ("on %.4g turns the arms would run into each other or the "
+                "coil: %.4g mm between centrelines is under the wire's %.4g "
+                "mm" % (nk, clear[0], d))
+    for (kind, Lr, r), g, tag in zip(arms, clear, names):
+        if refuse and g < d * (1.0 - 1e-6):
+            return ("the %s arm (%s, %.4g mm) would run into the coil: %.4g "
+                    "mm between centrelines is under the wire's %.4g mm"
+                    % (tag, kind.lower(), Lr, g, d))
+    zs = [q[2] for q in pts]
+    length = nk * math.sqrt((math.pi * Dk) ** 2 + p * p) + sum(
+        arm_length(kind, Lr, r, D, d) for kind, Lr, r in arms)
+    info = {"pitch": p, "turns": nk, "D": Dk, "L": Lk, "z_min": min(zs),
+            "z_max": max(zs), "length": length, "clear": tuple(clear),
+            "tips": (locs[0][-1], locs[1][-1]),
+            "roots": (locs[0][0], locs[1][0])}
     return pts, info
